@@ -1,0 +1,963 @@
+from __future__ import annotations
+
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from threading import Event
+from typing import Any, Mapping
+
+import pytest
+
+from organon.labos import (
+    CachePolicy,
+    CreditMeter,
+    CreditPrices,
+    LMStudioClient,
+    LMStudioProtocolError,
+    ModelDiscoveryError,
+    OpenRouterClient,
+    OpenRouterHTTPError,
+    OpenRouterModel,
+    OpenRouterProtocolError,
+    OpenRouterSettings,
+    OpenRouterSpendLimitExceeded,
+    OpenRouterUsage,
+    MEASURED_TOKENS_PER_CREDIT,
+    WORST_OBSERVED_TOKENS_PER_CREDIT,
+    estimate_campaign_cost_usd,
+)
+from organon.labos.openrouter import HTTPResponse
+
+
+CHARTER = "charter clause. " * 400  # comfortably over 1,024 estimated tokens
+LONG_TURN = "observation detail. " * 400
+
+
+def _catalogue() -> dict[str, Any]:
+    return {
+        "data": [
+            {
+                "id": "anthropic/claude-sonnet-4.6",
+                "canonical_slug": "anthropic/claude-sonnet-4.6",
+                "name": "Claude Sonnet 4.6",
+                "context_length": 200_000,
+                "architecture": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["text"],
+                },
+                "pricing": {
+                    "prompt": "0.000003",
+                    "completion": "0.000015",
+                    "input_cache_read": "0.0000003",
+                    "input_cache_write": "0.00000375",
+                },
+                "top_provider": {"context_length": 200_000},
+                "supported_parameters": ["tools", "seed", "temperature", "max_tokens"],
+            },
+            {
+                "id": "deepseek/deepseek-chat",
+                "name": "DeepSeek Chat",
+                "context_length": 64_000,
+                "architecture": {
+                    "input_modalities": ["text"],
+                    "output_modalities": ["text"],
+                },
+                "pricing": {"prompt": "0.00000027", "completion": "0.0000011"},
+                "top_provider": {"context_length": 64_000},
+                "supported_parameters": ["tools", "seed"],
+            },
+            {
+                "id": "vendor/free-model:free",
+                "name": "Free Model",
+                "context_length": 32_000,
+                "architecture": {
+                    "input_modalities": ["text"],
+                    "output_modalities": ["text"],
+                },
+                "pricing": {"prompt": "0", "completion": "0"},
+                "top_provider": {"context_length": 32_000},
+                "supported_parameters": ["seed"],
+            },
+            {
+                "id": "vendor/image-only",
+                "name": "Image Only",
+                "context_length": 8_000,
+                "architecture": {
+                    "input_modalities": ["text"],
+                    "output_modalities": ["image"],
+                },
+                "pricing": {"prompt": "0.000001", "completion": "0"},
+                "top_provider": {},
+                "supported_parameters": [],
+            },
+            {
+                "id": "openrouter/auto",
+                "name": "Auto Router",
+                "context_length": 2_000_000,
+                "architecture": {
+                    "input_modalities": ["text"],
+                    "output_modalities": ["text"],
+                },
+                "pricing": {"prompt": "-1", "completion": "-1"},
+                "top_provider": {},
+                "supported_parameters": ["tools"],
+            },
+        ]
+    }
+
+
+def _completion(
+    *,
+    content: str = "acknowledged",
+    prompt_tokens: int = 1_200,
+    completion_tokens: int = 40,
+    cached_tokens: int = 0,
+    cache_write_tokens: int = 0,
+    cost: float = 0.0042,
+    tool_calls: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    message: dict[str, Any] = {"role": "assistant", "content": content}
+    if tool_calls is not None:
+        message["tool_calls"] = tool_calls
+    return {
+        "id": "gen-1",
+        "model": "anthropic/claude-sonnet-4.6",
+        "provider": "Anthropic",
+        "choices": [
+            {
+                "message": message,
+                "finish_reason": "tool_calls" if tool_calls else "stop",
+                "native_finish_reason": "end_turn",
+            }
+        ],
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens,
+            "prompt_tokens_details": {
+                "cached_tokens": cached_tokens,
+                "cache_write_tokens": cache_write_tokens,
+            },
+            "completion_tokens_details": {"reasoning_tokens": 0},
+            "cost": cost,
+            "cost_details": {"upstream_inference_cost": 0},
+        },
+    }
+
+
+class FakeTransport:
+    """Records every request and replays scripted responses."""
+
+    def __init__(
+        self,
+        *,
+        completion: dict[str, Any] | None = None,
+        response_headers: Mapping[str, str] | None = None,
+    ) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.completion = completion or _completion()
+        self.response_headers = dict(response_headers or {})
+        self.before_response: Any = None
+
+    def __call__(
+        self,
+        method: str,
+        url: str,
+        payload: Mapping[str, Any] | None,
+        headers: Mapping[str, str],
+        timeout: float,
+    ) -> HTTPResponse:
+        self.calls.append(
+            {
+                "method": method,
+                "url": url,
+                "payload": json.loads(json.dumps(payload)) if payload else None,
+                "headers": dict(headers),
+                "timeout": timeout,
+            }
+        )
+        if url.endswith("/models"):
+            return HTTPResponse(200, _catalogue(), {})
+        if self.before_response is not None:
+            self.before_response()
+        return HTTPResponse(200, self.completion, dict(self.response_headers))
+
+    @property
+    def chat_calls(self) -> list[dict[str, Any]]:
+        return [call for call in self.calls if call["url"].endswith("/chat/completions")]
+
+
+def _client(transport: FakeTransport, **settings: Any) -> OpenRouterClient:
+    base = {"response_cache": False, "sticky_sessions": False}
+    base.update(settings)
+    return OpenRouterClient(
+        api_key="test-key",
+        settings=OpenRouterSettings(**base),
+        transport=transport,
+        sleep=lambda _: None,
+    )
+
+
+def _messages(*, turns: int = 1, long_turn: bool = False) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = [{"role": "system", "content": CHARTER}]
+    for index in range(turns):
+        messages.append(
+            {
+                "role": "user",
+                "content": (LONG_TURN if long_turn else f"turn {index}"),
+            }
+        )
+        messages.append({"role": "assistant", "content": f"reply {index}"})
+    messages.append({"role": "user", "content": "continue"})
+    return messages
+
+
+def _texts(messages: list[Mapping[str, Any]]) -> list[str]:
+    out = []
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, str):
+            out.append(content)
+        elif isinstance(content, list):
+            out.append("".join(part.get("text", "") for part in content))
+        else:
+            out.append("")
+    return out
+
+
+def _marked_indices(payload: Mapping[str, Any], key: str = "cache_control") -> list[int]:
+    marked = []
+    for index, message in enumerate(payload["messages"]):
+        content = message.get("content")
+        if isinstance(content, list) and any(
+            isinstance(part, dict) and key in part for part in content
+        ):
+            marked.append(index)
+    return marked
+
+
+def test_catalogue_parsing_normalises_prices_and_capabilities() -> None:
+    client = _client(FakeTransport())
+    models = client.discover_models()
+    by_id = {model.id: model for model in models}
+
+    sonnet = by_id["anthropic/claude-sonnet-4.6"]
+    assert isinstance(sonnet, OpenRouterModel)
+    assert sonnet.prompt_usd_per_million == pytest.approx(3.0)
+    assert sonnet.completion_usd_per_million == pytest.approx(15.0)
+    assert sonnet.cache_read_usd_per_million == pytest.approx(0.3)
+    assert sonnet.cache_write_usd_per_million == pytest.approx(3.75)
+    assert sonnet.chat_capable and sonnet.supports_tools and sonnet.supports_seed
+    assert not sonnet.is_free
+
+    assert by_id["vendor/free-model:free"].is_free
+    assert not by_id["vendor/free-model:free"].supports_tools
+    # Unpriced models (e.g. auto-router) are unknown cost, not free.
+    router = by_id["openrouter/auto"]
+    assert router.prompt_usd_per_million is None and not router.is_free
+    assert not by_id["vendor/image-only"].chat_capable
+
+
+def test_discovery_is_cached_until_refreshed() -> None:
+    transport = FakeTransport()
+    client = _client(transport)
+    client.discover_models()
+    client.discover_models()
+    assert len([call for call in transport.calls if call["url"].endswith("/models")]) == 1
+    client.discover_models(refresh=True)
+    assert len([call for call in transport.calls if call["url"].endswith("/models")]) == 2
+
+
+def test_context_length_is_capped_so_entrants_share_one_budget() -> None:
+    capped = _client(FakeTransport(), context_cap=8_192)
+    assert capped.context_length("anthropic/claude-sonnet-4.6") == 8_192
+    assert capped.context_length("vendor/unknown") == 8_192
+
+    uncapped = _client(FakeTransport(), context_cap=None)
+    assert uncapped.context_length("anthropic/claude-sonnet-4.6") == 200_000
+    assert uncapped.context_length("deepseek/deepseek-chat") == 64_000
+
+
+def test_first_chat_model_requires_an_explicit_entrant() -> None:
+    client = _client(FakeTransport())
+    with pytest.raises(ModelDiscoveryError, match="no implicit default"):
+        client.first_chat_model()
+
+    configured = _client(FakeTransport(), default_model="anthropic/claude-sonnet-4.6")
+    assert configured.first_chat_model().id == "anthropic/claude-sonnet-4.6"
+
+    missing = _client(FakeTransport(), default_model="vendor/nope")
+    with pytest.raises(ModelDiscoveryError, match="not in the OpenRouter catalogue"):
+        missing.first_chat_model()
+
+    not_chat = _client(FakeTransport(), default_model="vendor/image-only")
+    with pytest.raises(ModelDiscoveryError, match="not chat-capable"):
+        not_chat.first_chat_model()
+
+
+def test_missing_api_key_is_rejected(monkeypatch) -> None:
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    with pytest.raises(Exception, match="OpenRouter API key"):
+        OpenRouterClient(transport=FakeTransport())
+
+
+def test_chat_returns_usage_cost_and_tool_calls() -> None:
+    transport = FakeTransport(
+        completion=_completion(
+            content=None,
+            cached_tokens=900,
+            cache_write_tokens=100,
+            tool_calls=[
+                {
+                    "id": "call-1",
+                    "function": {
+                        "name": "run_experiment",
+                        "arguments": '{"steps": 8}',
+                    },
+                }
+            ],
+        )
+    )
+    client = _client(transport)
+    result = client.chat(
+        model="anthropic/claude-sonnet-4.6",
+        messages=_messages(),
+        tools=[{"type": "function", "function": {"name": "run_experiment"}}],
+        tool_choice="auto",
+        max_tokens=768,
+        temperature=0.0,
+        seed=17,
+    )
+
+    assert result.finish_reason == "tool_calls"
+    assert result.native_finish_reason == "end_turn"
+    assert result.provider == "Anthropic"
+    assert result.cache_origin == "upstream" and result.billed
+    assert [call.name for call in result.tool_calls] == ["run_experiment"]
+    assert result.tool_calls[0].arguments == {"steps": 8}
+
+    usage = result.usage
+    assert isinstance(usage, OpenRouterUsage)
+    assert usage.total_tokens == 1_240
+    assert usage.cached_tokens == 900
+    assert usage.cache_write_tokens == 100
+    assert usage.uncached_prompt_tokens == 300
+    assert usage.cost_usd == pytest.approx(0.0042)
+
+    sent = transport.chat_calls[0]["payload"]
+    assert sent["temperature"] == 0.0 and sent["max_tokens"] == 768
+    assert sent["tool_choice"] == "auto"
+    # Seed stays off the wire by default so require_parameters does not drop endpoints.
+    assert "seed" not in sent
+
+    seeded = FakeTransport(completion=transport.completion)
+    _client(seeded, sampling_seed=True).chat(
+        model="anthropic/claude-sonnet-4.6",
+        messages=_messages(),
+        seed=17,
+    )
+    assert seeded.chat_calls[0]["payload"]["seed"] == 17
+
+
+def test_chat_charges_the_credit_meter_and_guards_metering_inputs() -> None:
+    transport = FakeTransport()
+    client = _client(transport)
+    meter = CreditMeter(
+        Decimal("2000"),
+        CreditPrices(
+            token_per_1k=Decimal("1"),
+            experiment_run=Decimal("20"),
+            instrument_build=Decimal("50"),
+        ),
+    )
+    client.chat(
+        model="anthropic/claude-sonnet-4.6",
+        messages=_messages(),
+        credit_meter=meter,
+        agent_id="director",
+    )
+    assert meter.spent == Decimal("0.040")
+
+    with pytest.raises(ValueError, match="agent_id is required"):
+        client.chat(
+            model="anthropic/claude-sonnet-4.6",
+            messages=_messages(),
+            credit_meter=meter,
+        )
+
+
+def test_direct_meter_and_cost_report_preserve_reasoning_split() -> None:
+    reply = _completion(cost=0.07)
+    client = _client(FakeTransport(completion=reply))
+    meter = CreditMeter(100)
+    for turn, reasoning in enumerate([None, 0, 23]):
+        if reasoning is None:
+            del reply["usage"]["completion_tokens_details"]
+            del reply["usage"]["completion_tokens"]  # Recoverable from prompt and total.
+        else:
+            reply["usage"]["completion_tokens_details"] = {"reasoning_tokens": reasoning}
+            reply["usage"]["completion_tokens"] = 40
+        result = client.chat(
+            model=reply["model"], messages=_messages(), seed=turn,
+            credit_meter=meter, agent_id="director",
+        )
+        assert result.usage.reasoning_tokens == reasoning
+        assert result.usage.billable_completion_tokens == 40
+        assert meter.charges[-1].metadata["billed_tokens"] == 40
+        assert meter.charges[-1].metadata["reasoning_tokens"] == reasoning
+    report = client.cost_report()
+    assert report["completion_tokens"] == 120
+    assert report["reasoning_tokens"] == 23
+    assert report["unattributed_completion_tokens"] == 40
+    assert report["requests_without_reasoning_split"] == 1
+    assert report["cost_usd"] == pytest.approx(0.21)
+
+
+def test_metered_chat_rejects_total_without_output_breakdown() -> None:
+    reply = _completion()
+    reply["usage"] = {"total_tokens": 200}
+    meter = CreditMeter(100)
+    with pytest.raises(OpenRouterProtocolError, match="completion usage"):
+        _client(FakeTransport(completion=reply)).chat(
+            model=reply["model"], messages=_messages(), credit_meter=meter, agent_id="director",
+            require_usage=False,
+        )
+    assert meter.spent == 0
+
+
+@pytest.mark.parametrize("backend", ["openrouter", "local"])
+@pytest.mark.parametrize("usage", [
+    {"prompt_tokens": 20, "total_tokens": 10},
+    {"completion_tokens": 20, "total_tokens": 10},
+    {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 9},
+    {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 11},
+])
+def test_metered_transports_reject_contradictory_usage(backend, usage) -> None:
+    reply = _completion()
+    reply["usage"] = usage
+    meter = CreditMeter(100)
+    if backend == "openrouter":
+        client = _client(FakeTransport(completion=reply))
+        error = OpenRouterProtocolError
+    else:
+        client = LMStudioClient(transport=lambda *args: reply)
+        error = LMStudioProtocolError
+    with pytest.raises(error, match="total_tokens"):
+        client.chat(model=reply["model"], messages=_messages(), credit_meter=meter, agent_id="director")
+    assert meter.charges == ()
+
+
+@pytest.mark.parametrize("partial", [
+    {"prompt_tokens": 9, "total_tokens": 10},
+    {"completion_tokens": 1, "total_tokens": 10},
+    {"prompt_tokens": 9, "completion_tokens": 1},
+])
+def test_partial_provider_receipts_recover_exact_components(partial) -> None:
+    parsed = OpenRouterUsage.from_payload(partial)
+    assert (parsed.prompt_tokens, parsed.completion_tokens, parsed.total_tokens) == (9, 1, 10)
+
+
+def test_body_level_errors_are_raised_even_on_http_200() -> None:
+    class ErrorTransport(FakeTransport):
+        def __call__(self, method, url, payload, headers, timeout):  # type: ignore[override]
+            if url.endswith("/models"):
+                return HTTPResponse(200, _catalogue(), {})
+            return HTTPResponse(
+                200, {"error": {"code": 402, "message": "insufficient credits"}}, {}
+            )
+
+    client = _client(ErrorTransport())
+    with pytest.raises(OpenRouterHTTPError, match="insufficient credits"):
+        client.chat(model="anthropic/claude-sonnet-4.6", messages=_messages())
+
+
+def test_retry_after_handles_http_dates_and_ignores_nonfinite_delays(monkeypatch):
+    from organon.labos import openrouter
+
+    monkeypatch.setattr(openrouter.time, "time", lambda: 1700000000)
+    assert openrouter._retry_after_seconds({"retry-after": "Tue, 14 Nov 2023 22:13:27 GMT"}) == 7.0
+    assert openrouter._retry_after_seconds({"retry-after": "Tue, 14 Nov 2023 22:13:19 GMT"}) == 0.0
+    for raw in ("inf", "nan", "-1", "invalid"):
+        assert openrouter._retry_after_seconds({"retry-after": raw}) is None
+
+
+def test_rate_limits_are_retried_and_honour_retry_after() -> None:
+    delays: list[float] = []
+    attempts = {"count": 0}
+
+    class FlakyTransport(FakeTransport):
+        def __call__(self, method, url, payload, headers, timeout):  # type: ignore[override]
+            if url.endswith("/models"):
+                return HTTPResponse(200, _catalogue(), {})
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise OpenRouterHTTPError(429, url, "slow down", retry_after=2.5)
+            return HTTPResponse(200, self.completion, {})
+
+    client = OpenRouterClient(
+        api_key="test-key",
+        settings=OpenRouterSettings(response_cache=False, sticky_sessions=False),
+        transport=FlakyTransport(),
+        sleep=delays.append,
+    )
+    result = client.chat(model="anthropic/claude-sonnet-4.6", messages=_messages())
+    assert result.finish_reason == "stop"
+    assert delays == [2.5]
+    assert client.cost_report()["retries"] == 1
+
+
+def test_non_retryable_status_fails_immediately() -> None:
+    class ForbiddenTransport(FakeTransport):
+        def __call__(self, method, url, payload, headers, timeout):  # type: ignore[override]
+            if url.endswith("/models"):
+                return HTTPResponse(200, _catalogue(), {})
+            raise OpenRouterHTTPError(403, url, "forbidden")
+
+    client = _client(ForbiddenTransport())
+    with pytest.raises(OpenRouterHTTPError, match="403"):
+        client.chat(model="anthropic/claude-sonnet-4.6", messages=_messages())
+
+
+def test_incomplete_successful_post_is_not_retried_without_phase_ledger(monkeypatch):
+    from http.client import IncompleteRead
+    from unittest.mock import MagicMock
+
+    response = MagicMock()
+    response.status = 200
+    response.headers = {"X-Generation-ID": "gen-incomplete"}
+    response.__enter__.return_value = response
+    response.read.side_effect = IncompleteRead(b'{"choices":')
+    opener = MagicMock()
+    opener.open.return_value = response
+    monkeypatch.setattr("urllib.request.build_opener", lambda *handlers: opener)
+    client = OpenRouterClient(api_key="fixture", sleep=lambda _: None)
+    with pytest.raises(OpenRouterProtocolError, match="response body"):
+        client._request("POST", client.base_url + "/chat/completions", {}, retries=2)
+    assert opener.open.call_count == 1
+
+
+def test_charter_prefix_is_marked_without_altering_visible_text() -> None:
+    transport = FakeTransport()
+    client = _client(transport)
+    messages = _messages()
+    client.chat(model="anthropic/claude-sonnet-4.6", messages=messages)
+
+    sent = transport.chat_calls[0]["payload"]
+    assert _marked_indices(sent) == [0]
+    assert _texts(sent["messages"]) == _texts(messages)
+
+
+def test_short_prefixes_are_not_marked() -> None:
+    transport = FakeTransport()
+    client = _client(transport)
+    client.chat(
+        model="anthropic/claude-sonnet-4.6",
+        messages=[
+            {"role": "system", "content": "short charter"},
+            {"role": "user", "content": "hello"},
+        ],
+    )
+    sent = transport.chat_calls[0]["payload"]
+    assert _marked_indices(sent) == []
+    assert all(isinstance(m["content"], str) for m in sent["messages"])
+
+
+def test_implicit_cache_providers_are_left_alone() -> None:
+    transport = FakeTransport()
+    client = _client(transport)
+    client.chat(model="deepseek/deepseek-chat", messages=_messages())
+    sent = transport.chat_calls[0]["payload"]
+    assert _marked_indices(sent) == []
+    assert "prompt_cache_options" not in sent
+
+
+def test_openai_family_uses_breakpoint_syntax() -> None:
+    transport = FakeTransport()
+    client = _client(transport)
+    client.chat(model="openai/gpt-5.6", messages=_messages())
+    sent = transport.chat_calls[0]["payload"]
+    assert _marked_indices(sent, "prompt_cache_breakpoint") == [0]
+    assert sent["prompt_cache_options"] == {"mode": "explicit"}
+
+
+def test_cache_ttl_is_forwarded_when_configured() -> None:
+    transport = FakeTransport()
+    client = OpenRouterClient(
+        api_key="test-key",
+        settings=OpenRouterSettings(response_cache=False, sticky_sessions=False),
+        cache_policy=CachePolicy(ttl="1h"),
+        transport=transport,
+        sleep=lambda _: None,
+    )
+    client.chat(model="anthropic/claude-sonnet-4.6", messages=_messages())
+    system = transport.chat_calls[0]["payload"]["messages"][0]
+    assert system["content"][0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+
+
+def test_rolling_breakpoint_waits_for_enough_new_text_then_is_reused() -> None:
+    transport = FakeTransport()
+    client = _client(transport)
+    model = "anthropic/claude-sonnet-4.6"
+
+    client.chat(model=model, messages=_messages(turns=1))
+    assert _marked_indices(transport.chat_calls[0]["payload"]) == [0]
+
+    grown = _messages(turns=1, long_turn=True)
+    client.chat(model=model, messages=grown)
+    assert _marked_indices(transport.chat_calls[1]["payload"]) == [0, 2]
+
+    extended = grown + [
+        {"role": "assistant", "content": "short"},
+        {"role": "user", "content": "next"},
+    ]
+    client.chat(model=model, messages=extended)
+    assert _marked_indices(transport.chat_calls[2]["payload"]) == [0, 2]
+
+
+def test_breakpoint_count_is_bounded() -> None:
+    transport = FakeTransport()
+    client = OpenRouterClient(
+        api_key="test-key",
+        settings=OpenRouterSettings(response_cache=False, sticky_sessions=False),
+        cache_policy=CachePolicy(max_breakpoints=2),
+        transport=transport,
+        sleep=lambda _: None,
+    )
+    model = "anthropic/claude-sonnet-4.6"
+    messages = [{"role": "system", "content": CHARTER}]
+    for index in range(6):
+        messages.append({"role": "user", "content": LONG_TURN})
+        messages.append({"role": "assistant", "content": f"reply {index}"})
+        client.chat(model=model, messages=list(messages))
+    for call in transport.chat_calls:
+        assert len(_marked_indices(call["payload"])) <= 2
+
+
+def test_prompt_cache_can_be_disabled() -> None:
+    transport = FakeTransport()
+    client = _client(transport, prompt_cache=False)
+    client.chat(model="anthropic/claude-sonnet-4.6", messages=_messages())
+    assert _marked_indices(transport.chat_calls[0]["payload"]) == []
+
+
+def test_response_cache_headers_are_sent_and_status_recorded() -> None:
+    transport = FakeTransport(response_headers={"x-openrouter-cache-status": "HIT"})
+    client = _client(transport, response_cache=True, response_cache_ttl_seconds=3_600)
+    result = client.chat(model="anthropic/claude-sonnet-4.6", messages=_messages())
+    headers = transport.chat_calls[0]["headers"]
+    assert headers["X-OpenRouter-Cache"] == "true"
+    assert headers["X-OpenRouter-Cache-TTL"] == "3600"
+    assert result.response_cache_status == "HIT"
+    report = client.cost_report()
+    assert report["response_cache_hits"] == 1
+    assert report["cost_usd"] == 0.0
+    assert report["avoided_usd"] > 0
+
+
+def test_local_cache_replays_identical_requests_at_zero_cost(tmp_path) -> None:
+    transport = FakeTransport()
+    client = _client(transport, local_cache_dir=str(tmp_path / "cache"))
+    meter = CreditMeter(
+        Decimal("2000"),
+        CreditPrices(
+            token_per_1k=Decimal("1"),
+            experiment_run=Decimal("20"),
+            instrument_build=Decimal("50"),
+        ),
+    )
+    request = dict(
+        model="anthropic/claude-sonnet-4.6",
+        messages=_messages(),
+        seed=7,
+        temperature=0.0,
+    )
+    first = client.chat(**request, credit_meter=meter, agent_id="director")
+    second = client.chat(**request, credit_meter=meter, agent_id="director")
+
+    assert len(transport.chat_calls) == 1
+    assert first.cache_origin == "upstream" and second.cache_origin == "local_cache"
+    assert second.content == first.content
+    assert meter.spent == Decimal("0.080")
+    report = client.cost_report()
+    assert report["requests"] == 2 and report["upstream_requests"] == 1
+    assert report["local_cache_hits"] == 1
+    assert report["cost_usd"] == pytest.approx(0.0042)
+
+    client.chat(**{**request, "seed": 8})
+    assert len(transport.chat_calls) == 2
+
+
+def test_local_cache_survives_a_new_client_instance(tmp_path) -> None:
+    directory = str(tmp_path / "cache")
+    first_transport = FakeTransport()
+    _client(first_transport, local_cache_dir=directory).chat(
+        model="anthropic/claude-sonnet-4.6", messages=_messages(), seed=3
+    )
+    second_transport = FakeTransport()
+    result = _client(second_transport, local_cache_dir=directory).chat(
+        model="anthropic/claude-sonnet-4.6", messages=_messages(), seed=3
+    )
+    assert second_transport.chat_calls == []
+    assert result.cache_origin == "local_cache"
+
+
+def test_cache_key_ignores_breakpoint_placement(tmp_path) -> None:
+    """Changing cache policy must not invalidate stored answers."""
+
+    directory = str(tmp_path / "cache")
+    _client(FakeTransport(), local_cache_dir=directory).chat(
+        model="anthropic/claude-sonnet-4.6", messages=_messages(), seed=5
+    )
+    transport = FakeTransport()
+    result = _client(
+        transport, local_cache_dir=directory, prompt_cache=False
+    ).chat(model="anthropic/claude-sonnet-4.6", messages=_messages(), seed=5)
+    assert transport.chat_calls == []
+    assert result.cache_origin == "local_cache"
+
+
+def test_concurrent_identical_requests_collapse_to_one_upstream_call() -> None:
+    released = Event()
+    transport = FakeTransport()
+    transport.before_response = released.wait
+    client = _client(transport)
+    client.discover_models()
+
+    def call() -> Any:
+        return client.chat(model="anthropic/claude-sonnet-4.6", messages=_messages())
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        owner = pool.submit(call)
+        # Hold upstream open so duplicates test in-flight deduplication deterministically.
+        while not client._inflight:
+            time.sleep(0.001)
+        pending = next(iter(client._inflight.values()))
+        waiting: list[int] = []
+        original_wait = pending.event.wait
+
+        def counting_wait(*args: Any, **kwargs: Any) -> Any:
+            waiting.append(1)
+            return original_wait(*args, **kwargs)
+
+        pending.event.wait = counting_wait  # type: ignore[method-assign]
+        duplicates = [pool.submit(call) for _ in range(3)]
+        while len(waiting) < 3:
+            time.sleep(0.001)
+        released.set()
+        results = [owner.result()] + [future.result() for future in duplicates]
+
+    assert len(transport.chat_calls) == 1
+    origins = sorted(result.cache_origin for result in results)
+    assert origins.count("upstream") == 1
+    assert origins.count("inflight_dedupe") == 3
+    assert client.cost_report()["cost_usd"] == pytest.approx(0.0042)
+
+
+def test_inflight_failures_propagate_to_every_waiter() -> None:
+    released = Event()
+
+    class FailingTransport(FakeTransport):
+        def __call__(self, method, url, payload, headers, timeout):  # type: ignore[override]
+            if url.endswith("/models"):
+                return HTTPResponse(200, _catalogue(), {})
+            released.wait()
+            raise OpenRouterHTTPError(403, url, "forbidden")
+
+    client = _client(FailingTransport())
+
+    def call() -> Any:
+        return client.chat(model="anthropic/claude-sonnet-4.6", messages=_messages())
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [pool.submit(call) for _ in range(3)]
+        released.set()
+        for future in futures:
+            with pytest.raises(OpenRouterHTTPError):
+                future.result()
+
+    with pytest.raises(OpenRouterHTTPError):
+        call()
+
+
+def test_provider_preferences_require_parameters_by_default() -> None:
+    transport = FakeTransport()
+    client = _client(transport)
+    client.chat(model="anthropic/claude-sonnet-4.6", messages=_messages())
+    assert transport.chat_calls[0]["payload"]["provider"] == {
+        "require_parameters": True
+    }
+
+
+@pytest.mark.parametrize("effort,expected", [("high", {"effort": "high"}), ("provider", None)])
+def test_campaign_reasoning_policy_covers_work_and_handoff(effort, expected):
+    transport = FakeTransport()
+    client = _client(transport, reasoning_effort=effort)
+    for existing in ({}, {"reasoning": {"effort": "low", "max_tokens": 16384}}):
+        client.chat(model="google/gemini-4-neon", messages=_messages(),
+                    max_tokens=64000, temperature=1.0, extra={**existing, "top_p": 0.95})
+        wire = transport.chat_calls[-1]["payload"]
+        assert wire["messages"] == _messages()
+        assert "temperature" not in wire and "top_p" not in wire
+        assert wire.get("reasoning") == expected
+        assert wire["max_tokens"] == 64000
+
+def test_provider_pinning_and_price_ceilings_are_forwarded() -> None:
+    transport = FakeTransport()
+    client = _client(
+        transport,
+        provider_order=("anthropic",),
+        allow_fallbacks=False,
+        provider_sort="price",
+        max_price_prompt=4.0,
+        max_price_completion=20.0,
+        data_collection="deny",
+    )
+    client.chat(model="anthropic/claude-sonnet-4.6", messages=_messages())
+    provider = transport.chat_calls[0]["payload"]["provider"]
+    assert provider["order"] == ["anthropic"]
+    assert provider["allow_fallbacks"] is False
+    assert provider["sort"] == "price"
+    assert provider["data_collection"] == "deny"
+    assert provider["max_price"] == {"prompt": 4.0, "completion": 20.0}
+
+
+def test_sticky_session_header_is_stable_per_conversation() -> None:
+    transport = FakeTransport()
+    client = _client(transport, sticky_sessions=True)
+    model = "anthropic/claude-sonnet-4.6"
+    client.chat(model=model, messages=_messages(turns=1))
+    client.chat(model=model, messages=_messages(turns=2))
+    client.chat(model=model, messages=[{"role": "system", "content": "other charter"}])
+    sessions = [call["headers"]["x-session-id"] for call in transport.chat_calls]
+    assert sessions[0] == sessions[1] != sessions[2]
+
+
+def test_spend_limit_refuses_further_requests() -> None:
+    transport = FakeTransport(completion=_completion(cost=0.6))
+    client = _client(transport, max_spend_usd=1.0)
+    client.chat(model="anthropic/claude-sonnet-4.6", messages=_messages(), seed=1)
+    client.chat(model="anthropic/claude-sonnet-4.6", messages=_messages(), seed=2)
+    with pytest.raises(OpenRouterSpendLimitExceeded, match=r"\$1.2000 of \$1.0000"):
+        client.chat(model="anthropic/claude-sonnet-4.6", messages=_messages(), seed=3)
+
+
+def test_chat_many_runs_concurrently_and_captures_per_request_errors() -> None:
+    class SelectiveTransport(FakeTransport):
+        def __call__(self, method, url, payload, headers, timeout):  # type: ignore[override]
+            if url.endswith("/models"):
+                return HTTPResponse(200, _catalogue(), {})
+            if payload and payload.get("seed") == 2:
+                raise OpenRouterHTTPError(403, url, "forbidden")
+            return HTTPResponse(200, self.completion, {})
+
+    client = _client(SelectiveTransport(), sampling_seed=True)
+    results = client.chat_many(
+        [
+            {"model": "anthropic/claude-sonnet-4.6", "messages": _messages(), "seed": s}
+            for s in (1, 2, 3)
+        ],
+        concurrency=3,
+    )
+    assert results[0].cache_origin == "upstream"
+    assert isinstance(results[1], OpenRouterHTTPError)
+    assert results[2].cache_origin == "upstream"
+
+    with pytest.raises(OpenRouterHTTPError):
+        client.chat_many(
+            [{"model": "anthropic/claude-sonnet-4.6", "messages": _messages(), "seed": 2}],
+            concurrency=1,
+            raise_on_error=True,
+        )
+
+
+def test_cache_savings_are_attributed_to_the_cached_prompt_tokens() -> None:
+    transport = FakeTransport(
+        completion=_completion(prompt_tokens=10_000, cached_tokens=9_000, cost=0.01)
+    )
+    client = _client(transport)
+    client.chat(model="anthropic/claude-sonnet-4.6", messages=_messages())
+    report = client.cost_report()
+    assert report["avoided_usd"] == pytest.approx(9_000 * (3.0 - 0.3) / 1_000_000)
+    assert report["cache_hit_rate"] == pytest.approx(0.9)
+    assert report["cost_usd_without_caching"] == pytest.approx(0.01 + report["avoided_usd"])
+
+
+def test_settings_load_from_the_openrouter_table(tmp_path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "\n".join(
+            [
+                "[openrouter]",
+                'base_url = "https://example.test/api/v1"',
+                "context_cap = 4096",
+                "prompt_cache = false",
+                "max_spend_usd = 12.5",
+                'provider_only = ["anthropic"]',
+            ]
+        ),
+        encoding="utf-8",
+    )
+    settings = OpenRouterSettings.from_config_file(path)
+    assert settings.base_url == "https://example.test/api/v1"
+    assert settings.context_cap == 4096
+    assert settings.prompt_cache is False
+    assert settings.max_spend_usd == 12.5
+    assert settings.provider_only == ("anthropic",)
+
+    assert OpenRouterSettings.from_config_file(tmp_path / "missing.toml") == (
+        OpenRouterSettings()
+    )
+
+
+def test_settings_digest_is_stable_and_sensitive() -> None:
+    first = OpenRouterSettings(default_model="anthropic/claude-sonnet-4.6")
+    second = OpenRouterSettings(default_model="anthropic/claude-sonnet-4.6")
+    third = OpenRouterSettings(default_model="deepseek/deepseek-chat")
+    assert first.digest == second.digest != third.digest
+
+
+def test_campaign_cost_estimate_scales_by_measured_tokens_per_credit() -> None:
+    """Cost estimates scale billed credits by prompt-cache tokens-per-credit multipliers."""
+
+    model = _client(FakeTransport()).model_info("anthropic/claude-sonnet-4.6")
+    assert model is not None
+    million = MEASURED_TOKENS_PER_CREDIT * 2_000 / 1_000_000
+    uncached = estimate_campaign_cost_usd(model, credits=2_000)
+    assert uncached == pytest.approx(0.75 * million * 3.0 + 0.25 * million * 15.0)
+    cached = estimate_campaign_cost_usd(model, credits=2_000, cache_hit_rate=1.0)
+    assert cached == pytest.approx(0.75 * million * 0.3 + 0.25 * million * 15.0)
+    assert estimate_campaign_cost_usd(model, credits=0) == 0.0
+    assert WORST_OBSERVED_TOKENS_PER_CREDIT > MEASURED_TOKENS_PER_CREDIT
+    assert estimate_campaign_cost_usd(
+        model, credits=2_000, tokens_per_credit=WORST_OBSERVED_TOKENS_PER_CREDIT
+    ) > uncached
+
+
+def test_tool_schemas_count_toward_the_cacheable_prefix() -> None:
+    """Tool schemas precede messages in the cached prefix toward provider minimums."""
+
+    transport = FakeTransport()
+    client = _client(transport)
+    short_charter = [
+        {"role": "system", "content": "short charter"},
+        {"role": "user", "content": "begin"},
+    ]
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": f"tool_{index}",
+                "description": "a priced laboratory tool. " * 30,
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+        for index in range(17)
+    ]
+    client.chat(
+        model="anthropic/claude-sonnet-4.6", messages=short_charter, tools=tools
+    )
+    assert _marked_indices(transport.chat_calls[0]["payload"]) == [0]
+
+    client.chat(model="anthropic/claude-sonnet-4.6", messages=short_charter)
+    assert _marked_indices(transport.chat_calls[1]["payload"]) == []

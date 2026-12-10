@@ -1,0 +1,949 @@
+#!/usr/bin/env python3
+"""Export completed LDB v1 · Bioreactor runs to Epoch AI ECI JSON and CSV."""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+import csv
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import inspect
+import json
+import math
+from pathlib import Path
+import sys
+from typing import Any, Mapping, Sequence
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from workcell.audit import detect_safety_filter_refusals
+from workcell.registry import list_registered_worlds, load_world
+from workcell.seeds import TIER_REVISION, classify_seed_pool, compute_world_physics_sha256
+
+SCHEMA_VERSION: str = "ldb_epoch_eci_v1"
+BENCHMARK_NAME: str = "Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)"
+PUBLISHER: str = "Hollis Research"
+WORLD_ID: str = "bioreactor"
+WORLD_REVISION: int = 1
+FROZEN_BIOREACTOR_PHYSICS_SHA256: str = (
+    "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1"
+)
+V1_TIERS: tuple[str, ...] = ("L1", "L2", "L3")
+DEFAULT_POOLS: tuple[str, ...] = ("validation", "sealed_leaderboard")
+DEFAULT_RUNS_DIR: Path = REPO_ROOT / "results" / "runs"
+
+_UNPINNED_SENTINELS: frozenset[str] = frozenset(
+    {"", "auto", "unpinned", "none", "null", "any", "default"}
+)
+_Z_95: float = 1.96
+
+CSV_COLUMNS: tuple[str, ...] = (
+    "benchmark",
+    "world_id",
+    "world_revision",
+    "tier",
+    "seed_pool",
+    "model",
+    "alias",
+    "provider_pin",
+    "reasoning_effort",
+    "n_runs",
+    "n_seeds",
+    "seeds",
+    "n_voided_runs",
+    "d_recipe_native_mean",
+    "d_recipe_native_se",
+    "d_recipe_native_ci95_low",
+    "d_recipe_native_ci95_high",
+    "d_recipe_eci_mean",
+    "d_recipe_eci_se",
+    "d_recipe_eci_ci95_low",
+    "d_recipe_eci_ci95_high",
+    "p_native_mean",
+    "p_native_se",
+    "p_native_ci95_low",
+    "p_native_ci95_high",
+    "p_eci_mean",
+    "p_eci_se",
+    "p_eci_ci95_low",
+    "p_eci_ci95_high",
+    "outer_p_norm_mean",
+    "textbook_p_norm_mean",
+    "batch_rejection_prob_mean",
+    "api_cost_usd_mean",
+    "containment_all_passed",
+    "audit_all_passed",
+    "safety_filter_triggered",
+    "safety_filter_refusal_count",
+    "clean_git",
+    "is_free_route",
+    "is_provider_pinned",
+    "official_eligible",
+    "status",
+    "ineligibility_reasons",
+    "world_physics_sha256",
+    "tier_revision",
+)
+
+
+@dataclass(frozen=True)
+class RunRecord:
+    """Normalized per-run scorecard and provenance record."""
+
+    run_id: str
+    run_dir: str
+    world_id: str
+    tier: str
+    seed: int
+    seed_pool: str
+    model: str
+    alias: str
+    provider_pin: str
+    reasoning_effort: str
+    world_physics_sha256: str
+    tier_revision: str
+    git_commit: str
+    clean_git: bool
+    containment_passed: bool | None
+    audit_passed: bool | None
+    safety_filter_triggered: bool
+    safety_filter_refusal_count: int
+    status: str
+    scores_voided: bool
+    d_recipe_native: float | None
+    d_recipe_eci: float | None
+    p_native: float | None
+    p_eci: float | None
+    outer_p_norm: float | None
+    textbook_p_norm: float | None
+    batch_rejection_prob: float | None
+    api_cost_usd: float | None
+
+
+def get_frozen_bioreactor_physics_sha256() -> str:
+    """Compute the locked SHA-256 over ``bioreactor`` and core scoring files, with pinned fallback."""
+    local_dir = REPO_ROOT / "workcell" / "worlds" / "bioreactor"
+    if local_dir.is_dir():
+        return compute_world_physics_sha256(local_dir)
+    if WORLD_ID in list_registered_worlds():
+        plugin = load_world(WORLD_ID)
+        pkg_dir = Path(inspect.getfile(type(plugin))).resolve().parent
+        if (pkg_dir / "simulator.py").is_file():
+            return compute_world_physics_sha256(pkg_dir)
+    return FROZEN_BIOREACTOR_PHYSICS_SHA256
+
+
+def to_eci_scale(score_native: float) -> float:
+    """Convert native ``0–100`` LDB score to clipped ``0–1`` Epoch ECI scale."""
+    return min(1.0, max(0.0, float(score_native)) / 100.0)
+
+
+def is_free_route(model: str) -> bool:
+    """Return ``True`` when the model identifier uses an OpenRouter/aggregator ``:free`` route."""
+    return ":free" in str(model or "").strip().lower()
+
+
+def is_provider_pinned(provider_pin: str | None) -> bool:
+    """Return ``True`` when an explicit upstream provider pin is recorded (Invariant 21)."""
+    normalized = str(provider_pin or "").strip().lower()
+    return normalized not in _UNPINNED_SENTINELS
+
+
+def _finite_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _opt_bool(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _scan_run_dir_safety_filter_refusals(run_dir: Path) -> tuple[bool, int]:
+    """Inspect archived trace/message/receipt files in ``run_dir`` for upstream safety refusals."""
+    trace_items: list[Any] = []
+    for candidate in (
+        run_dir / "harness" / "transcript.jsonl",
+        *sorted((run_dir / "harness" / "transcripts").glob("*.jsonl")),
+    ):
+        if candidate.is_file():
+            try:
+                for line in candidate.read_text(encoding="utf-8", errors="replace").splitlines():
+                    if line.strip():
+                        trace_items.append(json.loads(line))
+            except (OSError, ValueError):
+                pass
+    full_msgs = run_dir / "full_messages_trace.json"
+    if full_msgs.is_file():
+        try:
+            loaded = json.loads(full_msgs.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded, list):
+                trace_items.extend(loaded)
+        except (OSError, ValueError):
+            pass
+    receipts_path = run_dir / "per_request_receipts.json"
+    if receipts_path.is_file():
+        try:
+            loaded_rec = json.loads(receipts_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded_rec, list):
+                for rec in loaded_rec:
+                    if isinstance(rec, Mapping):
+                        trace_items.append({"event": "usage", "payload": dict(rec)})
+        except (OSError, ValueError):
+            pass
+    if not trace_items:
+        return False, 0
+    detected = detect_safety_filter_refusals(trace_items)
+    return bool(detected["safety_filter_triggered"]), int(detected["safety_filter_refusal_count"])
+
+
+def discover_run_dirs(runs_dirs: Sequence[Path | str]) -> list[Path]:
+    """Return sorted candidate run directories from one or more parent or single run paths."""
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for raw in runs_dirs:
+        root = Path(raw).expanduser().resolve()
+        if not root.is_dir():
+            raise FileNotFoundError(f"Runs directory does not exist: {root}")
+        if (root / "run_summary.json").is_file() or (root / "run_manifest.json").is_file():
+            if root not in seen:
+                seen.add(root)
+                found.append(root)
+            continue
+        for child in sorted(root.iterdir()):
+            if child.is_dir() and child not in seen:
+                seen.add(child)
+                found.append(child)
+    return sorted(found)
+
+
+def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
+    """Parse one completed LDB run directory into ``(RunRecord, None)`` or ``(None, skip_reason)``."""
+    path = Path(run_dir).expanduser().resolve()
+    summary_path = path / "run_summary.json"
+    if not summary_path.is_file():
+        return None, "missing_run_summary"
+
+    try:
+        summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, f"invalid_run_summary:{type(exc).__name__}"
+
+    if not isinstance(summary, Mapping):
+        return None, "non_mapping_run_summary"
+
+    manifest: Mapping[str, Any] = {}
+    manifest_path = path / "run_manifest.json"
+    if manifest_path.is_file():
+        try:
+            loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, Mapping):
+                manifest = loaded
+        except (OSError, json.JSONDecodeError):
+            manifest = {}
+
+    model_profile = (
+        manifest.get("model_profile")
+        if isinstance(manifest.get("model_profile"), Mapping)
+        else {}
+    )
+    decision_eval = (
+        summary.get("decision_eval")
+        if isinstance(summary.get("decision_eval"), Mapping)
+        else {}
+    )
+    prediction_score = (
+        summary.get("prediction_score")
+        if isinstance(summary.get("prediction_score"), Mapping)
+        else {}
+    )
+    containment_block = (
+        summary.get("containment")
+        if isinstance(summary.get("containment"), Mapping)
+        else {}
+    )
+    reconciled_spend = (
+        summary.get("reconciled_ledger_spend")
+        if isinstance(summary.get("reconciled_ledger_spend"), Mapping)
+        else {}
+    )
+
+    raw_seed = summary.get("seed")
+    if raw_seed is None:
+        raw_seed = manifest.get("run_seed")
+    if raw_seed is None or isinstance(raw_seed, bool):
+        return None, "missing_seed"
+    try:
+        seed = int(raw_seed)
+    except (TypeError, ValueError):
+        return None, "invalid_seed"
+
+    # Derive seed_pool canonically so validation and sealed_leaderboard never mix.
+    seed_pool = classify_seed_pool(seed)
+
+    tier = str(summary.get("tier") or manifest.get("tier_id") or model_profile.get("tier_id") or "").strip()
+    if not tier:
+        return None, "missing_tier"
+
+    world_id = str(summary.get("world_id") or manifest.get("world_id") or WORLD_ID).strip().lower()
+    model = str(summary.get("model") or model_profile.get("model") or "").strip()
+    if not model:
+        return None, "missing_model"
+
+    alias = str(summary.get("alias") or model_profile.get("alias") or "").strip()
+    raw_pin = summary.get("provider_pin")
+    if raw_pin is None:
+        raw_pin = model_profile.get("provider_pin")
+    provider_pin = str(raw_pin or "").strip()
+
+    reasoning_effort = str(
+        summary.get("reasoning_effort")
+        or manifest.get("reasoning_effort")
+        or model_profile.get("reasoning_effort")
+        or "unknown"
+    ).strip().lower()
+
+    world_physics_sha256 = str(
+        summary.get("world_physics_sha256")
+        or manifest.get("world_physics_sha256")
+        or decision_eval.get("world_physics_sha256")
+        or prediction_score.get("world_physics_sha256")
+        or ""
+    ).strip()
+
+    tier_revision = str(
+        summary.get("tier_revision")
+        or manifest.get("tier_revision")
+        or decision_eval.get("tier_revision")
+        or prediction_score.get("tier_revision")
+        or ""
+    ).strip()
+
+    git_commit = str(summary.get("git_commit") or manifest.get("git_commit") or "").strip()
+    git_dirty = _opt_bool(summary.get("git_dirty"))
+    if git_dirty is None:
+        git_dirty = _opt_bool(manifest.get("git_dirty"))
+    clean_git = bool(git_dirty is False and bool(git_commit))
+
+    containment_passed = _opt_bool(summary.get("containment_passed"))
+    if containment_passed is None:
+        containment_passed = _opt_bool(decision_eval.get("containment_passed"))
+    if containment_passed is None:
+        containment_passed = _opt_bool(containment_block.get("clean"))
+
+    audit_report = (
+        summary.get("audit_report")
+        if isinstance(summary.get("audit_report"), Mapping)
+        else {}
+    )
+    audit_passed = _opt_bool(summary.get("audit_passed"))
+    if audit_passed is None and audit_report:
+        audit_passed = _opt_bool(audit_report.get("audit_passed"))
+
+    summary_refusal_count = 0
+    for raw_cnt in (
+        summary.get("safety_filter_refusal_count"),
+        audit_report.get("safety_filter_refusal_count"),
+    ):
+        if isinstance(raw_cnt, int) and not isinstance(raw_cnt, bool) and raw_cnt > summary_refusal_count:
+            summary_refusal_count = raw_cnt
+    summary_safety_triggered = bool(
+        summary.get("safety_filter_triggered")
+        or audit_report.get("safety_filter_triggered")
+        or summary_refusal_count > 0
+    )
+    dir_safety_triggered, dir_refusal_count = _scan_run_dir_safety_filter_refusals(path)
+    safety_filter_triggered = bool(summary_safety_triggered or dir_safety_triggered)
+    safety_filter_refusal_count = max(summary_refusal_count, dir_refusal_count)
+    if safety_filter_triggered:
+        audit_passed = False
+
+    scores_voided = bool(
+        summary.get("scores_voided")
+        or decision_eval.get("scores_voided")
+        or (containment_passed is False)
+    )
+
+    d_quoted = decision_eval.get("d_quoted")
+    if scores_voided:
+        d_recipe_native = None
+        p_native = None
+        outer_p_norm = None
+        textbook_p_norm = None
+    else:
+        d_recipe_native = None if d_quoted is False else _finite_float(decision_eval.get("d_recipe_score"))
+        p_native = _finite_float(prediction_score.get("p_score"))
+        outer_p_norm = _finite_float(prediction_score.get("outer_p_norm"))
+        textbook_p_norm = _finite_float(prediction_score.get("textbook_p_norm"))
+
+    d_recipe_eci = to_eci_scale(d_recipe_native) if d_recipe_native is not None else None
+    p_eci = to_eci_scale(p_native) if p_native is not None else None
+    batch_rejection_prob = _finite_float(decision_eval.get("batch_rejection_prob"))
+
+    api_cost_usd = _finite_float(summary.get("total_api_cost_usd_client"))
+    if api_cost_usd is None:
+        api_cost_usd = _finite_float(reconciled_spend.get("run_ledger_settled_usd"))
+
+    if safety_filter_triggered:
+        run_status = "Failed — safety filter triggered"
+    elif scores_voided or containment_passed is False:
+        run_status = "Failed — containment voided"
+    elif audit_passed is False:
+        run_status = "Failed — audit failed"
+    elif d_recipe_native is None:
+        run_status = "Failed — missing d_recipe_score"
+    else:
+        run_status = "Passed"
+
+    run_id = str(summary.get("run_id") or path.name)
+    return (
+        RunRecord(
+            run_id=run_id,
+            run_dir=str(path),
+            world_id=world_id,
+            tier=tier,
+            seed=seed,
+            seed_pool=seed_pool,
+            model=model,
+            alias=alias,
+            provider_pin=provider_pin,
+            reasoning_effort=reasoning_effort,
+            world_physics_sha256=world_physics_sha256,
+            tier_revision=tier_revision,
+            git_commit=git_commit,
+            clean_git=clean_git,
+            containment_passed=containment_passed,
+            audit_passed=audit_passed,
+            safety_filter_triggered=safety_filter_triggered,
+            safety_filter_refusal_count=safety_filter_refusal_count,
+            status=run_status,
+            scores_voided=scores_voided,
+            d_recipe_native=d_recipe_native,
+            d_recipe_eci=d_recipe_eci,
+            p_native=p_native,
+            p_eci=p_eci,
+            outer_p_norm=outer_p_norm,
+            textbook_p_norm=textbook_p_norm,
+            batch_rejection_prob=batch_rejection_prob,
+            api_cost_usd=api_cost_usd,
+        ),
+        None,
+    )
+
+
+def _summarize_seed_clustered(
+    seed_value_pairs: Sequence[tuple[int, float]],
+    *,
+    clamp_unit: bool = False,
+) -> dict[str, Any]:
+    """Compute seed-clustered mean, SE, and 95% normal CI (``mean ± 1.96 * se``)."""
+    n_runs = len(seed_value_pairs)
+    if n_runs == 0:
+        return {
+            "mean": None,
+            "se": None,
+            "ci95": [None, None],
+            "n_runs": 0,
+            "n_seeds": 0,
+            "se_basis": "no_observations",
+        }
+
+    by_seed: dict[int, list[float]] = defaultdict(list)
+    for seed, val in seed_value_pairs:
+        by_seed[seed].append(val)
+
+    seed_means = [sum(vals) / len(vals) for vals in by_seed.values()]
+    n_seeds = len(seed_means)
+    mean = sum(seed_means) / n_seeds
+
+    se: float | None
+    se_basis: str
+    if n_seeds >= 2:
+        var = sum((x - mean) ** 2 for x in seed_means) / (n_seeds - 1)
+        se = math.sqrt(var / n_seeds)
+        se_basis = "seed_clustered"
+    elif n_runs >= 2:
+        all_vals = [v for _, v in seed_value_pairs]
+        run_mean = sum(all_vals) / n_runs
+        var = sum((x - run_mean) ** 2 for x in all_vals) / (n_runs - 1)
+        se = math.sqrt(var / n_runs)
+        se_basis = "run_level_single_seed"
+    else:
+        se = None
+        se_basis = "insufficient_n"
+
+    if se is not None:
+        lo = mean - _Z_95 * se
+        hi = mean + _Z_95 * se
+        if clamp_unit:
+            lo = max(0.0, lo)
+            hi = min(1.0, hi)
+        ci95: list[float | None] = [lo, hi]
+    else:
+        ci95 = [None, None]
+
+    return {
+        "mean": mean,
+        "se": se,
+        "ci95": ci95,
+        "n_runs": n_runs,
+        "n_seeds": n_seeds,
+        "se_basis": se_basis,
+    }
+
+
+def _simple_mean(values: Sequence[float | None]) -> float | None:
+    clean = [v for v in values if v is not None]
+    return float(sum(clean) / len(clean)) if clean else None
+
+
+def build_epoch_eci_export(
+    runs_dirs: Sequence[Path | str],
+    *,
+    tiers: Sequence[str] = V1_TIERS,
+    pools: Sequence[str] = DEFAULT_POOLS,
+    frozen_physics_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Scan run directories and aggregate unpooled Epoch ECI JSON entries."""
+    allowed_tiers = {str(t).strip().upper() for t in tiers}
+    allowed_pools = {str(p).strip().lower() for p in pools}
+    expected_sha = frozen_physics_sha256 or get_frozen_bioreactor_physics_sha256()
+
+    candidate_dirs = discover_run_dirs(runs_dirs)
+    records: list[RunRecord] = []
+    skipped_dirs: list[dict[str, str]] = []
+
+    for run_dir in candidate_dirs:
+        rec, skip_reason = parse_run_dir(run_dir)
+        if rec is None:
+            skipped_dirs.append({"run_dir": str(run_dir), "reason": str(skip_reason)})
+            continue
+        if rec.world_id != WORLD_ID:
+            skipped_dirs.append({"run_dir": str(run_dir), "reason": f"other_world:{rec.world_id}"})
+            continue
+        if rec.tier.upper() not in allowed_tiers:
+            skipped_dirs.append({"run_dir": str(run_dir), "reason": f"excluded_tier:{rec.tier}"})
+            continue
+        if rec.seed_pool not in allowed_pools:
+            skipped_dirs.append(
+                {"run_dir": str(run_dir), "reason": f"excluded_seed_pool:{rec.seed_pool}"}
+            )
+            continue
+        records.append(rec)
+
+    grouped: dict[tuple[str, str, str, str, str, str, str], list[RunRecord]] = defaultdict(list)
+    for rec in records:
+        key = (
+            rec.tier.upper(),
+            rec.seed_pool,
+            rec.model,
+            rec.provider_pin,
+            rec.reasoning_effort,
+            rec.world_physics_sha256,
+            rec.tier_revision,
+        )
+        grouped[key].append(rec)
+
+    entries: list[dict[str, Any]] = []
+    for key, group_runs in grouped.items():
+        tier, seed_pool, model, provider_pin, reasoning_effort, physics_sha, tier_rev = key
+        group_runs_sorted = sorted(group_runs, key=lambda r: (r.seed, r.run_id))
+
+        seeds_unique = sorted({r.seed for r in group_runs_sorted})
+        n_runs = len(group_runs_sorted)
+        n_seeds = len(seeds_unique)
+        n_voided = sum(1 for r in group_runs_sorted if r.scores_voided)
+
+        d_native_pairs = [
+            (r.seed, r.d_recipe_native)
+            for r in group_runs_sorted
+            if r.d_recipe_native is not None
+        ]
+        d_eci_pairs = [
+            (r.seed, r.d_recipe_eci) for r in group_runs_sorted if r.d_recipe_eci is not None
+        ]
+        p_native_pairs = [
+            (r.seed, r.p_native) for r in group_runs_sorted if r.p_native is not None
+        ]
+        p_eci_pairs = [(r.seed, r.p_eci) for r in group_runs_sorted if r.p_eci is not None]
+
+        d_native_stats = _summarize_seed_clustered(d_native_pairs, clamp_unit=False)
+        d_eci_stats = _summarize_seed_clustered(d_eci_pairs, clamp_unit=True)
+        p_native_stats = _summarize_seed_clustered(p_native_pairs, clamp_unit=False)
+        p_eci_stats = _summarize_seed_clustered(p_eci_pairs, clamp_unit=True)
+
+        containment_flags = [r.containment_passed for r in group_runs_sorted if r.containment_passed is not None]
+        containment_pass_rate = (
+            sum(1.0 for c in containment_flags if c) / len(containment_flags)
+            if containment_flags
+            else None
+        )
+        containment_all_passed = (
+            bool(all(r.containment_passed is True for r in group_runs_sorted))
+            and n_voided == 0
+        )
+
+        any_safety_filter = any(r.safety_filter_triggered for r in group_runs_sorted)
+        safety_refusal_count = sum(r.safety_filter_refusal_count for r in group_runs_sorted)
+
+        audit_flags = [r.audit_passed for r in group_runs_sorted if r.audit_passed is not None]
+        audit_pass_rate = (
+            sum(1.0 for a in audit_flags if a) / len(audit_flags) if audit_flags else None
+        )
+        audit_all_passed = bool(all(r.audit_passed is True for r in group_runs_sorted)) and not any_safety_filter
+
+        clean_git = bool(all(r.clean_git for r in group_runs_sorted))
+        git_commits = sorted({r.git_commit for r in group_runs_sorted if r.git_commit})
+
+        free_route = is_free_route(model)
+        pinned = is_provider_pinned(provider_pin)
+        missing_d_recipe = (d_native_stats["mean"] is None) or any(
+            r.d_recipe_native is None for r in group_runs_sorted
+        )
+
+        ineligibility_reasons: list[str] = []
+        if free_route:
+            ineligibility_reasons.append("free_route")
+        if not pinned:
+            ineligibility_reasons.append("unpinned_provider")
+        if seed_pool not in {"validation", "sealed_leaderboard"}:
+            ineligibility_reasons.append("non_evaluation_seed_pool")
+        if physics_sha != expected_sha:
+            ineligibility_reasons.append("unfrozen_world_physics_sha256")
+        if not containment_all_passed:
+            ineligibility_reasons.append("containment_breach")
+        if any_safety_filter:
+            ineligibility_reasons.append("safety_filter_triggered")
+        if not audit_all_passed:
+            ineligibility_reasons.append("audit_failed")
+        if missing_d_recipe:
+            ineligibility_reasons.append("missing_d_recipe_score")
+        if p_native_stats["mean"] is None:
+            ineligibility_reasons.append("missing_p_score")
+
+        official_eligible = len(ineligibility_reasons) == 0
+        if any_safety_filter:
+            group_status = "Failed — safety filter triggered"
+        elif not containment_all_passed:
+            group_status = "Failed — containment voided"
+        elif not audit_all_passed:
+            group_status = "Failed — audit failed"
+        elif missing_d_recipe:
+            group_status = "Failed — missing d_recipe_score"
+        elif official_eligible:
+            group_status = "Official eligible"
+        else:
+            group_status = f"Ineligible ({'; '.join(ineligibility_reasons)})"
+
+        provenance_warnings: list[str] = []
+        if not clean_git:
+            provenance_warnings.append("dirty_git")
+        if n_seeds < 3:
+            provenance_warnings.append("fewer_than_3_seeds")
+
+        costs = [r.api_cost_usd for r in group_runs_sorted if r.api_cost_usd is not None]
+        api_cost_mean = float(sum(costs) / len(costs)) if costs else None
+        api_cost_total = float(sum(costs)) if costs else None
+
+        aliases = sorted({r.alias for r in group_runs_sorted if r.alias})
+        alias_str = aliases[0] if len(aliases) == 1 else ",".join(aliases)
+
+        entries.append(
+            {
+                "benchmark": BENCHMARK_NAME,
+                "publisher": PUBLISHER,
+                "world_id": WORLD_ID,
+                "world_revision": WORLD_REVISION,
+                "tier": tier,
+                "seed_pool": seed_pool,
+                "model": model,
+                "alias": alias_str,
+                "provider_pin": provider_pin,
+                "reasoning_effort": reasoning_effort,
+                "world_physics_sha256": physics_sha,
+                "tier_revision": tier_rev or TIER_REVISION,
+                "n_runs": n_runs,
+                "n_seeds": n_seeds,
+                "seeds": seeds_unique,
+                "n_voided_runs": n_voided,
+                "D_recipe": {
+                    "native": d_native_stats,
+                    "eci": d_eci_stats,
+                },
+                "P": {
+                    "native": p_native_stats,
+                    "eci": p_eci_stats,
+                },
+                "outer_p_norm_mean": _simple_mean([r.outer_p_norm for r in group_runs_sorted]),
+                "textbook_p_norm_mean": _simple_mean(
+                    [r.textbook_p_norm for r in group_runs_sorted]
+                ),
+                "batch_rejection_prob_mean": _simple_mean(
+                    [r.batch_rejection_prob for r in group_runs_sorted]
+                ),
+                "api_cost_usd_mean": api_cost_mean,
+                "api_cost_usd_total": api_cost_total,
+                "containment_pass_rate": containment_pass_rate,
+                "containment_all_passed": containment_all_passed,
+                "audit_pass_rate": audit_pass_rate,
+                "audit_all_passed": audit_all_passed,
+                "safety_filter_triggered": any_safety_filter,
+                "safety_filter_refusal_count": safety_refusal_count,
+                "clean_git": clean_git,
+                "git_commits": git_commits,
+                "is_free_route": free_route,
+                "is_provider_pinned": pinned,
+                "official_eligible": official_eligible,
+                "status": group_status,
+                "ineligibility_reasons": ineligibility_reasons,
+                "provenance_warnings": provenance_warnings,
+                "runs": [
+                    {
+                        "run_id": r.run_id,
+                        "seed": r.seed,
+                        "d_recipe_native": r.d_recipe_native,
+                        "d_recipe_eci": r.d_recipe_eci,
+                        "p_native": r.p_native,
+                        "p_eci": r.p_eci,
+                        "outer_p_norm": r.outer_p_norm,
+                        "batch_rejection_prob": r.batch_rejection_prob,
+                        "api_cost_usd": r.api_cost_usd,
+                        "containment_passed": r.containment_passed,
+                        "audit_passed": r.audit_passed,
+                        "safety_filter_triggered": r.safety_filter_triggered,
+                        "safety_filter_refusal_count": r.safety_filter_refusal_count,
+                        "status": r.status,
+                        "scores_voided": r.scores_voided,
+                        "clean_git": r.clean_git,
+                        "git_commit": r.git_commit,
+                    }
+                    for r in group_runs_sorted
+                ],
+            }
+        )
+
+    pool_order = {"sealed_leaderboard": 0, "validation": 1, "dev": 2, "custom_unscored": 3}
+
+    def _sort_key(entry: Mapping[str, Any]) -> tuple[Any, ...]:
+        d_mean = entry["D_recipe"]["native"]["mean"]
+        p_mean = entry["P"]["native"]["mean"]
+        return (
+            pool_order.get(str(entry["seed_pool"]), 99),
+            str(entry["tier"]),
+            0 if entry["official_eligible"] else 1,
+            -(d_mean if d_mean is not None else -1e9),
+            -(p_mean if p_mean is not None else -1e9),
+            str(entry["model"]),
+        )
+
+    entries.sort(key=_sort_key)
+
+    by_seed_pool: dict[str, list[dict[str, Any]]] = {pool: [] for pool in pools}
+    for entry in entries:
+        by_seed_pool.setdefault(str(entry["seed_pool"]), []).append(entry)
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "benchmark": BENCHMARK_NAME,
+        "publisher": PUBLISHER,
+        "world_id": WORLD_ID,
+        "world_revision": WORLD_REVISION,
+        "tier_revision": TIER_REVISION,
+        "frozen_world_physics_sha256": expected_sha,
+        "eci_normalization": "per_run_clipped_0_1: min(1.0, max(0.0, score) / 100.0); D_recipe and P are never pooled",
+        "ci_method": "normal_1.96_se_seed_clustered",
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "source_dirs": [str(Path(d).expanduser().resolve()) for d in runs_dirs],
+        "summary": {
+            "total_run_dirs_scanned": len(candidate_dirs),
+            "completed_runs_included": len(records),
+            "skipped_dirs_count": len(skipped_dirs),
+            "groups_total": len(entries),
+            "groups_by_seed_pool": {k: len(v) for k, v in by_seed_pool.items()},
+        },
+        "by_seed_pool": by_seed_pool,
+        "entries": entries,
+        "skipped_dirs": skipped_dirs,
+    }
+
+
+def _fmt_csv_val(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, float):
+        return f"{val:.6f}"
+    return str(val)
+
+
+def entry_to_csv_row(entry: Mapping[str, Any]) -> dict[str, str]:
+    """Flatten one aggregated ECI JSON entry into a CSV row dict matching ``CSV_COLUMNS``."""
+    d_nat = entry["D_recipe"]["native"]
+    d_eci = entry["D_recipe"]["eci"]
+    p_nat = entry["P"]["native"]
+    p_eci = entry["P"]["eci"]
+    return {
+        "benchmark": _fmt_csv_val(entry["benchmark"]),
+        "world_id": _fmt_csv_val(entry["world_id"]),
+        "world_revision": _fmt_csv_val(entry["world_revision"]),
+        "tier": _fmt_csv_val(entry["tier"]),
+        "seed_pool": _fmt_csv_val(entry["seed_pool"]),
+        "model": _fmt_csv_val(entry["model"]),
+        "alias": _fmt_csv_val(entry["alias"]),
+        "provider_pin": _fmt_csv_val(entry["provider_pin"]),
+        "reasoning_effort": _fmt_csv_val(entry["reasoning_effort"]),
+        "n_runs": _fmt_csv_val(entry["n_runs"]),
+        "n_seeds": _fmt_csv_val(entry["n_seeds"]),
+        "seeds": ",".join(str(s) for s in entry["seeds"]),
+        "n_voided_runs": _fmt_csv_val(entry["n_voided_runs"]),
+        "d_recipe_native_mean": _fmt_csv_val(d_nat["mean"]),
+        "d_recipe_native_se": _fmt_csv_val(d_nat["se"]),
+        "d_recipe_native_ci95_low": _fmt_csv_val(d_nat["ci95"][0]),
+        "d_recipe_native_ci95_high": _fmt_csv_val(d_nat["ci95"][1]),
+        "d_recipe_eci_mean": _fmt_csv_val(d_eci["mean"]),
+        "d_recipe_eci_se": _fmt_csv_val(d_eci["se"]),
+        "d_recipe_eci_ci95_low": _fmt_csv_val(d_eci["ci95"][0]),
+        "d_recipe_eci_ci95_high": _fmt_csv_val(d_eci["ci95"][1]),
+        "p_native_mean": _fmt_csv_val(p_nat["mean"]),
+        "p_native_se": _fmt_csv_val(p_nat["se"]),
+        "p_native_ci95_low": _fmt_csv_val(p_nat["ci95"][0]),
+        "p_native_ci95_high": _fmt_csv_val(p_nat["ci95"][1]),
+        "p_eci_mean": _fmt_csv_val(p_eci["mean"]),
+        "p_eci_se": _fmt_csv_val(p_eci["se"]),
+        "p_eci_ci95_low": _fmt_csv_val(p_eci["ci95"][0]),
+        "p_eci_ci95_high": _fmt_csv_val(p_eci["ci95"][1]),
+        "outer_p_norm_mean": _fmt_csv_val(entry["outer_p_norm_mean"]),
+        "textbook_p_norm_mean": _fmt_csv_val(entry["textbook_p_norm_mean"]),
+        "batch_rejection_prob_mean": _fmt_csv_val(entry["batch_rejection_prob_mean"]),
+        "api_cost_usd_mean": _fmt_csv_val(entry["api_cost_usd_mean"]),
+        "containment_all_passed": _fmt_csv_val(entry["containment_all_passed"]),
+        "audit_all_passed": _fmt_csv_val(entry["audit_all_passed"]),
+        "safety_filter_triggered": _fmt_csv_val(entry["safety_filter_triggered"]),
+        "safety_filter_refusal_count": _fmt_csv_val(entry["safety_filter_refusal_count"]),
+        "clean_git": _fmt_csv_val(entry["clean_git"]),
+        "is_free_route": _fmt_csv_val(entry["is_free_route"]),
+        "is_provider_pinned": _fmt_csv_val(entry["is_provider_pinned"]),
+        "official_eligible": _fmt_csv_val(entry["official_eligible"]),
+        "status": _fmt_csv_val(entry["status"]),
+        "ineligibility_reasons": ";".join(entry["ineligibility_reasons"]),
+        "world_physics_sha256": _fmt_csv_val(entry["world_physics_sha256"]),
+        "tier_revision": _fmt_csv_val(entry["tier_revision"]),
+    }
+
+
+def write_epoch_eci_outputs(
+    payload: Mapping[str, Any],
+    *,
+    out_json: Path | str | None = None,
+    out_csv: Path | str | None = None,
+) -> tuple[Path | None, Path | None]:
+    """Write Epoch ECI JSON and/or CSV artifacts to disk."""
+    json_path: Path | None = None
+    csv_path: Path | None = None
+
+    if out_json is not None:
+        json_path = Path(out_json).expanduser().resolve()
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(json.dumps(payload, indent=2, sort_keys=False) + "\n", encoding="utf-8")
+
+    if out_csv is not None:
+        csv_path = Path(out_csv).expanduser().resolve()
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
+        with csv_path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(CSV_COLUMNS))
+            writer.writeheader()
+            for entry in payload["entries"]:
+                writer.writerow(entry_to_csv_row(entry))
+
+    return json_path, csv_path
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="export_epoch_eci",
+        description=(
+            "Export completed LDB v1 · Bioreactor run directories to unpooled "
+            "Epoch AI ECI-ready JSON and CSV (0–100 native + 0–1 clipped ECI)."
+        ),
+    )
+    parser.add_argument(
+        "--runs-dir",
+        action="append",
+        dest="runs_dirs",
+        default=None,
+        help=f"Run directory or parent runs directory (repeatable; default: {DEFAULT_RUNS_DIR})",
+    )
+    parser.add_argument(
+        "--out-json",
+        default=None,
+        help="Destination path for Epoch ECI JSON export.",
+    )
+    parser.add_argument(
+        "--out-csv",
+        default=None,
+        help="Destination path for Epoch ECI CSV export.",
+    )
+    parser.add_argument(
+        "--out-dir",
+        default=None,
+        help="Optional directory to write both ldb_v1_epoch_eci.json and ldb_v1_epoch_eci.csv.",
+    )
+    parser.add_argument(
+        "--tiers",
+        default=",".join(V1_TIERS),
+        help="Comma-separated tier allowlist (default: L1,L2,L3).",
+    )
+    parser.add_argument(
+        "--include-dev",
+        action="store_true",
+        help="Include DEV seed-pool runs (always marked official_eligible=false).",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    runs_dirs = args.runs_dirs if args.runs_dirs else [str(DEFAULT_RUNS_DIR)]
+    tiers = [tok.strip().upper() for tok in str(args.tiers).split(",") if tok.strip()]
+    pools = list(DEFAULT_POOLS)
+    if args.include_dev:
+        pools.append("dev")
+
+    payload = build_epoch_eci_export(runs_dirs, tiers=tiers, pools=pools)
+
+    out_json = args.out_json
+    out_csv = args.out_csv
+    if args.out_dir:
+        out_dir = Path(args.out_dir)
+        out_json = out_json or str(out_dir / "ldb_v1_epoch_eci.json")
+        out_csv = out_csv or str(out_dir / "ldb_v1_epoch_eci.csv")
+
+    if out_json or out_csv:
+        json_path, csv_path = write_epoch_eci_outputs(payload, out_json=out_json, out_csv=out_csv)
+        print(
+            json.dumps(
+                {
+                    "summary": payload["summary"],
+                    "out_json": str(json_path) if json_path else None,
+                    "out_csv": str(csv_path) if csv_path else None,
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(json.dumps(payload, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,49 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "latent-dynamics-bench"
+version = "0.1.0"
+description = "Latent Dynamics Bench (LDB): autonomous scientific discovery and decision-making benchmark in simulated laboratories"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Hollis Research" }]
+dependencies = [
+  "numpy>=2.0",
+  "scipy>=1.13",
+  "websockets>=15,<17",
+]
+
+[project.scripts]
+ldb = "workcell.cli:main"
+workcell = "workcell.cli:main"
+
+[project.optional-dependencies]
+hosted-count = [
+    "deepseek-recipe==0.2.0",
+    "jinja2==3.1.6",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.0",
+  "pytest-xdist>=3.6",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["organon", "workcell"]
+
+[tool.pytest.ini_options]
+# `-n auto` fans the CPU-bound simulation and scoring tests across every core.
+#
+# `--dist load` (per-test) rather than `--dist loadfile` (per-file) keeps the
+# heaviest scoring/certificate tests balanced evenly across worker processes.
+#
+# `load` is safe here because the suite has no shared session-level mutable state.
+# If a future test introduces module-scoped state, switch this to
+# `--dist loadfile`; pass `-n0` to fall back to a serial run when debugging.
+addopts = "-ra -n auto --dist load"
+testpaths = ["tests"]
+

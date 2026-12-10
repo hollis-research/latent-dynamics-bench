@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use this benchmark harness or methodology in your research, please cite it as below."
+title: "Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)"
+type: software
+authors:
+  - name: "Hollis Research"
+    website: "https://hollisresearch.org"
+license: Apache-2.0
+url: "https://hollisresearch.org"
+repository-code: "https://github.com/hollis-research/latent-dynamics-bench"
+version: "1.0.0"
+date-released: "2026-12-10"

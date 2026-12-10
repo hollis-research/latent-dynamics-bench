@@ -1,0 +1,4 @@
+#!/bin/sh
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+mkdir -p /dev/shm && mount -t tmpfs -o mode=1777,size=512m tmpfs /dev/shm
+exec /usr/local/bin/python3 -u /usr/local/sbin/guest_agent.py

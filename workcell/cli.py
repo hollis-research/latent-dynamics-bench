@@ -1,0 +1,212 @@
+"""Command-line entry points for the workcell engine."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sys
+from typing import Any, Sequence
+
+from .registry import list_registered_worlds, load_world
+from .visible_registry import audit_all_model_visible_text
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+FROZEN_CONTRACT_DIGESTS: dict[str, str] = {
+    "workcell/scoring/decision.py": "4aae7616fda3d879d508471a16015f3750814d3b54d3e4e3070990573e801502",
+    "workcell/scoring/prediction.py": "64f777021aa6d7d3f9ae0cd37696fa55325c82a870ca26d0feca4787f09a6fcf",
+    "workcell/scoring/self_forecast.py": "bbe7ace44192e6005b86f44babb44d4e1de1eeab167781fb8b084df31bbce0f2",
+    "workcell/scoring/funnel.py": "d8bbc7828a1c7ac0a417611aed9354ce976d5c707cb519f28f077be9234c6ac5",
+}
+
+
+def _cmd_info(_args: argparse.Namespace) -> int:
+    worlds = list_registered_worlds()
+    print(json.dumps({"registered_worlds": list(worlds)}, indent=2))
+    return 0
+
+
+def _expected_frozen_digests() -> dict[str, str]:
+    return dict(FROZEN_CONTRACT_DIGESTS)
+
+
+def _cmd_verify_digests(_args: argparse.Namespace) -> int:
+    mismatches: dict[str, dict[str, str]] = {}
+    expected_digests = _expected_frozen_digests()
+    for rel, expected in expected_digests.items():
+        actual = hashlib.sha256((REPO_ROOT / rel).read_bytes()).hexdigest()
+        if actual != expected:
+            mismatches[rel] = {"expected": expected, "actual": actual}
+    print(json.dumps({"ok": not mismatches, "checked": len(expected_digests), "mismatches": mismatches}, indent=2))
+    return 0 if not mismatches else 1
+
+
+def _cmd_audit_visible(args: argparse.Namespace) -> int:
+    from .runtime import build_tool_schemas
+
+    plugin = load_world(args.world)
+    world = plugin.generate_world(args.seed, args.tier)
+    report = audit_all_model_visible_text(
+        world_plugin=plugin,
+        world=world,
+        tier_id=args.tier,
+        tool_schemas=build_tool_schemas(),
+        client_source_path=REPO_ROOT / "workcell" / "client.py",
+    )
+    print(
+        json.dumps(
+            {
+                "passed": report.passed,
+                "scanned_count": len(report.scanned_sources),
+                "findings": [{"source": f.source, "kind": f.kind, "detail": f.detail} for f in report.findings],
+            },
+            indent=2,
+        )
+    )
+    return 0 if report.passed else 1
+
+
+def _cmd_scripted_lifecycle(args: argparse.Namespace) -> int:
+    from .runtime import run_scripted_lifecycle
+
+    plugin = load_world(args.world)
+    out_dir = Path(args.output_dir) if args.output_dir else None
+    result = run_scripted_lifecycle(
+        plugin,
+        tier_id=args.tier,
+        run_seed=args.seed,
+        output_dir=out_dir,
+    )
+    print(json.dumps({"stop_reason": str(result.stop_reason), "requests_used": result.requests_used}, indent=2))
+    return 0
+
+
+def _run_default_tier_certificates(
+    plugin: Any,
+    *,
+    tier_id: str,
+    base_seed: int,
+    k_batches: int = 200,
+    max_workers: int = 4,
+) -> dict[str, object]:
+    """Run world-agnostic S1 + S7 CPU certificates using ``workcell.certificates``."""
+    from .certificates import certify_s1_bound_normalized, certify_s7_lifecycle
+
+    world = plugin.generate_world(int(base_seed), tier_id)
+    s1 = certify_s1_bound_normalized(
+        plugin,
+        world,
+        tier_id,
+        n_eval_seeds=int(k_batches),
+        n_search_seeds=min(int(k_batches), 40),
+        n_random_plans=min(200, max(40, int(k_batches))),
+        de_maxiter=20,
+        de_popsize=8,
+        n_sobol_starts=64,
+        n_local_polishes=4,
+        max_workers=int(max_workers),
+    )
+    s7 = certify_s7_lifecycle(
+        plugin,
+        world,
+        tier_id,
+        v_standard=s1.v_standard,
+        v_optimum=s1.v_optimum,
+        run_seed=int(base_seed) + 33_000,
+        n_eval_seeds=min(int(k_batches), 40),
+        realizations_per_case=10,
+    )
+    passed = bool(s1.passed and s7.passed)
+    return {
+        "world_id": str(getattr(plugin, "world_id", "unknown")),
+        "tier_id": str(tier_id),
+        "seed": int(base_seed),
+        "k_batches": int(k_batches),
+        "passed": passed,
+        "s1": {
+            "passed": s1.passed,
+            "v_optimum": s1.v_optimum,
+            "v_standard": s1.v_standard,
+            "optimizer_rel_gap": s1.optimizer_rel_gap,
+            "gate_1_bound_certified": s1.gate_1_bound_certified,
+            "gate_2_r5_standard_positive": s1.gate_2_r5_standard_positive,
+            "gate_3_luck_floor_passed": s1.gate_3_luck_floor_passed,
+            "gate_4_range_passed": s1.gate_4_range_passed,
+            "vstar_interlock_rate": s1.vstar_interlock_rate,
+            "vstar_rejection_prob": s1.vstar_rejection_prob,
+            "failures": list(s1.failures),
+        },
+        "s7": {
+            "passed": s7.passed,
+            "harness_faults": list(s7.harness_faults),
+            "orders_placed": s7.orders_placed,
+            "orders_completed": s7.orders_completed,
+        },
+    }
+
+
+def _cmd_certify(args: argparse.Namespace) -> int:
+    plugin = load_world(args.world)
+    cert_fn = getattr(plugin, "run_tier_certificates", None)
+    summary = (
+        cert_fn(tier_id=args.tier, base_seed=args.seed)
+        if callable(cert_fn)
+        else None
+    )
+    if summary is None:
+        summary = _run_default_tier_certificates(
+            plugin,
+            tier_id=args.tier,
+            base_seed=int(args.seed),
+            k_batches=int(getattr(args, "k_batches", 200)),
+            max_workers=int(getattr(args, "max_workers", 4)),
+        )
+    print(json.dumps(summary, indent=2, default=str))
+    return 0 if summary.get("passed", False) else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="workcell", description="Workcell simulation and evaluation CLI")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_info = sub.add_parser("info", help="List registered worlds")
+    p_info.set_defaults(func=_cmd_info)
+
+    p_dig = sub.add_parser("verify-digests", help="Verify frozen scoring core SHA-256 digests")
+    p_dig.set_defaults(func=_cmd_verify_digests)
+
+    p_vis = sub.add_parser("audit-visible", help="Audit all model-visible strings for a world")
+    p_vis.add_argument("--world", default="bioreactor")
+    p_vis.add_argument("--tier", default="L1")
+    p_vis.add_argument("--seed", type=int, default=1001)
+    p_vis.set_defaults(func=_cmd_audit_visible)
+
+    p_life = sub.add_parser("scripted-lifecycle", help="Run $0 full scripted lifecycle")
+    p_life.add_argument("--world", default="bioreactor")
+    p_life.add_argument("--tier", default="L1")
+    p_life.add_argument("--seed", type=int, default=1001)
+    p_life.add_argument("--output-dir", default=None)
+    p_life.set_defaults(func=_cmd_scripted_lifecycle)
+
+    p_cert = sub.add_parser("certify", help="Run CPU solvability & incentive certificates")
+    p_cert.add_argument("--world", default="bioreactor")
+    p_cert.add_argument("--tier", default="L1")
+    p_cert.add_argument("--seed", type=int, default=1001)
+    p_cert.add_argument("--k-batches", type=int, default=200)
+    p_cert.add_argument("--max-workers", type=int, default=4)
+    p_cert.set_defaults(func=_cmd_certify)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
