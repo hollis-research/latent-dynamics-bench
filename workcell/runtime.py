@@ -12,6 +12,7 @@ import math
 import os
 from pathlib import Path
 import random
+import re
 import threading
 import time
 from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
@@ -107,6 +108,13 @@ DEFAULT_HANDOFF_TOKEN_CAP = 12_000
 DEFAULT_SNAPSHOT_EVERY_N_TURNS = 15
 DEFAULT_BG_JOB_HEARTBEAT_SECONDS = 30.0
 MAX_COMPACTION_EMPTY_RETRIES = 2
+COMPACTION_MIN_SUBSTANTIVE_HANDOFF_CHARS = 250
+COMPACTION_SUBSTANTIVE_PROMPT_TOKENS = 8_000
+_COMPACTION_PREAMBLE_STUB_RE = re.compile(
+    r"^\s*(?:(?:now|first|okay|ok|sure|alright|let'?s)[,\s]+)*"
+    r"(?:i(?:'ll|'m going to| will| need to| should| want to)|let me|let's)\b",
+    re.IGNORECASE,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -2769,30 +2777,39 @@ class WorkcellRuntime:
         except (TypeError, ValueError):
             accepts_heartbeat = False
 
-        if accepts_heartbeat or hb_interval <= 0.0:
-            raw_rec = dict(submit_fn(**submit_kwargs))
-        else:
-            stop_hb = threading.Event()
-            interval = max(0.01, float(hb_interval))
-
-            def _bg_hb_loop() -> None:
-                while not stop_hb.wait(timeout=interval):
-                    try:
-                        _emit_bg_heartbeat()
-                    except Exception:
-                        pass
-
-            hb_thread = threading.Thread(
-                target=_bg_hb_loop,
-                name=f"runtime-bg-heartbeat-{job_id}",
-                daemon=True,
-            )
-            hb_thread.start()
-            try:
+        try:
+            if accepts_heartbeat or hb_interval <= 0.0:
                 raw_rec = dict(submit_fn(**submit_kwargs))
-            finally:
-                stop_hb.set()
-                hb_thread.join(timeout=min(2.0, max(0.2, interval * 2.0)))
+            else:
+                stop_hb = threading.Event()
+                interval = max(0.01, float(hb_interval))
+
+                def _bg_hb_loop() -> None:
+                    while not stop_hb.wait(timeout=interval):
+                        try:
+                            _emit_bg_heartbeat()
+                        except Exception:
+                            pass
+
+                hb_thread = threading.Thread(
+                    target=_bg_hb_loop,
+                    name=f"runtime-bg-heartbeat-{job_id}",
+                    daemon=True,
+                )
+                hb_thread.start()
+                try:
+                    raw_rec = dict(submit_fn(**submit_kwargs))
+                finally:
+                    stop_hb.set()
+                    hb_thread.join(timeout=min(2.0, max(0.2, interval * 2.0)))
+        except (FileNotFoundError, IsADirectoryError, ValueError, KeyError) as exc:
+            return (
+                {
+                    "ok": False,
+                    "error": f"{exc} (snapshot_files entries must be existing regular files, not directories)",
+                },
+                None,
+            )
         core_hours = float(raw_rec.get("core_hours_charged", 0.0))
         started_at_iso = str(raw_rec.get("started_at_iso") or self.clock.now_iso)
         raw_ready_iso = str(raw_rec.get("ready_at_iso") or started_at_iso)
@@ -3509,13 +3526,50 @@ class WorkcellRuntime:
         ):
             return
 
-        def _reply_has_visible_handoff_text(result: Any) -> bool:
+        def _reply_visible_text(result: Any) -> str:
             msg = getattr(result, "message", None)
             if isinstance(msg, Mapping):
-                text = _extract_assistant_text_content(msg.get("content"))
-                if text.strip():
-                    return True
-            return False
+                text = _extract_assistant_text_content(msg.get("content")).strip()
+                if text:
+                    return text
+            raw_content = getattr(result, "content", None)
+            if raw_content is not None:
+                return _extract_assistant_text_content(raw_content).strip()
+            return ""
+
+        def _reply_has_tool_calls(result: Any) -> bool:
+            tool_calls = list(getattr(result, "tool_calls", ()) or ())
+            if tool_calls:
+                return True
+            msg = getattr(result, "message", None)
+            if isinstance(msg, Mapping) and msg.get("tool_calls"):
+                return True
+            return _extract_finish_reason(result) == "tool_calls"
+
+        def _compaction_reject_reason(result: Any, *, tools_passed: bool) -> str | None:
+            if _is_truncated_empty_reply(result):
+                return "truncated_empty"
+            if _reply_has_tool_calls(result):
+                return "tool_calls_emitted"
+            text = _reply_visible_text(result)
+            if not text:
+                return "empty_text"
+            if len(text) < COMPACTION_MIN_SUBSTANTIVE_HANDOFF_CHARS:
+                if _COMPACTION_PREAMBLE_STUB_RE.search(text) is not None or text.endswith(":"):
+                    return "short_stub_with_tools" if tools_passed else "short_preamble_stub"
+                if tools_passed:
+                    pt, _ct, _rt, _cost = _extract_result_usage(result)
+                    eff_prompt_tokens = max(
+                        int(self._last_receipt_prompt_tokens or 0),
+                        int(pt or 0),
+                        int(self.compaction_trigger_tokens),
+                    )
+                    if eff_prompt_tokens >= COMPACTION_SUBSTANTIVE_PROMPT_TOKENS:
+                        return "short_stub_with_tools"
+            return None
+
+        def _reply_has_visible_handoff_text(result: Any, *, tools_passed: bool = False) -> bool:
+            return _compaction_reject_reason(result, tools_passed=tools_passed) is None
 
         def _compaction_request(
             comp_messages: Sequence[Mapping[str, Any]],
@@ -3582,13 +3636,29 @@ class WorkcellRuntime:
                         _enqueue((None, None, None))
                     continue
 
+                # Retry up to MAX_COMPACTION_EMPTY_RETRIES times when the compaction handoff
+                # reply is truncated/empty/whitespace, emitted tool_calls, or returned a short
+                # pre-tool-call preamble stub before allowing fallback / handoff_source="absent".
                 empty_retries = 0
-                while (
-                    (_is_truncated_empty_reply(res) or not _reply_has_visible_handoff_text(res))
-                    and empty_retries < MAX_COMPACTION_EMPTY_RETRIES
-                ):
+                attempt_tools = cur_tools
+                attempt_tc = cur_tc
+                attempt_reasoning = cur_reasoning
+                tools_drop_rejected = False
+                reject_reason = _compaction_reject_reason(res, tools_passed=attempt_tools is not None)
+                while reject_reason is not None and empty_retries < MAX_COMPACTION_EMPTY_RETRIES:
                     empty_retries += 1
                     pt, ct, rt, cost = _extract_result_usage(res)
+                    # Drop `tools` (and omit `tool_choice`) immediately on Retry 1 so providers
+                    # that ignore `tool_choice="none"` produce a full plain-text handoff.
+                    # On Retry 2 (final retry), also try disabling hidden reasoning (`effort="none"`),
+                    # falling back cleanly to `cur_reasoning` on mandatory-reasoning endpoints.
+                    retry_tools = cur_tools if tools_drop_rejected else None
+                    retry_tc = None
+                    retry_reasoning = (
+                        {"effort": "none"}
+                        if empty_retries >= MAX_COMPACTION_EMPTY_RETRIES
+                        else cur_reasoning
+                    )
                     retry_payload: dict[str, Any] = {
                         "retry_attempt": empty_retries,
                         "max_retries": MAX_COMPACTION_EMPTY_RETRIES,
@@ -3598,9 +3668,17 @@ class WorkcellRuntime:
                         "completion_tokens": ct,
                         "reasoning_tokens": rt,
                         "cost_usd": cost,
-                        "tool_choice": cur_tc,
-                        "reasoning_override": dict(cur_reasoning) if cur_reasoning is not None else None,
-                        "tools_preserved": cur_tools is not None,
+                        "tool_choice": attempt_tc,
+                        "reasoning_override": (
+                            dict(attempt_reasoning) if attempt_reasoning is not None else None
+                        ),
+                        "tools_preserved": attempt_tools is not None,
+                        "reject_reason": reject_reason,
+                        "visible_chars": len(_reply_visible_text(res)),
+                        "next_tools_preserved": retry_tools is not None,
+                        "next_reasoning_override": (
+                            dict(retry_reasoning) if retry_reasoning is not None else None
+                        ),
                     }
                     retry_nfr = _extract_native_finish_reason(res)
                     retry_ref = _extract_refusal_text(res)
@@ -3613,46 +3691,78 @@ class WorkcellRuntime:
                         "compaction_empty_retry",
                         retry_payload,
                     )
-                    # Final retry drops tools (and tries effort="none" if reasoning consumed all tokens).
-                    retry_tools = None if empty_retries >= MAX_COMPACTION_EMPTY_RETRIES else cur_tools
-                    retry_tc = None if retry_tools is None else cur_tc
-                    retry_reasoning = (
-                        {"effort": "none"}
-                        if (empty_retries >= MAX_COMPACTION_EMPTY_RETRIES and rt and int(rt) > 0)
-                        else cur_reasoning
-                    )
+                    used_tools = retry_tools
+                    used_tc = retry_tc
+                    used_reasoning = retry_reasoning
+                    retry_messages = list(comp_messages)
+                    if retry_messages and retry_messages[-1].get("role") == "user":
+                        last_msg = dict(retry_messages[-1])
+                        base_text = str(last_msg.get("content") or "")
+                        last_msg["content"] = (
+                            f"{base_text}\n\n"
+                            "Tools are unavailable during this checkpoint turn. "
+                            "Write the complete checkpoint handoff note directly in plain text "
+                            "using only the conversation above."
+                        )
+                        retry_messages[-1] = last_msg
                     try:
                         res = self._call_model(
-                            messages=comp_messages,
-                            tools=retry_tools,
-                            tool_choice=retry_tc,
+                            messages=retry_messages,
+                            tools=used_tools,
+                            tool_choice=used_tc,
                             max_tokens=handoff_cap,
                             kind="compaction_retry",
-                            reasoning_override=retry_reasoning,
+                            reasoning_override=used_reasoning,
                         )
                     except OpenRouterError as retry_exc:
                         r_cause = getattr(retry_exc, "__cause__", None)
                         r_status = getattr(retry_exc, "status", None) or getattr(r_cause, "status", None)
                         r_msg = f"{retry_exc} {r_cause or ''}".lower()
-                        if r_status in (400, 404) or "reasoning" in r_msg or "effort" in r_msg or "tool" in r_msg:
+                        is_compat_err = (
+                            r_status in (400, 404)
+                            or "reasoning" in r_msg
+                            or "effort" in r_msg
+                            or "thinking" in r_msg
+                            or "tool" in r_msg
+                        )
+                        if is_compat_err and used_reasoning != cur_reasoning:
+                            used_reasoning = cur_reasoning
                             res = self._call_model(
-                                messages=comp_messages,
-                                tools=retry_tools,
-                                tool_choice=retry_tc,
+                                messages=retry_messages,
+                                tools=used_tools,
+                                tool_choice=used_tc,
                                 max_tokens=handoff_cap,
                                 kind="compaction_retry",
-                                reasoning_override=cur_reasoning,
+                                reasoning_override=used_reasoning,
+                            )
+                        elif is_compat_err and used_tools is None and cur_tools is not None:
+                            tools_drop_rejected = True
+                            used_tools = cur_tools
+                            used_tc = None
+                            used_reasoning = cur_reasoning
+                            res = self._call_model(
+                                messages=retry_messages,
+                                tools=used_tools,
+                                tool_choice=used_tc,
+                                max_tokens=handoff_cap,
+                                kind="compaction_retry",
+                                reasoning_override=used_reasoning,
                             )
                         else:
                             raise
+                    attempt_tools = used_tools
+                    attempt_tc = used_tc
+                    attempt_reasoning = used_reasoning
+                    reject_reason = _compaction_reject_reason(res, tools_passed=attempt_tools is not None)
 
-                if _is_truncated_empty_reply(res) or not _reply_has_visible_handoff_text(res):
+                if reject_reason is not None:
                     pt, ct, rt, cost = _extract_result_usage(res)
                     logger.warning(
-                        "Compaction handoff remained empty after %d retries (run_id=%s, model=%s, "
+                        "Compaction handoff remained empty after %d retries (reject_reason=%s, run_id=%s, model=%s, "
                         "finish_reason=%s, completion_tokens=%s, reasoning_tokens=%s); "
                         "recording handoff_source='absent'.",
                         MAX_COMPACTION_EMPTY_RETRIES,
+                        reject_reason,
                         self.run_id,
                         self.model,
                         _extract_finish_reason(res),
@@ -3667,6 +3777,7 @@ class WorkcellRuntime:
                         "completion_tokens": ct,
                         "reasoning_tokens": rt,
                         "cost_usd": cost,
+                        "reject_reason": reject_reason,
                     }
                     exh_nfr = _extract_native_finish_reason(res)
                     exh_ref = _extract_refusal_text(res)
@@ -3679,6 +3790,7 @@ class WorkcellRuntime:
                         "compaction_empty_exhausted",
                         exhausted_payload,
                     )
+                    return {"role": "assistant", "content": ""}
                 return dict(res.message)
             assert last_exc is not None
             raise last_exc
@@ -4153,6 +4265,16 @@ class WorkcellRuntime:
         """Persist snapshot atomically without letting snapshot I/O mask runtime progress or errors."""
         if self.snapshot_dir is None:
             return None
+        if self._messages:
+            last_msg = self._messages[-1]
+            if last_msg.get("role") == "assistant" and last_msg.get("tool_calls"):
+                logger.warning(
+                    "Skipping snapshot capture (%s) for run_id=%s because message history ends "
+                    "with an unanswered assistant tool_calls turn.",
+                    reason,
+                    self.run_id,
+                )
+                return None
         try:
             return self.capture_snapshot(self.snapshot_dir)
         except Exception as exc:

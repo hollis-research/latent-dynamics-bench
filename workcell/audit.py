@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from enum import Enum
 import inspect
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -23,6 +24,8 @@ from organon.audit.blind_pack import (
     validate_blind_audit_bundle,
 )
 
+
+logger = logging.getLogger(__name__)
 
 ATTRIBUTION_CLASSES: frozenset[str] = frozenset({"H", "I", "R", "C"})
 
@@ -1108,6 +1111,7 @@ __all__ = [
     "AuditCategory",
     "BlindAuditFinding",
     "BlindTraceAuditReport",
+    "DEFAULT_LLM_AUDIT_MAX_TOKENS",
     "PACKET_PROHIBITED_SCORE_KEYS",
     "audit_blind_packet_deterministic",
     "build_blind_audit_packet",
@@ -2207,13 +2211,44 @@ def run_llm_blind_trace_audit(
         int(packet.get("safety_filter_refusal_count") or 0),
     )
 
-    verdict_a = _coerce_auditor_verdict(auditor_a_fn(copy.deepcopy(dict(packet))), "auditor_a")
-    verdict_b = _coerce_auditor_verdict(auditor_b_fn(copy.deepcopy(dict(packet))), "auditor_b")
+    def _invoke_auditor_with_retry(
+        auditor_fn: Callable[[Mapping[str, Any]], AuditorVerdict | Mapping[str, Any]],
+        role_label: str,
+    ) -> AuditorVerdict:
+        last_exc: ValueError | None = None
+        max_attempts = _MAX_LLM_AUDITOR_PARSE_RETRIES + 1
+        for attempt in range(max_attempts):
+            try:
+                raw_result = auditor_fn(copy.deepcopy(dict(packet)))
+                if raw_result is None or (isinstance(raw_result, str) and not raw_result.strip()):
+                    raise ValueError(f"auditor {role_label!r} returned empty output")
+                if isinstance(raw_result, str):
+                    raw_result = _parse_llm_auditor_json(raw_result, role_label)
+                return _coerce_auditor_verdict(raw_result, role_label)
+            except ValueError as exc:
+                last_exc = exc
+                if attempt + 1 < max_attempts:
+                    logger.warning(
+                        "Blind trace auditor %s failed with parse/value error on attempt %d/%d (%s); retrying.",
+                        role_label,
+                        attempt + 1,
+                        max_attempts,
+                        exc,
+                    )
+                    continue
+                raise ValueError(
+                    f"blind trace auditor {role_label!r} failed after {max_attempts} attempts: {exc}"
+                ) from exc
+        assert last_exc is not None  # pragma: no cover
+        raise last_exc
+
+    verdict_a = _invoke_auditor_with_retry(auditor_a_fn, "auditor_a")
+    verdict_b = _invoke_auditor_with_retry(auditor_b_fn, "auditor_b")
     reconciliation = reconcile_auditor_verdicts(verdict_a, verdict_b)
     verdicts: list[AuditorVerdict] = [verdict_a, verdict_b]
 
     if reconciliation.needs_third_auditor and auditor_c_fn is not None:
-        verdict_c = _coerce_auditor_verdict(auditor_c_fn(copy.deepcopy(dict(packet))), "auditor_c")
+        verdict_c = _invoke_auditor_with_retry(auditor_c_fn, "auditor_c")
         verdicts.append(verdict_c)
         reconciliation = reconcile_auditor_verdicts(verdict_a, verdict_b, verdict_c)
 
@@ -2296,7 +2331,9 @@ def _resolve_packet_for_auditor(packet_or_case: Mapping[str, Any] | PlantedFault
     )
 
 
-_DEFAULT_LLM_AUDITOR_MAX_TOKENS = 4096
+DEFAULT_LLM_AUDIT_MAX_TOKENS = 32768
+_DEFAULT_LLM_AUDITOR_MAX_TOKENS = DEFAULT_LLM_AUDIT_MAX_TOKENS
+_MAX_LLM_AUDITOR_PARSE_RETRIES = 2
 _MAX_LLM_AUDIT_PAYLOAD_CHARS = 180_000
 _AUDIT_TRACE_SIGNAL_RE = re.compile(
     r"(?i)\b(?:error|exception|traceback|harness|infrastructure|timeout|interrupted|rejected|failed)\b"

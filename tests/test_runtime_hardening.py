@@ -744,3 +744,208 @@ def test_idempotent_resume_guard_skips_completed_final_window_and_self_forecast(
     assert res2.stop_reason == StopReason.DECLARED_FINISH
     assert res2.self_forecast == res1.self_forecast
     assert len(client2.recorded_requests) == 0
+
+
+@pytest.mark.parametrize("exc_cls", [FileNotFoundError, IsADirectoryError, ValueError])
+def test_submit_background_job_catches_snapshot_file_errors(
+    tmp_path: Path, exc_cls: type[Exception]
+) -> None:
+    class _FailingBgWorkstation(_TestWorkstation):
+        def submit_background_job(self, **kwargs: Any) -> dict[str, Any]:
+            raise exc_cls("bad snapshot_files path")
+
+    plugin, world, clock, eq, hooks, ledger, lab, _ws, metadata = _make_harness_stack(
+        tmp_path, run_seed=19
+    )
+    rt = WorkcellRuntime(
+        world_plugin=plugin,
+        world=world,
+        metadata=metadata,
+        clock=clock,
+        event_queue=eq,
+        hook_registry=hooks,
+        ledger=ledger,
+        lab_service=lab,
+        workstation=_FailingBgWorkstation(tmp_path / "ws"),
+        client=ScriptedChatClient([]),
+        model="bg-err",
+        harness_dir=tmp_path / "h",
+    )
+    out, _ = rt._execute_background_job(
+        {"command": "python3 run.py", "snapshot_files": ["missing_dir"]},
+    )
+    assert out["ok"] is False
+    assert "existing regular files" in out["error"]
+
+
+def test_capture_snapshot_safe_skips_unanswered_assistant_tool_calls(tmp_path: Path) -> None:
+    plugin, world, clock, eq, hooks, ledger, lab, ws, metadata = _make_harness_stack(
+        tmp_path, run_seed=23
+    )
+    snap_dir = tmp_path / "snap"
+    rt = WorkcellRuntime(
+        world_plugin=plugin,
+        world=world,
+        metadata=metadata,
+        clock=clock,
+        event_queue=eq,
+        hook_registry=hooks,
+        ledger=ledger,
+        lab_service=lab,
+        workstation=ws,
+        client=ScriptedChatClient([]),
+        model="snap-guard",
+        harness_dir=tmp_path / "h",
+        snapshot_dir=snap_dir,
+    )
+    rt._messages.append(
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "list_files", "arguments": "{}"}}
+            ],
+        }
+    )
+    assert rt._capture_snapshot_safe(reason="mid_tool_batch") is None
+    assert not snap_dir.exists()
+
+
+def test_compaction_rejects_short_stub_and_drops_tools_on_retry_1(tmp_path: Path) -> None:
+    class _StubThenFullClient:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        def chat(
+            self,
+            *,
+            model: str,
+            messages: Sequence[Mapping[str, Any]],
+            tools: Sequence[Mapping[str, Any]] | None = None,
+            tool_choice: str | Mapping[str, Any] | None = None,
+            max_tokens: int = 8192,
+            temperature: float | None = None,
+            extra: Mapping[str, Any] | None = None,
+            reasoning_override: Mapping[str, Any] | None = None,
+            require_usage: bool = True,
+        ) -> ChatResult:
+            self.calls.append(
+                {
+                    "tools": tools,
+                    "tool_choice": tool_choice,
+                    "last_user": str(messages[-1].get("content") or ""),
+                }
+            )
+            if len(self.calls) == 1:
+                text = "I'll now write the checkpoint handoff note:"
+            else:
+                text = "Verified findings and next steps: " + ("A" * 320)
+            msg = {"role": "assistant", "content": text}
+            return ChatResult(
+                model=model,
+                message=msg,
+                content=text,
+                tool_calls=(),
+                finish_reason="stop",
+                usage=OpenRouterUsage(
+                    prompt_tokens=90_000,
+                    completion_tokens=120,
+                    total_tokens=90_120,
+                    reasoning_tokens=0,
+                    raw={},
+                ),
+                raw={"choices": [{"finish_reason": "stop", "message": msg}]},
+            )
+
+    plugin, world, clock, eq, hooks, ledger, lab, ws, metadata = _make_harness_stack(
+        tmp_path, run_seed=29
+    )
+    spy = _StubThenFullClient()
+    rt = WorkcellRuntime(
+        world_plugin=plugin,
+        world=world,
+        metadata=metadata,
+        clock=clock,
+        event_queue=eq,
+        hook_registry=hooks,
+        ledger=ledger,
+        lab_service=lab,
+        workstation=ws,
+        client=spy,
+        model="stub-retry",
+        harness_dir=tmp_path / "h",
+        compaction_trigger_tokens=10_000,
+    )
+    rt._messages.extend(
+        [
+            {"role": "user", "content": "Begin experiment."},
+            {"role": "assistant", "content": "Running initial characterization."},
+        ]
+    )
+    rt._last_receipt_prompt_tokens = 12_000
+    rt._maybe_compact()
+    assert len(spy.calls) == 2
+    assert spy.calls[0]["tools"] is not None
+    assert spy.calls[1]["tools"] is None
+    assert "Tools are unavailable during this checkpoint turn." in spy.calls[1]["last_user"]
+
+
+def test_audit_32k_budget_and_parse_retry_plus_openrouter_stream_error_detail() -> None:
+    import io
+    import time as _time
+    from organon.labos.openrouter import OpenRouterStreamInterrupted, _read_chat_stream
+    from workcell.audit import (
+        DEFAULT_LLM_AUDIT_MAX_TOKENS,
+        build_blind_audit_packet,
+        run_llm_blind_trace_audit,
+    )
+
+    assert DEFAULT_LLM_AUDIT_MAX_TOKENS == 32768
+
+    packet = build_blind_audit_packet([{"event": "assistant_turn", "payload": {"content": "ok"}}])
+    calls_a = 0
+
+    def _flaky_a(_pkt: Mapping[str, Any]) -> Any:
+        nonlocal calls_a
+        calls_a += 1
+        if calls_a < 3:
+            return ""
+        return {
+            "attribution_class": "C",
+            "secondary_classes": [],
+            "confidence": 0.9,
+            "human_expert_blocked": False,
+            "outcome_changed_by_hir": False,
+            "evidence": "Clean run.",
+        }
+
+    def _clean_b(_pkt: Mapping[str, Any]) -> Mapping[str, Any]:
+        return {
+            "attribution_class": "C",
+            "secondary_classes": [],
+            "confidence": 0.95,
+            "human_expert_blocked": False,
+            "outcome_changed_by_hir": False,
+            "evidence": "Clean run.",
+        }
+
+    report = run_llm_blind_trace_audit(packet, _flaky_a, _clean_b)
+    assert calls_a == 3
+    assert report.valid_capability_evidence is True
+
+    sse = (
+        b'data: {"id":"gen-1","error":{"code":500,"message":"upstream safety block"},'
+        b'"choices":[{"index":0,"delta":{},"finish_reason":"error","native_finish_reason":"SAFETY"}]}\n\n'
+        b"data: [DONE]\n\n"
+    )
+    with pytest.raises(OpenRouterStreamInterrupted) as exc_info:
+        _read_chat_stream(
+            io.BytesIO(sse),
+            deadline=_time.monotonic() + 5.0,
+            generation=None,
+            on_generation=None,
+            on_usage=None,
+        )
+    msg = str(exc_info.value)
+    assert "upstream safety block" in msg
+    assert "native_finish_reason=SAFETY" in msg

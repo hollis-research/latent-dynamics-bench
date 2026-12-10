@@ -802,6 +802,7 @@ def _read_chat_stream(
     details: dict[tuple[str, Any, str | None], dict[str, Any]] = {}
     done = False
     terminal_error = False
+    stream_error_payload: Any = None
     try:
         for event in _sse_data(response, deadline):
             if event == b"[DONE]":
@@ -834,6 +835,7 @@ def _read_chat_stream(
                     )
             if chunk.get("error") is not None:
                 terminal_error = True
+                stream_error_payload = chunk.get("error")
             choices = chunk.get("choices", [])
             if not isinstance(choices, list) or len(choices) > 1:
                 raise OpenRouterStreamInterrupted("OpenRouter stream expected at most one choice")
@@ -877,7 +879,20 @@ def _read_chat_stream(
     except (ValueError, OSError, http.client.HTTPException) as exc:
         raise OpenRouterStreamInterrupted("Could not read OpenRouter stream") from exc
     if terminal_error:
-        raise OpenRouterStreamInterrupted("OpenRouter reported an error after starting the stream")
+        detail_parts: list[str] = []
+        if stream_error_payload is not None:
+            try:
+                err_txt = json.dumps(stream_error_payload, ensure_ascii=True)
+            except (TypeError, ValueError):
+                err_txt = str(stream_error_payload)
+            detail_parts.append(f"error={err_txt[:500]}")
+        nfr = choice.get("native_finish_reason")
+        if nfr:
+            detail_parts.append(f"native_finish_reason={nfr}")
+        detail = f" ({'; '.join(detail_parts)})" if detail_parts else ""
+        raise OpenRouterStreamInterrupted(
+            f"OpenRouter reported an error after starting the stream{detail}"
+        )
     if not done:
         raise OpenRouterStreamInterrupted("OpenRouter stream ended without [DONE]")
     finish_reason = choice.get("finish_reason")
