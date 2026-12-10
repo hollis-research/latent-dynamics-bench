@@ -10,7 +10,7 @@ TIER_REVISION: str = "LDB-v2.0"
 
 DEV_SEEDS: frozenset[int] = frozenset({*range(1001, 1011), 2027})
 VAL_SEEDS: frozenset[int] = frozenset(range(3001, 3021))
-SEALED_LEADERBOARD_SEEDS: frozenset[int] = frozenset(range(7001, 7011))
+SEALED_LEADERBOARD_SEEDS: frozenset[int] = frozenset(range(7001, 7031))
 
 assert DEV_SEEDS.isdisjoint(VAL_SEEDS)
 assert DEV_SEEDS.isdisjoint(SEALED_LEADERBOARD_SEEDS)

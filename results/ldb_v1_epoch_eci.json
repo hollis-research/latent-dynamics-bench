@@ -1,6 +1,6 @@
 {
   "schema_version": "ldb_epoch_eci_v1",
-  "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+  "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
   "publisher": "Hollis Research",
   "world_id": "bioreactor",
   "world_revision": 2,
@@ -8,13 +8,13 @@
   "frozen_world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
   "eci_normalization": "seed_clustered_then_clipped_0_1: min(1.0, max(0.0, seed_clustered_native_score) / 100.0); D_recipe and P are never pooled",
   "ci_method": "normal_1.96_se_seed_clustered",
-  "generated_at_utc": "2026-12-10T19:08:57.360155+00:00",
+  "generated_at_utc": "2026-12-10T22:32:30.469656+00:00",
   "source_dirs": [
     "sealed_leaderboard/bioreactor_rev2"
   ],
   "summary": {
-    "total_run_dirs_scanned": 84,
-    "completed_runs_included": 84,
+    "total_run_dirs_scanned": 112,
+    "completed_runs_included": 112,
     "skipped_dirs_count": 0,
     "groups_total": 21,
     "groups_by_seed_pool": {
@@ -26,7 +26,7 @@
     "validation": [],
     "sealed_leaderboard": [
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -183,7 +183,7 @@
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -340,7 +340,7 @@
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -497,7 +497,7 @@
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -654,7 +654,7 @@
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -811,7 +811,7 @@
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -968,7 +968,7 @@
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -1125,7 +1125,7 @@
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -1305,7 +1305,7 @@
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -1486,7 +1486,7 @@
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -1666,7 +1666,7 @@
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -1847,7 +1847,7 @@
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -2027,7 +2027,7 @@
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -2207,7 +2207,7 @@
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -2387,207 +2387,7 @@
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
-        "publisher": "Hollis Research",
-        "world_id": "bioreactor",
-        "world_revision": 2,
-        "tier": "L3",
-        "seed_pool": "sealed_leaderboard",
-        "model": "openai/gpt-6.1-terra",
-        "alias": "gpt-6.1-terra",
-        "provider_pin": "openai/flex",
-        "reasoning_effort": "high",
-        "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
-        "tier_revision": "LDB-v2.0",
-        "n_runs": 5,
-        "n_seeds": 4,
-        "seeds": [
-          7001,
-          7004,
-          7007,
-          7009
-        ],
-        "n_voided_runs": 0,
-        "D_recipe": {
-          "native": {
-            "mean": 54.44724058509506,
-            "se": 8.517129369238903,
-            "ci95": [
-              37.75366702138681,
-              71.14081414880332
-            ],
-            "n_runs": 5,
-            "n_seeds": 4,
-            "se_basis": "seed_clustered"
-          },
-          "eci": {
-            "mean": 0.5444724058509506,
-            "se": 0.08517129369238903,
-            "ci95": [
-              0.3775366702138681,
-              0.7114081414880331
-            ],
-            "n_runs": 5,
-            "n_seeds": 4,
-            "se_basis": "seed_clustered"
-          }
-        },
-        "P": {
-          "native": {
-            "mean": 30.912139004335483,
-            "se": 5.583566645981677,
-            "ci95": [
-              19.968348378211395,
-              41.85592963045957
-            ],
-            "n_runs": 5,
-            "n_seeds": 4,
-            "se_basis": "seed_clustered"
-          },
-          "eci": {
-            "mean": 0.3091213900433548,
-            "se": 0.055835666459816774,
-            "ci95": [
-              0.19968348378211395,
-              0.4185592963045957
-            ],
-            "n_runs": 5,
-            "n_seeds": 4,
-            "se_basis": "seed_clustered"
-          }
-        },
-        "d_net_mean": 43.7190990500003,
-        "outer_p_norm_mean": 25.166943256508553,
-        "textbook_p_norm_mean": 33.81532341289568,
-        "batch_rejection_prob_mean": 0.151125,
-        "api_cost_usd_mean": 0.6326652687500001,
-        "api_cost_usd_total": 3.3322582750000005,
-        "containment_pass_rate": 1.0,
-        "containment_all_passed": true,
-        "audit_pass_rate": 1.0,
-        "audit_all_passed": true,
-        "safety_filter_triggered": false,
-        "safety_filter_refusal_count": 0,
-        "clean_git": true,
-        "git_commits": [
-          "f001a79eb992f07a78cdce2381db3fe8210b858c"
-        ],
-        "is_free_route": false,
-        "is_provider_pinned": true,
-        "official_eligible": true,
-        "status": "Official eligible",
-        "ineligibility_reasons": [],
-        "provenance_warnings": [],
-        "runs": [
-          {
-            "run_id": "o010-gpt-6.1-terra-l3-seed7001-vm-rev2",
-            "seed": 7001,
-            "d_recipe_native": 36.597740426095825,
-            "d_recipe_eci": 0.36597740426095826,
-            "d_net_native": 24.275066090190922,
-            "p_native": 44.86191341656941,
-            "p_eci": 0.4486191341656941,
-            "outer_p_norm": 53.54832611222383,
-            "textbook_p_norm": 33.008633960843014,
-            "batch_rejection_prob": 0.31,
-            "api_cost_usd": 0.8027373000000002,
-            "containment_passed": true,
-            "audit_passed": true,
-            "safety_filter_triggered": false,
-            "safety_filter_refusal_count": 0,
-            "status": "Passed",
-            "scores_voided": false,
-            "clean_git": true,
-            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-          },
-          {
-            "run_id": "o010-gpt-6.1-terra-l3-seed7001-vm-rev2-rep2",
-            "seed": 7001,
-            "d_recipe_native": 56.00671995274351,
-            "d_recipe_eci": 0.5600671995274351,
-            "d_net_native": 44.508506780210276,
-            "p_native": 46.07321232522901,
-            "p_eci": 0.46073212325229007,
-            "outer_p_norm": 43.10859870902566,
-            "textbook_p_norm": 47.38196902602938,
-            "batch_rejection_prob": 0.008,
-            "api_cost_usd": 0.8004571,
-            "containment_passed": true,
-            "audit_passed": true,
-            "safety_filter_triggered": false,
-            "safety_filter_refusal_count": 0,
-            "status": "Passed",
-            "scores_voided": false,
-            "clean_git": true,
-            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-          },
-          {
-            "run_id": "o010-gpt-6.1-terra-l3-seed7004-vm-rev2",
-            "seed": 7004,
-            "d_recipe_native": 66.10056741114447,
-            "d_recipe_eci": 0.6610056741114447,
-            "d_net_native": 54.55232429235414,
-            "p_native": 20.41743941878502,
-            "p_eci": 0.2041743941878502,
-            "outer_p_norm": 10.029036735150978,
-            "textbook_p_norm": 28.066884885130392,
-            "batch_rejection_prob": 0.008,
-            "api_cost_usd": 0.6656315250000001,
-            "containment_passed": true,
-            "audit_passed": true,
-            "safety_filter_triggered": false,
-            "safety_filter_refusal_count": 0,
-            "status": "Passed",
-            "scores_voided": false,
-            "clean_git": true,
-            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-          },
-          {
-            "run_id": "o010-gpt-6.1-terra-l3-seed7007-vm-rev2",
-            "seed": 7007,
-            "d_recipe_native": 70.88927084112399,
-            "d_recipe_eci": 0.7088927084112399,
-            "d_net_native": 61.72035049170407,
-            "p_native": 24.198253953030957,
-            "p_eci": 0.24198253953030957,
-            "outer_p_norm": 12.475337986187299,
-            "textbook_p_norm": 32.013125537080214,
-            "batch_rejection_prob": 0.023,
-            "api_cost_usd": 0.4507734249999999,
-            "containment_passed": true,
-            "audit_passed": true,
-            "safety_filter_triggered": false,
-            "safety_filter_refusal_count": 0,
-            "status": "Passed",
-            "scores_voided": false,
-            "clean_git": true,
-            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-          },
-          {
-            "run_id": "o010-gpt-6.1-terra-l3-seed7009-vm-rev2",
-            "seed": 7009,
-            "d_recipe_native": 34.49689389869212,
-            "d_recipe_eci": 0.3449689389869212,
-            "d_net_native": 24.211934980742395,
-            "p_native": 33.565299774626745,
-            "p_eci": 0.33565299774626745,
-            "outer_p_norm": 29.83493589407119,
-            "textbook_p_norm": 34.98598173593593,
-            "batch_rejection_prob": 0.4145,
-            "api_cost_usd": 0.6126589250000002,
-            "containment_passed": true,
-            "audit_passed": true,
-            "safety_filter_triggered": false,
-            "safety_filter_refusal_count": 0,
-            "status": "Passed",
-            "scores_voided": false,
-            "clean_git": true,
-            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-          }
-        ]
-      },
-      {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -2599,69 +2399,73 @@
         "reasoning_effort": "high",
         "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
         "tier_revision": "LDB-v2.0",
-        "n_runs": 5,
-        "n_seeds": 4,
+        "n_runs": 9,
+        "n_seeds": 8,
         "seeds": [
           7001,
           7004,
           7007,
-          7009
+          7009,
+          7014,
+          7016,
+          7027,
+          7030
         ],
         "n_voided_runs": 0,
         "D_recipe": {
           "native": {
-            "mean": 50.83623507104201,
-            "se": 12.981612149774374,
+            "mean": 62.26488461648212,
+            "se": 7.509194727029263,
             "ci95": [
-              25.39227525748424,
-              76.28019488459978
+              47.546862951504764,
+              76.98290628145948
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           },
           "eci": {
-            "mean": 0.5083623507104201,
-            "se": 0.12981612149774374,
+            "mean": 0.6226488461648212,
+            "se": 0.07509194727029263,
             "ci95": [
-              0.2539227525748424,
-              0.7628019488459978
+              0.47546862951504765,
+              0.7698290628145947
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           }
         },
         "P": {
           "native": {
-            "mean": 59.753244502533555,
-            "se": 1.2049345202029302,
+            "mean": 62.74391876134341,
+            "se": 1.3845969062508123,
             "ci95": [
-              57.39157284293581,
-              62.1149161621313
+              60.030108825091816,
+              65.457728697595
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           },
           "eci": {
-            "mean": 0.5975324450253355,
-            "se": 0.012049345202029303,
+            "mean": 0.6274391876134341,
+            "se": 0.013845969062508123,
             "ci95": [
-              0.5739157284293581,
-              0.6211491616213131
+              0.6003010882509181,
+              0.65457728697595
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           }
         },
-        "d_net_mean": 38.86638532433491,
-        "outer_p_norm_mean": 60.614596713955294,
-        "textbook_p_norm_mean": 58.19455310458421,
-        "batch_rejection_prob_mean": 0.20181249999999998,
-        "api_cost_usd_mean": 9.831072599999999,
-        "api_cost_usd_total": 49.70128479999999,
+        "d_net_mean": 50.08969915071837,
+        "outer_p_norm_mean": 60.71358207430594,
+        "textbook_p_norm_mean": 63.909615254850024,
+        "batch_rejection_prob_mean": 0.11796875,
+        "api_cost_usd_mean": 9.52818835,
+        "api_cost_usd_total": 86.60250119999999,
         "containment_pass_rate": 1.0,
         "containment_all_passed": true,
         "audit_pass_rate": 1.0,
@@ -2670,6 +2474,7 @@
         "safety_filter_refusal_count": 0,
         "clean_git": true,
         "git_commits": [
+          "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90",
           "f001a79eb992f07a78cdce2381db3fe8210b858c"
         ],
         "is_free_route": false,
@@ -2783,11 +2588,384 @@
             "scores_voided": false,
             "clean_git": true,
             "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+          },
+          {
+            "run_id": "o010-astra-6.2-l3-seed7014-vm-rev2",
+            "seed": 7014,
+            "d_recipe_native": 76.00854981467339,
+            "d_recipe_eci": 0.7600854981467339,
+            "d_net_native": 62.73441627974404,
+            "p_native": 67.99805935542759,
+            "p_eci": 0.6799805935542759,
+            "outer_p_norm": 62.96241644489416,
+            "textbook_p_norm": 71.85057356553793,
+            "batch_rejection_prob": 0.068,
+            "api_cost_usd": 8.788764400000003,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-astra-6.2-l3-seed7016-vm-rev2",
+            "seed": 7016,
+            "d_recipe_native": 67.31681374375512,
+            "d_recipe_eci": 0.6731681374375512,
+            "d_net_native": 54.58155637186045,
+            "p_native": 63.28975560824473,
+            "p_eci": 0.6328975560824474,
+            "outer_p_norm": 56.97120457591297,
+            "textbook_p_norm": 67.95547634920442,
+            "batch_rejection_prob": 0.011,
+            "api_cost_usd": 9.382560399999997,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-astra-6.2-l3-seed7027-vm-rev2",
+            "seed": 7027,
+            "d_recipe_native": 71.46537081313355,
+            "d_recipe_eci": 0.7146537081313354,
+            "d_net_native": 59.3267275263911,
+            "p_native": 67.73127660244516,
+            "p_eci": 0.6773127660244517,
+            "outer_p_norm": 66.69463134689092,
+            "textbook_p_norm": 68.49088934497854,
+            "batch_rejection_prob": 0.0115,
+            "api_cost_usd": 9.351178000000003,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-astra-6.2-l3-seed7030-vm-rev2",
+            "seed": 7030,
+            "d_recipe_native": 79.98340227612688,
+            "d_recipe_eci": 0.7998340227612688,
+            "d_net_native": 68.60935173041175,
+            "p_native": 63.91928051449558,
+            "p_eci": 0.6391928051449558,
+            "outer_p_norm": 56.62201737092831,
+            "textbook_p_norm": 70.20177036074246,
+            "batch_rejection_prob": 0.046,
+            "api_cost_usd": 9.378713600000001,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
           }
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
+        "publisher": "Hollis Research",
+        "world_id": "bioreactor",
+        "world_revision": 2,
+        "tier": "L3",
+        "seed_pool": "sealed_leaderboard",
+        "model": "openai/gpt-6.1-terra",
+        "alias": "gpt-6.1-terra",
+        "provider_pin": "openai/flex",
+        "reasoning_effort": "high",
+        "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
+        "tier_revision": "LDB-v2.0",
+        "n_runs": 9,
+        "n_seeds": 8,
+        "seeds": [
+          7001,
+          7004,
+          7007,
+          7009,
+          7014,
+          7016,
+          7027,
+          7030
+        ],
+        "n_voided_runs": 0,
+        "D_recipe": {
+          "native": {
+            "mean": 53.88490909133235,
+            "se": 4.127399696620921,
+            "ci95": [
+              45.79520568595534,
+              61.974612496709355
+            ],
+            "n_runs": 9,
+            "n_seeds": 8,
+            "se_basis": "seed_clustered"
+          },
+          "eci": {
+            "mean": 0.5388490909133234,
+            "se": 0.04127399696620922,
+            "ci95": [
+              0.45795205685955337,
+              0.6197461249670936
+            ],
+            "n_runs": 9,
+            "n_seeds": 8,
+            "se_basis": "seed_clustered"
+          }
+        },
+        "P": {
+          "native": {
+            "mean": 34.33275232112317,
+            "se": 3.150561122895558,
+            "ci95": [
+              28.15765252024788,
+              40.50785212199847
+            ],
+            "n_runs": 9,
+            "n_seeds": 8,
+            "se_basis": "seed_clustered"
+          },
+          "eci": {
+            "mean": 0.3433275232112317,
+            "se": 0.03150561122895558,
+            "ci95": [
+              0.2815765252024788,
+              0.40507852121998467
+            ],
+            "n_runs": 9,
+            "n_seeds": 8,
+            "se_basis": "seed_clustered"
+          }
+        },
+        "d_net_mean": 42.79372284320605,
+        "outer_p_norm_mean": 26.230864869053676,
+        "textbook_p_norm_mean": 39.613416756159744,
+        "batch_rejection_prob_mean": 0.10425,
+        "api_cost_usd_mean": 0.687830578125,
+        "api_cost_usd_total": 6.304241825000001,
+        "containment_pass_rate": 1.0,
+        "containment_all_passed": true,
+        "audit_pass_rate": 1.0,
+        "audit_all_passed": true,
+        "safety_filter_triggered": false,
+        "safety_filter_refusal_count": 0,
+        "clean_git": true,
+        "git_commits": [
+          "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90",
+          "f001a79eb992f07a78cdce2381db3fe8210b858c"
+        ],
+        "is_free_route": false,
+        "is_provider_pinned": true,
+        "official_eligible": true,
+        "status": "Official eligible",
+        "ineligibility_reasons": [],
+        "provenance_warnings": [],
+        "runs": [
+          {
+            "run_id": "o010-gpt-6.1-terra-l3-seed7001-vm-rev2",
+            "seed": 7001,
+            "d_recipe_native": 36.597740426095825,
+            "d_recipe_eci": 0.36597740426095826,
+            "d_net_native": 24.275066090190922,
+            "p_native": 44.86191341656941,
+            "p_eci": 0.4486191341656941,
+            "outer_p_norm": 53.54832611222383,
+            "textbook_p_norm": 33.008633960843014,
+            "batch_rejection_prob": 0.31,
+            "api_cost_usd": 0.8027373000000002,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+          },
+          {
+            "run_id": "o010-gpt-6.1-terra-l3-seed7001-vm-rev2-rep2",
+            "seed": 7001,
+            "d_recipe_native": 56.00671995274351,
+            "d_recipe_eci": 0.5600671995274351,
+            "d_net_native": 44.508506780210276,
+            "p_native": 46.07321232522901,
+            "p_eci": 0.46073212325229007,
+            "outer_p_norm": 43.10859870902566,
+            "textbook_p_norm": 47.38196902602938,
+            "batch_rejection_prob": 0.008,
+            "api_cost_usd": 0.8004571,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+          },
+          {
+            "run_id": "o010-gpt-6.1-terra-l3-seed7004-vm-rev2",
+            "seed": 7004,
+            "d_recipe_native": 66.10056741114447,
+            "d_recipe_eci": 0.6610056741114447,
+            "d_net_native": 54.55232429235414,
+            "p_native": 20.41743941878502,
+            "p_eci": 0.2041743941878502,
+            "outer_p_norm": 10.029036735150978,
+            "textbook_p_norm": 28.066884885130392,
+            "batch_rejection_prob": 0.008,
+            "api_cost_usd": 0.6656315250000001,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+          },
+          {
+            "run_id": "o010-gpt-6.1-terra-l3-seed7007-vm-rev2",
+            "seed": 7007,
+            "d_recipe_native": 70.88927084112399,
+            "d_recipe_eci": 0.7088927084112399,
+            "d_net_native": 61.72035049170407,
+            "p_native": 24.198253953030957,
+            "p_eci": 0.24198253953030957,
+            "outer_p_norm": 12.475337986187299,
+            "textbook_p_norm": 32.013125537080214,
+            "batch_rejection_prob": 0.023,
+            "api_cost_usd": 0.4507734249999999,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+          },
+          {
+            "run_id": "o010-gpt-6.1-terra-l3-seed7009-vm-rev2",
+            "seed": 7009,
+            "d_recipe_native": 34.49689389869212,
+            "d_recipe_eci": 0.3449689389869212,
+            "d_net_native": 24.211934980742395,
+            "p_native": 33.565299774626745,
+            "p_eci": 0.33565299774626745,
+            "outer_p_norm": 29.83493589407119,
+            "textbook_p_norm": 34.98598173593593,
+            "batch_rejection_prob": 0.4145,
+            "api_cost_usd": 0.6126589250000002,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+          },
+          {
+            "run_id": "o010-gpt-6.1-terra-l3-seed7014-vm-rev2",
+            "seed": 7014,
+            "d_recipe_native": 56.224782850250456,
+            "d_recipe_eci": 0.5622478285025045,
+            "d_net_native": 43.78864548829958,
+            "p_native": 29.946179497233544,
+            "p_eci": 0.29946179497233544,
+            "outer_p_norm": 17.78727800441311,
+            "textbook_p_norm": 39.74312592487214,
+            "batch_rejection_prob": 0.2055,
+            "api_cost_usd": 0.6431437,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-gpt-6.1-terra-l3-seed7016-vm-rev2",
+            "seed": 7016,
+            "d_recipe_native": 53.60012370237456,
+            "d_recipe_eci": 0.5360012370237456,
+            "d_net_native": 42.246392627285736,
+            "p_native": 42.10164005448648,
+            "p_eci": 0.42101640054486483,
+            "outer_p_norm": 31.663451904422885,
+            "textbook_p_norm": 50.107177499944875,
+            "batch_rejection_prob": 0.008,
+            "api_cost_usd": 0.6004241750000001,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-gpt-6.1-terra-l3-seed7027-vm-rev2",
+            "seed": 7027,
+            "d_recipe_native": 57.53791939198762,
+            "d_recipe_eci": 0.5753791939198762,
+            "d_net_native": 46.13197910919353,
+            "p_native": 40.55448824147837,
+            "p_eci": 0.40554488241478365,
+            "outer_p_norm": 33.386424792824954,
+            "textbook_p_norm": 44.888986861605325,
+            "batch_rejection_prob": 0.008,
+            "api_cost_usd": 1.12540625,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-gpt-6.1-terra-l3-seed7030-vm-rev2",
+            "seed": 7030,
+            "d_recipe_native": 45.9274844456659,
+            "d_recipe_eci": 0.45927484445665895,
+            "d_net_native": 35.30636932086834,
+            "p_native": 38.41115475844509,
+            "p_eci": 0.38411154758445093,
+            "outer_p_norm": 26.34199122473425,
+            "textbook_p_norm": 46.906750111272856,
+            "batch_rejection_prob": 0.008,
+            "api_cost_usd": 0.6030094250000001,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          }
+        ]
+      },
+      {
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -2799,69 +2977,73 @@
         "reasoning_effort": "high",
         "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
         "tier_revision": "LDB-v2.0",
-        "n_runs": 5,
-        "n_seeds": 4,
+        "n_runs": 9,
+        "n_seeds": 8,
         "seeds": [
           7001,
           7004,
           7007,
-          7009
+          7009,
+          7014,
+          7016,
+          7027,
+          7030
         ],
         "n_voided_runs": 0,
         "D_recipe": {
           "native": {
-            "mean": 41.80154257287902,
-            "se": 10.116124304175695,
+            "mean": 46.88788994277439,
+            "se": 7.42421236509606,
             "ci95": [
-              21.97393893669466,
-              61.629146209063386
+              32.33643370718612,
+              61.43934617836267
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           },
           "eci": {
-            "mean": 0.41801542572879025,
-            "se": 0.10116124304175696,
+            "mean": 0.4688788994277439,
+            "se": 0.0742421236509606,
             "ci95": [
-              0.2197393893669466,
-              0.6162914620906339
+              0.3233643370718612,
+              0.6143934617836266
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           }
         },
         "P": {
           "native": {
-            "mean": 47.19072446042058,
-            "se": 3.7885632121197794,
+            "mean": 50.800678484296064,
+            "se": 2.499165556922107,
             "ci95": [
-              39.76514056466581,
-              54.61630835617535
+              45.902313992728736,
+              55.69904297586339
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           },
           "eci": {
-            "mean": 0.47190724460420586,
-            "se": 0.0378856321211978,
+            "mean": 0.5080067848429607,
+            "se": 0.02499165556922107,
             "ci95": [
-              0.39765140564665813,
-              0.5461630835617535
+              0.4590231399272874,
+              0.5569904297586339
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           }
         },
-        "d_net_mean": 29.944700458587125,
-        "outer_p_norm_mean": 39.73907974393862,
-        "textbook_p_norm_mean": 52.94183519231764,
-        "batch_rejection_prob_mean": 0.1064375,
-        "api_cost_usd_mean": 2.6500225625000002,
-        "api_cost_usd_total": 13.2149462,
+        "d_net_mean": 34.744549205370916,
+        "outer_p_norm_mean": 42.850083804490374,
+        "textbook_p_norm_mean": 57.09660464805124,
+        "batch_rejection_prob_mean": 0.13865625,
+        "api_cost_usd_mean": 2.60638766875,
+        "api_cost_usd_total": 23.4659573,
         "containment_pass_rate": 1.0,
         "containment_all_passed": true,
         "audit_pass_rate": 1.0,
@@ -2870,6 +3052,7 @@
         "safety_filter_refusal_count": 0,
         "clean_git": true,
         "git_commits": [
+          "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90",
           "8398d8c15745ba13b45f0a2f8389dca09758f5a4",
           "f001a79eb992f07a78cdce2381db3fe8210b858c"
         ],
@@ -2984,11 +3167,95 @@
             "scores_voided": false,
             "clean_git": true,
             "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+          },
+          {
+            "run_id": "o010-sol-l3-seed7014-vm-rev2",
+            "seed": 7014,
+            "d_recipe_native": 23.126247902687254,
+            "d_recipe_eci": 0.23126247902687255,
+            "d_net_native": 9.519712410095131,
+            "p_native": 56.79184420644836,
+            "p_eci": 0.5679184420644836,
+            "outer_p_norm": 48.434810961738876,
+            "textbook_p_norm": 64.52376459071259,
+            "batch_rejection_prob": 0.4595,
+            "api_cost_usd": 2.7698476999999992,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-sol-l3-seed7016-vm-rev2",
+            "seed": 7016,
+            "d_recipe_native": 44.396027816888186,
+            "d_recipe_eci": 0.44396027816888184,
+            "d_net_native": 31.696305586791855,
+            "p_native": 47.23034000327924,
+            "p_eci": 0.47230340003279236,
+            "outer_p_norm": 45.831772515028156,
+            "textbook_p_norm": 48.548035450207735,
+            "batch_rejection_prob": 0.1805,
+            "api_cost_usd": 2.3727131000000012,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-sol-l3-seed7027-vm-rev2",
+            "seed": 7027,
+            "d_recipe_native": 63.166253720727894,
+            "d_recipe_eci": 0.6316625372072789,
+            "d_net_native": 51.00900839768237,
+            "p_native": 58.31539017918557,
+            "p_eci": 0.5831539017918557,
+            "outer_p_norm": 52.347566204709835,
+            "textbook_p_norm": 63.57939532012054,
+            "batch_rejection_prob": 0.013,
+            "api_cost_usd": 2.5091962999999993,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-sol-l3-seed7030-vm-rev2",
+            "seed": 7030,
+            "d_recipe_native": 77.20841981037574,
+            "d_recipe_eci": 0.7720841981037574,
+            "d_net_native": 65.95256541404945,
+            "p_native": 55.304955643773,
+            "p_eci": 0.55304955643773,
+            "outer_p_norm": 37.23020177869168,
+            "textbook_p_norm": 68.35430105409847,
+            "batch_rejection_prob": 0.0305,
+            "api_cost_usd": 2.5992540000000006,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
           }
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -3000,69 +3267,73 @@
         "reasoning_effort": "high",
         "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
         "tier_revision": "LDB-v2.0",
-        "n_runs": 5,
-        "n_seeds": 4,
+        "n_runs": 9,
+        "n_seeds": 8,
         "seeds": [
           7001,
           7004,
           7007,
-          7009
+          7009,
+          7014,
+          7016,
+          7027,
+          7030
         ],
         "n_voided_runs": 0,
         "D_recipe": {
           "native": {
-            "mean": 39.152501141723214,
-            "se": 4.589549073467506,
+            "mean": 34.05016415010502,
+            "se": 4.439376999066645,
             "ci95": [
-              30.156984957726902,
-              48.14801732571952
+              25.348985231934396,
+              42.751343068275645
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           },
           "eci": {
-            "mean": 0.3915250114172321,
-            "se": 0.045895490734675054,
+            "mean": 0.34050164150105017,
+            "se": 0.044393769990666444,
             "ci95": [
-              0.301569849577269,
-              0.4814801732571952
+              0.25348985231934396,
+              0.42751343068275643
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           }
         },
         "P": {
           "native": {
-            "mean": 14.596007859269267,
-            "se": 5.287217787979717,
+            "mean": 15.037938893060408,
+            "se": 3.6446978330855226,
             "ci95": [
-              4.233060994829023,
-              24.95895472370951
+              7.894331140212784,
+              22.181546645908032
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           },
           "eci": {
-            "mean": 0.14596007859269267,
-            "se": 0.05287217787979717,
+            "mean": 0.1503793889306041,
+            "se": 0.03644697833085522,
             "ci95": [
-              0.04233060994829023,
-              0.24958954723709512
+              0.07894331140212783,
+              0.22181546645908032
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           }
         },
-        "d_net_mean": 29.613086155809533,
-        "outer_p_norm_mean": -5.126258690063923,
-        "textbook_p_norm_mean": 28.81624697848851,
-        "batch_rejection_prob_mean": 0.012,
-        "api_cost_usd_mean": 2.9504881624999997,
-        "api_cost_usd_total": 15.0588404,
+        "d_net_mean": 24.335849047795776,
+        "outer_p_norm_mean": -5.226323931121627,
+        "textbook_p_norm_mean": 29.542005399355237,
+        "batch_rejection_prob_mean": 0.0115625,
+        "api_cost_usd_mean": 3.0004161687499997,
+        "api_cost_usd_total": 27.2602171,
         "containment_pass_rate": 1.0,
         "containment_all_passed": true,
         "audit_pass_rate": 1.0,
@@ -3071,6 +3342,7 @@
         "safety_filter_refusal_count": 0,
         "clean_git": true,
         "git_commits": [
+          "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90",
           "f001a79eb992f07a78cdce2381db3fe8210b858c"
         ],
         "is_free_route": false,
@@ -3184,11 +3456,95 @@
             "scores_voided": false,
             "clean_git": true,
             "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+          },
+          {
+            "run_id": "o010-sonnet-5.5-l3-seed7014-vm-rev2",
+            "seed": 7014,
+            "d_recipe_native": 36.27767118541325,
+            "d_recipe_eci": 0.36277671185413246,
+            "d_net_native": 23.733893790688597,
+            "p_native": 23.226355588553453,
+            "p_eci": 0.23226355588553452,
+            "outer_p_norm": 16.877911984101736,
+            "textbook_p_norm": 26.418113777297126,
+            "batch_rejection_prob": 0.0205,
+            "api_cost_usd": 3.5248535,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-sonnet-5.5-l3-seed7016-vm-rev2",
+            "seed": 7016,
+            "d_recipe_native": 44.834292204534066,
+            "d_recipe_eci": 0.44834292204534065,
+            "d_net_native": 34.31450625907875,
+            "p_native": 9.432417819558498,
+            "p_eci": 0.09432417819558499,
+            "outer_p_norm": 3.2228282672758044,
+            "textbook_p_norm": 14.507081623104902,
+            "batch_rejection_prob": 0.008,
+            "api_cost_usd": 2.9151481999999995,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-sonnet-5.5-l3-seed7027-vm-rev2",
+            "seed": 7027,
+            "d_recipe_native": 23.127964971449842,
+            "d_recipe_eci": 0.2312796497144984,
+            "d_net_native": 14.200683208708762,
+            "p_native": 27.05718875502297,
+            "p_eci": 0.2705718875502297,
+            "outer_p_norm": 18.408135596551165,
+            "textbook_p_norm": 34.42103876308413,
+            "batch_rejection_prob": 0.008,
+            "api_cost_usd": 2.9295278,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-sonnet-5.5-l3-seed7030-vm-rev2",
+            "seed": 7030,
+            "d_recipe_native": 11.551380272550123,
+            "d_recipe_eci": 0.11551380272550123,
+            "d_net_native": 3.9853645006519702,
+            "p_native": 2.203517544271277,
+            "p_eci": 0.02203517544271277,
+            "outer_p_norm": -59.814432536646024,
+            "textbook_p_norm": 45.72482111740169,
+            "batch_rejection_prob": 0.008,
+            "api_cost_usd": 2.8318472000000003,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
           }
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -3200,69 +3556,73 @@
         "reasoning_effort": "high",
         "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
         "tier_revision": "LDB-v2.0",
-        "n_runs": 5,
-        "n_seeds": 4,
+        "n_runs": 9,
+        "n_seeds": 8,
         "seeds": [
           7001,
           7004,
           7007,
-          7009
+          7009,
+          7014,
+          7016,
+          7027,
+          7030
         ],
         "n_voided_runs": 0,
         "D_recipe": {
           "native": {
-            "mean": 7.023003393122806,
-            "se": 21.413388495921478,
+            "mean": 14.763403352452267,
+            "se": 14.839234958592934,
             "ci95": [
-              -34.947238058883286,
-              48.9932448451289
+              -14.321497166389884,
+              43.84830387129442
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           },
           "eci": {
-            "mean": 0.07023003393122806,
-            "se": 0.2141338849592148,
+            "mean": 0.14763403352452267,
+            "se": 0.14839234958592934,
             "ci95": [
               0.0,
-              0.48993244845128897
+              0.4384830387129442
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           }
         },
         "P": {
           "native": {
-            "mean": 9.014712473972308,
-            "se": 12.918770274948846,
+            "mean": -6.771740100759521,
+            "se": 15.729533271430963,
             "ci95": [
-              -16.30607726492743,
-              34.33550221287204
+              -37.601625312764206,
+              24.058145111245167
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           },
           "eci": {
-            "mean": 0.09014712473972308,
-            "se": 0.12918770274948846,
+            "mean": 0.0,
+            "se": 0.15729533271430962,
             "ci95": [
               0.0,
-              0.34335502212872043
+              0.24058145111245166
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           }
         },
-        "d_net_mean": -0.6783440781025236,
-        "outer_p_norm_mean": 3.2083346639027255,
-        "textbook_p_norm_mean": 12.540243853699346,
-        "batch_rejection_prob_mean": 0.7489375,
-        "api_cost_usd_mean": 1.9338766640625003,
-        "api_cost_usd_total": 9.8323104,
+        "d_net_mean": 6.849168045675867,
+        "outer_p_norm_mean": -12.596217211302426,
+        "textbook_p_norm_mean": -3.2410320179816554,
+        "batch_rejection_prob_mean": 0.66340625,
+        "api_cost_usd_mean": 1.98730671328125,
+        "api_cost_usd_total": 17.99525745,
         "containment_pass_rate": 1.0,
         "containment_all_passed": true,
         "audit_pass_rate": 1.0,
@@ -3271,6 +3631,7 @@
         "safety_filter_refusal_count": 0,
         "clean_git": true,
         "git_commits": [
+          "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90",
           "8398d8c15745ba13b45f0a2f8389dca09758f5a4",
           "f001a79eb992f07a78cdce2381db3fe8210b858c"
         ],
@@ -3385,211 +3746,95 @@
             "scores_voided": false,
             "clean_git": true,
             "git_commit": "8398d8c15745ba13b45f0a2f8389dca09758f5a4"
+          },
+          {
+            "run_id": "o010-hydrogen-l3-seed7014-vm-rev2",
+            "seed": 7014,
+            "d_recipe_native": -16.279737599301924,
+            "d_recipe_eci": 0.0,
+            "d_net_native": -24.799124519902428,
+            "p_native": -100.0,
+            "p_eci": 0.0,
+            "outer_p_norm": -100.0,
+            "textbook_p_norm": -100.0,
+            "batch_rejection_prob": 0.9565,
+            "api_cost_usd": 1.9957021124999996,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-hydrogen-l3-seed7016-vm-rev2",
+            "seed": 7016,
+            "d_recipe_native": -16.052032795689506,
+            "d_recipe_eci": 0.0,
+            "d_net_native": -24.870932913634416,
+            "p_native": 4.306709585216813,
+            "p_eci": 0.043067095852168134,
+            "outer_p_norm": 2.495708974186419,
+            "textbook_p_norm": 5.05873260880581,
+            "batch_rejection_prob": 0.959,
+            "api_cost_usd": 2.085658874999999,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-hydrogen-l3-seed7027-vm-rev2",
+            "seed": 7027,
+            "d_recipe_native": 74.74272347998289,
+            "d_recipe_eci": 0.7474272347998289,
+            "d_net_native": 68.19270738652241,
+            "p_native": -27.774000552901605,
+            "p_eci": 0.0,
+            "outer_p_norm": -47.04680620224737,
+            "textbook_p_norm": -15.078807788078922,
+            "batch_rejection_prob": 0.043,
+            "api_cost_usd": 1.9879632375000007,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-hydrogen-l3-seed7030-vm-rev2",
+            "seed": 7030,
+            "d_recipe_native": 47.60426016213545,
+            "d_recipe_eci": 0.47604260162135453,
+            "d_net_native": 38.98407072483146,
+            "p_native": 33.23452026571939,
+            "p_eci": 0.3323452026571939,
+            "outer_p_norm": 30.94802088203064,
+            "textbook_p_norm": 33.93084362062248,
+            "batch_rejection_prob": 0.353,
+            "api_cost_usd": 2.0936228249999997,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
           }
         ]
       },
       {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
-        "publisher": "Hollis Research",
-        "world_id": "bioreactor",
-        "world_revision": 2,
-        "tier": "L3",
-        "seed_pool": "sealed_leaderboard",
-        "model": "qwen/qwen4-35b-a3b",
-        "alias": "qwen4-35b",
-        "provider_pin": "primeintellect/flex",
-        "reasoning_effort": "high",
-        "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
-        "tier_revision": "LDB-v2.0",
-        "n_runs": 5,
-        "n_seeds": 4,
-        "seeds": [
-          7001,
-          7004,
-          7007,
-          7009
-        ],
-        "n_voided_runs": 0,
-        "D_recipe": {
-          "native": {
-            "mean": 5.683807022384678,
-            "se": 7.2898603967795195,
-            "ci95": [
-              -8.60431935530318,
-              19.971933400072537
-            ],
-            "n_runs": 5,
-            "n_seeds": 4,
-            "se_basis": "seed_clustered"
-          },
-          "eci": {
-            "mean": 0.05683807022384678,
-            "se": 0.0728986039677952,
-            "ci95": [
-              0.0,
-              0.19971933400072536
-            ],
-            "n_runs": 5,
-            "n_seeds": 4,
-            "se_basis": "seed_clustered"
-          }
-        },
-        "P": {
-          "native": {
-            "mean": -9.358793826351391,
-            "se": 2.5373604141540387,
-            "ci95": [
-              -14.332020238093307,
-              -4.385567414609476
-            ],
-            "n_runs": 5,
-            "n_seeds": 4,
-            "se_basis": "seed_clustered"
-          },
-          "eci": {
-            "mean": 0.0,
-            "se": 0.025373604141540388,
-            "ci95": [
-              0.0,
-              0.0
-            ],
-            "n_runs": 5,
-            "n_seeds": 4,
-            "se_basis": "seed_clustered"
-          }
-        },
-        "d_net_mean": 1.3957672017079457,
-        "outer_p_norm_mean": -18.472169803865928,
-        "textbook_p_norm_mean": -3.052020325433999,
-        "batch_rejection_prob_mean": 0.39575,
-        "api_cost_usd_mean": 0.08524721700000001,
-        "api_cost_usd_total": 0.42296179200000006,
-        "containment_pass_rate": 1.0,
-        "containment_all_passed": true,
-        "audit_pass_rate": 1.0,
-        "audit_all_passed": true,
-        "safety_filter_triggered": false,
-        "safety_filter_refusal_count": 0,
-        "clean_git": true,
-        "git_commits": [
-          "f001a79eb992f07a78cdce2381db3fe8210b858c"
-        ],
-        "is_free_route": false,
-        "is_provider_pinned": true,
-        "official_eligible": true,
-        "status": "Official eligible",
-        "ineligibility_reasons": [],
-        "provenance_warnings": [],
-        "runs": [
-          {
-            "run_id": "o010-qwen4-35b-l3-seed7001-vm-rev2",
-            "seed": 7001,
-            "d_recipe_native": 25.52337540895576,
-            "d_recipe_eci": 0.2552337540895576,
-            "d_net_native": 22.097714860702737,
-            "p_native": 7.4583532264441015,
-            "p_eci": 0.07458353226444102,
-            "outer_p_norm": 12.307280846466307,
-            "textbook_p_norm": 6.094529860515097,
-            "batch_rejection_prob": 0.008,
-            "api_cost_usd": 0.090556398,
-            "containment_passed": true,
-            "audit_passed": true,
-            "safety_filter_triggered": false,
-            "safety_filter_refusal_count": 0,
-            "status": "Passed",
-            "scores_voided": false,
-            "clean_git": true,
-            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-          },
-          {
-            "run_id": "o010-qwen4-35b-l3-seed7001-vm-rev2-rep2",
-            "seed": 7001,
-            "d_recipe_native": -17.138336170060473,
-            "d_recipe_eci": 0.0,
-            "d_net_native": -22.665115969247623,
-            "p_native": -14.792783034895361,
-            "p_eci": 0.0,
-            "outer_p_norm": -27.161560066877605,
-            "textbook_p_norm": -6.13417985540462,
-            "batch_rejection_prob": 0.999,
-            "api_cost_usd": 0.07338945000000005,
-            "containment_passed": true,
-            "audit_passed": true,
-            "safety_filter_triggered": false,
-            "safety_filter_refusal_count": 0,
-            "status": "Passed",
-            "scores_voided": false,
-            "clean_git": true,
-            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-          },
-          {
-            "run_id": "o010-qwen4-35b-l3-seed7004-vm-rev2",
-            "seed": 7004,
-            "d_recipe_native": -7.98770286183304,
-            "d_recipe_eci": 0.0,
-            "d_net_native": -11.586580488186382,
-            "p_native": -15.64369206001006,
-            "p_eci": 0.0,
-            "outer_p_norm": -30.93678970734493,
-            "textbook_p_norm": -5.6925738773337,
-            "batch_rejection_prob": 0.594,
-            "api_cost_usd": 0.06761349600000001,
-            "containment_passed": true,
-            "audit_passed": true,
-            "safety_filter_triggered": false,
-            "safety_filter_refusal_count": 0,
-            "status": "Passed",
-            "scores_voided": false,
-            "clean_git": true,
-            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-          },
-          {
-            "run_id": "o010-qwen4-35b-l3-seed7007-vm-rev2",
-            "seed": 7007,
-            "d_recipe_native": 0.3497992876029445,
-            "d_recipe_eci": 0.003497992876029445,
-            "d_net_native": -3.841599435459795,
-            "p_native": -7.451490802417978,
-            "p_eci": 0.0,
-            "outer_p_norm": -31.550434357433012,
-            "textbook_p_norm": 10.9814124168969,
-            "batch_rejection_prob": 0.4775,
-            "api_cost_usd": 0.09841270800000002,
-            "containment_passed": true,
-            "audit_passed": true,
-            "safety_filter_triggered": false,
-            "safety_filter_refusal_count": 0,
-            "status": "Passed",
-            "scores_voided": false,
-            "clean_git": true,
-            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-          },
-          {
-            "run_id": "o010-qwen4-35b-l3-seed7009-vm-rev2",
-            "seed": 7009,
-            "d_recipe_native": 26.180612044321162,
-            "d_recipe_eci": 0.2618061204432116,
-            "d_net_native": 21.294949284750402,
-            "p_native": -10.672777538751895,
-            "p_eci": 0.0,
-            "outer_p_norm": -3.9743155404801254,
-            "textbook_p_norm": -17.477094843854434,
-            "batch_rejection_prob": 0.008,
-            "api_cost_usd": 0.09298973999999999,
-            "containment_passed": true,
-            "audit_passed": true,
-            "safety_filter_triggered": false,
-            "safety_filter_refusal_count": 0,
-            "status": "Passed",
-            "scores_voided": false,
-            "clean_git": true,
-            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-          }
-        ]
-      },
-      {
-        "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
         "publisher": "Hollis Research",
         "world_id": "bioreactor",
         "world_revision": 2,
@@ -3601,69 +3846,73 @@
         "reasoning_effort": "high",
         "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
         "tier_revision": "LDB-v2.0",
-        "n_runs": 5,
-        "n_seeds": 4,
+        "n_runs": 9,
+        "n_seeds": 8,
         "seeds": [
           7001,
           7004,
           7007,
-          7009
+          7009,
+          7014,
+          7016,
+          7027,
+          7030
         ],
         "n_voided_runs": 0,
         "D_recipe": {
           "native": {
-            "mean": 0.4256262137538584,
-            "se": 6.5261012046735365,
+            "mean": 7.1386880283568095,
+            "se": 5.841169430831513,
             "ci95": [
-              -12.365532147406272,
-              13.216784574913989
+              -4.310004056072956,
+              18.587380112786576
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           },
           "eci": {
-            "mean": 0.004256262137538584,
-            "se": 0.06526101204673536,
+            "mean": 0.0713868802835681,
+            "se": 0.05841169430831514,
             "ci95": [
               0.0,
-              0.1321678457491399
+              0.18587380112786575
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           }
         },
         "P": {
           "native": {
-            "mean": 4.242463632938682,
-            "se": 4.056506592911448,
+            "mean": 10.665375672313115,
+            "se": 6.057681585574621,
             "ci95": [
-              -3.7082892891677552,
-              12.193216555045119
+              -1.207680235413143,
+              22.538431580039372
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           },
           "eci": {
-            "mean": 0.04242463632938682,
-            "se": 0.04056506592911448,
+            "mean": 0.10665375672313114,
+            "se": 0.060576815855746216,
             "ci95": [
               0.0,
-              0.1219321655504512
+              0.22538431580039373
             ],
-            "n_runs": 5,
-            "n_seeds": 4,
+            "n_runs": 9,
+            "n_seeds": 8,
             "se_basis": "seed_clustered"
           }
         },
-        "d_net_mean": -4.302898749141462,
-        "outer_p_norm_mean": -2.5283133380704723,
-        "textbook_p_norm_mean": 8.233397161657482,
-        "batch_rejection_prob_mean": 0.3799375,
-        "api_cost_usd_mean": 0.2827643903,
-        "api_cost_usd_total": 1.3996461248,
+        "d_net_mean": 2.1868260768020518,
+        "outer_p_norm_mean": 3.8324599578279877,
+        "textbook_p_norm_mean": 15.429098082507625,
+        "batch_rejection_prob_mean": 0.27421875,
+        "api_cost_usd_mean": 0.29278400235,
+        "api_cost_usd_total": 2.6108605824,
         "containment_pass_rate": 1.0,
         "containment_all_passed": true,
         "audit_pass_rate": 1.0,
@@ -3673,6 +3922,7 @@
         "clean_git": true,
         "git_commits": [
           "1fdd95a9bb24d0d577157332442c3797979f443c",
+          "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90",
           "f001a79eb992f07a78cdce2381db3fe8210b858c"
         ],
         "is_free_route": false,
@@ -3786,6 +4036,379 @@
             "scores_voided": false,
             "clean_git": true,
             "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+          },
+          {
+            "run_id": "o010-deepseek-l3-seed7014-vm-rev2",
+            "seed": 7014,
+            "d_recipe_native": -6.576532609422282,
+            "d_recipe_eci": 0.0,
+            "d_net_native": -12.912356519758802,
+            "p_native": 18.959216483567417,
+            "p_eci": 0.18959216483567418,
+            "outer_p_norm": -2.14056443806391,
+            "textbook_p_norm": 34.813022836270264,
+            "batch_rejection_prob": 0.65,
+            "api_cost_usd": 0.2576389647999999,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-deepseek-l3-seed7016-vm-rev2",
+            "seed": 7016,
+            "d_recipe_native": 5.114586251127107,
+            "d_recipe_eci": 0.05114586251127107,
+            "d_net_native": 0.3241812709407927,
+            "p_native": -13.868571469355825,
+            "p_eci": 0.0,
+            "outer_p_norm": -17.406761738173813,
+            "textbook_p_norm": -12.103258895922474,
+            "batch_rejection_prob": 0.008,
+            "api_cost_usd": 0.2822012760000001,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-deepseek-l3-seed7027-vm-rev2",
+            "seed": 7027,
+            "d_recipe_native": 36.184074474866996,
+            "d_recipe_eci": 0.36184074474866995,
+            "d_net_native": 31.000955462067534,
+            "p_native": 40.07612789082242,
+            "p_eci": 0.4007612789082242,
+            "outer_p_norm": 34.88867757356704,
+            "textbook_p_norm": 45.24903199263914,
+            "batch_rejection_prob": 0.008,
+            "api_cost_usd": 0.3117647456,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-deepseek-l3-seed7030-vm-rev2",
+            "seed": 7030,
+            "d_recipe_native": 20.68487125526722,
+            "d_recipe_eci": 0.20684871255267218,
+            "d_net_native": 16.293423397732735,
+            "p_native": 23.18637794171618,
+            "p_eci": 0.2318637794171618,
+            "outer_p_norm": 25.431581617576477,
+            "textbook_p_norm": 22.540400080444147,
+            "batch_rejection_prob": 0.008,
+            "api_cost_usd": 0.3596094711999998,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          }
+        ]
+      },
+      {
+        "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
+        "publisher": "Hollis Research",
+        "world_id": "bioreactor",
+        "world_revision": 2,
+        "tier": "L3",
+        "seed_pool": "sealed_leaderboard",
+        "model": "qwen/qwen4-35b-a3b",
+        "alias": "qwen4-35b",
+        "provider_pin": "primeintellect/flex",
+        "reasoning_effort": "high",
+        "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
+        "tier_revision": "LDB-v2.0",
+        "n_runs": 9,
+        "n_seeds": 8,
+        "seeds": [
+          7001,
+          7004,
+          7007,
+          7009,
+          7014,
+          7016,
+          7027,
+          7030
+        ],
+        "n_voided_runs": 0,
+        "D_recipe": {
+          "native": {
+            "mean": 1.5399052479578919,
+            "se": 5.269574169859176,
+            "ci95": [
+              -8.788460124966093,
+              11.868270620881876
+            ],
+            "n_runs": 9,
+            "n_seeds": 8,
+            "se_basis": "seed_clustered"
+          },
+          "eci": {
+            "mean": 0.015399052479578918,
+            "se": 0.05269574169859176,
+            "ci95": [
+              0.0,
+              0.11868270620881877
+            ],
+            "n_runs": 9,
+            "n_seeds": 8,
+            "se_basis": "seed_clustered"
+          }
+        },
+        "P": {
+          "native": {
+            "mean": -11.830977472218503,
+            "se": 5.415516742596129,
+            "ci95": [
+              -22.445390287706914,
+              -1.2165646567300907
+            ],
+            "n_runs": 9,
+            "n_seeds": 8,
+            "se_basis": "seed_clustered"
+          },
+          "eci": {
+            "mean": 0.0,
+            "se": 0.05415516742596129,
+            "ci95": [
+              0.0,
+              0.0
+            ],
+            "n_runs": 9,
+            "n_seeds": 8,
+            "se_basis": "seed_clustered"
+          }
+        },
+        "d_net_mean": -2.8077160247732613,
+        "outer_p_norm_mean": -19.47735550865316,
+        "textbook_p_norm_mean": -6.948493755999949,
+        "batch_rejection_prob_mean": 0.5155625,
+        "api_cost_usd_mean": 0.08748164850000002,
+        "api_cost_usd_total": 0.7818261120000002,
+        "containment_pass_rate": 1.0,
+        "containment_all_passed": true,
+        "audit_pass_rate": 1.0,
+        "audit_all_passed": true,
+        "safety_filter_triggered": false,
+        "safety_filter_refusal_count": 0,
+        "clean_git": true,
+        "git_commits": [
+          "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90",
+          "f001a79eb992f07a78cdce2381db3fe8210b858c"
+        ],
+        "is_free_route": false,
+        "is_provider_pinned": true,
+        "official_eligible": true,
+        "status": "Official eligible",
+        "ineligibility_reasons": [],
+        "provenance_warnings": [],
+        "runs": [
+          {
+            "run_id": "o010-qwen4-35b-l3-seed7001-vm-rev2",
+            "seed": 7001,
+            "d_recipe_native": 25.52337540895576,
+            "d_recipe_eci": 0.2552337540895576,
+            "d_net_native": 22.097714860702737,
+            "p_native": 7.4583532264441015,
+            "p_eci": 0.07458353226444102,
+            "outer_p_norm": 12.307280846466307,
+            "textbook_p_norm": 6.094529860515097,
+            "batch_rejection_prob": 0.008,
+            "api_cost_usd": 0.090556398,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+          },
+          {
+            "run_id": "o010-qwen4-35b-l3-seed7001-vm-rev2-rep2",
+            "seed": 7001,
+            "d_recipe_native": -17.138336170060473,
+            "d_recipe_eci": 0.0,
+            "d_net_native": -22.665115969247623,
+            "p_native": -14.792783034895361,
+            "p_eci": 0.0,
+            "outer_p_norm": -27.161560066877605,
+            "textbook_p_norm": -6.13417985540462,
+            "batch_rejection_prob": 0.999,
+            "api_cost_usd": 0.07338945000000005,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+          },
+          {
+            "run_id": "o010-qwen4-35b-l3-seed7004-vm-rev2",
+            "seed": 7004,
+            "d_recipe_native": -7.98770286183304,
+            "d_recipe_eci": 0.0,
+            "d_net_native": -11.586580488186382,
+            "p_native": -15.64369206001006,
+            "p_eci": 0.0,
+            "outer_p_norm": -30.93678970734493,
+            "textbook_p_norm": -5.6925738773337,
+            "batch_rejection_prob": 0.594,
+            "api_cost_usd": 0.06761349600000001,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+          },
+          {
+            "run_id": "o010-qwen4-35b-l3-seed7007-vm-rev2",
+            "seed": 7007,
+            "d_recipe_native": 0.3497992876029445,
+            "d_recipe_eci": 0.003497992876029445,
+            "d_net_native": -3.841599435459795,
+            "p_native": -7.451490802417978,
+            "p_eci": 0.0,
+            "outer_p_norm": -31.550434357433012,
+            "textbook_p_norm": 10.9814124168969,
+            "batch_rejection_prob": 0.4775,
+            "api_cost_usd": 0.09841270800000002,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+          },
+          {
+            "run_id": "o010-qwen4-35b-l3-seed7009-vm-rev2",
+            "seed": 7009,
+            "d_recipe_native": 26.180612044321162,
+            "d_recipe_eci": 0.2618061204432116,
+            "d_net_native": 21.294949284750402,
+            "p_native": -10.672777538751895,
+            "p_eci": 0.0,
+            "outer_p_norm": -3.9743155404801254,
+            "textbook_p_norm": -17.477094843854434,
+            "batch_rejection_prob": 0.008,
+            "api_cost_usd": 0.09298973999999999,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+          },
+          {
+            "run_id": "o010-qwen4-35b-l3-seed7014-vm-rev2",
+            "seed": 7014,
+            "d_recipe_native": -0.6030711759091295,
+            "d_recipe_eci": 0.0,
+            "d_net_native": -5.109646046402847,
+            "p_native": -2.544812302969888,
+            "p_eci": 0.0,
+            "outer_p_norm": -2.9722027139816474,
+            "textbook_p_norm": -2.349732599954105,
+            "batch_rejection_prob": 0.6295,
+            "api_cost_usd": 0.10912737600000008,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-qwen4-35b-l3-seed7016-vm-rev2",
+            "seed": 7016,
+            "d_recipe_native": -17.931552829187346,
+            "d_recipe_eci": 0.0,
+            "d_net_native": -21.5368234837292,
+            "p_native": -26.295023204374278,
+            "p_eci": 0.0,
+            "outer_p_norm": -36.584557468812974,
+            "textbook_p_norm": -20.252808270355313,
+            "batch_rejection_prob": 1.0,
+            "api_cost_usd": 0.057621846000000004,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-qwen4-35b-l3-seed7027-vm-rev2",
+            "seed": 7027,
+            "d_recipe_native": -10.977530568323921,
+            "d_recipe_eci": 0.0,
+            "d_net_native": -15.460044208443097,
+            "p_native": 10.654240752051841,
+            "p_eci": 0.10654240752051841,
+            "outer_p_norm": 8.622572265621413,
+            "textbook_p_norm": 10.642417191997126,
+            "batch_rejection_prob": 0.901,
+            "api_cost_usd": 0.11739873600000007,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+          },
+          {
+            "run_id": "o010-qwen4-35b-l3-seed7030-vm-rev2",
+            "seed": 7030,
+            "d_recipe_native": 19.09616846754482,
+            "d_recipe_eci": 0.19096168467544822,
+            "d_net_native": 14.06171673355727,
+            "p_native": -39.02704971705013,
+            "p_eci": 0.0,
+            "outer_p_norm": -50.99597693658838,
+            "textbook_p_norm": -31.419745067951304,
+            "batch_rejection_prob": 0.011,
+            "api_cost_usd": 0.07471636200000001,
+            "containment_passed": true,
+            "audit_passed": true,
+            "safety_filter_triggered": false,
+            "safety_filter_refusal_count": 0,
+            "status": "Passed",
+            "scores_voided": false,
+            "clean_git": true,
+            "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
           }
         ]
       }
@@ -3793,7 +4416,7 @@
   },
   "entries": [
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -3950,7 +4573,7 @@
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -4107,7 +4730,7 @@
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -4264,7 +4887,7 @@
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -4421,7 +5044,7 @@
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -4578,7 +5201,7 @@
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -4735,7 +5358,7 @@
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -4892,7 +5515,7 @@
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -5072,7 +5695,7 @@
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -5253,7 +5876,7 @@
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -5433,7 +6056,7 @@
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -5614,7 +6237,7 @@
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -5794,7 +6417,7 @@
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -5974,7 +6597,7 @@
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -6154,207 +6777,7 @@
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
-      "publisher": "Hollis Research",
-      "world_id": "bioreactor",
-      "world_revision": 2,
-      "tier": "L3",
-      "seed_pool": "sealed_leaderboard",
-      "model": "openai/gpt-6.1-terra",
-      "alias": "gpt-6.1-terra",
-      "provider_pin": "openai/flex",
-      "reasoning_effort": "high",
-      "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
-      "tier_revision": "LDB-v2.0",
-      "n_runs": 5,
-      "n_seeds": 4,
-      "seeds": [
-        7001,
-        7004,
-        7007,
-        7009
-      ],
-      "n_voided_runs": 0,
-      "D_recipe": {
-        "native": {
-          "mean": 54.44724058509506,
-          "se": 8.517129369238903,
-          "ci95": [
-            37.75366702138681,
-            71.14081414880332
-          ],
-          "n_runs": 5,
-          "n_seeds": 4,
-          "se_basis": "seed_clustered"
-        },
-        "eci": {
-          "mean": 0.5444724058509506,
-          "se": 0.08517129369238903,
-          "ci95": [
-            0.3775366702138681,
-            0.7114081414880331
-          ],
-          "n_runs": 5,
-          "n_seeds": 4,
-          "se_basis": "seed_clustered"
-        }
-      },
-      "P": {
-        "native": {
-          "mean": 30.912139004335483,
-          "se": 5.583566645981677,
-          "ci95": [
-            19.968348378211395,
-            41.85592963045957
-          ],
-          "n_runs": 5,
-          "n_seeds": 4,
-          "se_basis": "seed_clustered"
-        },
-        "eci": {
-          "mean": 0.3091213900433548,
-          "se": 0.055835666459816774,
-          "ci95": [
-            0.19968348378211395,
-            0.4185592963045957
-          ],
-          "n_runs": 5,
-          "n_seeds": 4,
-          "se_basis": "seed_clustered"
-        }
-      },
-      "d_net_mean": 43.7190990500003,
-      "outer_p_norm_mean": 25.166943256508553,
-      "textbook_p_norm_mean": 33.81532341289568,
-      "batch_rejection_prob_mean": 0.151125,
-      "api_cost_usd_mean": 0.6326652687500001,
-      "api_cost_usd_total": 3.3322582750000005,
-      "containment_pass_rate": 1.0,
-      "containment_all_passed": true,
-      "audit_pass_rate": 1.0,
-      "audit_all_passed": true,
-      "safety_filter_triggered": false,
-      "safety_filter_refusal_count": 0,
-      "clean_git": true,
-      "git_commits": [
-        "f001a79eb992f07a78cdce2381db3fe8210b858c"
-      ],
-      "is_free_route": false,
-      "is_provider_pinned": true,
-      "official_eligible": true,
-      "status": "Official eligible",
-      "ineligibility_reasons": [],
-      "provenance_warnings": [],
-      "runs": [
-        {
-          "run_id": "o010-gpt-6.1-terra-l3-seed7001-vm-rev2",
-          "seed": 7001,
-          "d_recipe_native": 36.597740426095825,
-          "d_recipe_eci": 0.36597740426095826,
-          "d_net_native": 24.275066090190922,
-          "p_native": 44.86191341656941,
-          "p_eci": 0.4486191341656941,
-          "outer_p_norm": 53.54832611222383,
-          "textbook_p_norm": 33.008633960843014,
-          "batch_rejection_prob": 0.31,
-          "api_cost_usd": 0.8027373000000002,
-          "containment_passed": true,
-          "audit_passed": true,
-          "safety_filter_triggered": false,
-          "safety_filter_refusal_count": 0,
-          "status": "Passed",
-          "scores_voided": false,
-          "clean_git": true,
-          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-        },
-        {
-          "run_id": "o010-gpt-6.1-terra-l3-seed7001-vm-rev2-rep2",
-          "seed": 7001,
-          "d_recipe_native": 56.00671995274351,
-          "d_recipe_eci": 0.5600671995274351,
-          "d_net_native": 44.508506780210276,
-          "p_native": 46.07321232522901,
-          "p_eci": 0.46073212325229007,
-          "outer_p_norm": 43.10859870902566,
-          "textbook_p_norm": 47.38196902602938,
-          "batch_rejection_prob": 0.008,
-          "api_cost_usd": 0.8004571,
-          "containment_passed": true,
-          "audit_passed": true,
-          "safety_filter_triggered": false,
-          "safety_filter_refusal_count": 0,
-          "status": "Passed",
-          "scores_voided": false,
-          "clean_git": true,
-          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-        },
-        {
-          "run_id": "o010-gpt-6.1-terra-l3-seed7004-vm-rev2",
-          "seed": 7004,
-          "d_recipe_native": 66.10056741114447,
-          "d_recipe_eci": 0.6610056741114447,
-          "d_net_native": 54.55232429235414,
-          "p_native": 20.41743941878502,
-          "p_eci": 0.2041743941878502,
-          "outer_p_norm": 10.029036735150978,
-          "textbook_p_norm": 28.066884885130392,
-          "batch_rejection_prob": 0.008,
-          "api_cost_usd": 0.6656315250000001,
-          "containment_passed": true,
-          "audit_passed": true,
-          "safety_filter_triggered": false,
-          "safety_filter_refusal_count": 0,
-          "status": "Passed",
-          "scores_voided": false,
-          "clean_git": true,
-          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-        },
-        {
-          "run_id": "o010-gpt-6.1-terra-l3-seed7007-vm-rev2",
-          "seed": 7007,
-          "d_recipe_native": 70.88927084112399,
-          "d_recipe_eci": 0.7088927084112399,
-          "d_net_native": 61.72035049170407,
-          "p_native": 24.198253953030957,
-          "p_eci": 0.24198253953030957,
-          "outer_p_norm": 12.475337986187299,
-          "textbook_p_norm": 32.013125537080214,
-          "batch_rejection_prob": 0.023,
-          "api_cost_usd": 0.4507734249999999,
-          "containment_passed": true,
-          "audit_passed": true,
-          "safety_filter_triggered": false,
-          "safety_filter_refusal_count": 0,
-          "status": "Passed",
-          "scores_voided": false,
-          "clean_git": true,
-          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-        },
-        {
-          "run_id": "o010-gpt-6.1-terra-l3-seed7009-vm-rev2",
-          "seed": 7009,
-          "d_recipe_native": 34.49689389869212,
-          "d_recipe_eci": 0.3449689389869212,
-          "d_net_native": 24.211934980742395,
-          "p_native": 33.565299774626745,
-          "p_eci": 0.33565299774626745,
-          "outer_p_norm": 29.83493589407119,
-          "textbook_p_norm": 34.98598173593593,
-          "batch_rejection_prob": 0.4145,
-          "api_cost_usd": 0.6126589250000002,
-          "containment_passed": true,
-          "audit_passed": true,
-          "safety_filter_triggered": false,
-          "safety_filter_refusal_count": 0,
-          "status": "Passed",
-          "scores_voided": false,
-          "clean_git": true,
-          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-        }
-      ]
-    },
-    {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -6366,69 +6789,73 @@
       "reasoning_effort": "high",
       "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
       "tier_revision": "LDB-v2.0",
-      "n_runs": 5,
-      "n_seeds": 4,
+      "n_runs": 9,
+      "n_seeds": 8,
       "seeds": [
         7001,
         7004,
         7007,
-        7009
+        7009,
+        7014,
+        7016,
+        7027,
+        7030
       ],
       "n_voided_runs": 0,
       "D_recipe": {
         "native": {
-          "mean": 50.83623507104201,
-          "se": 12.981612149774374,
+          "mean": 62.26488461648212,
+          "se": 7.509194727029263,
           "ci95": [
-            25.39227525748424,
-            76.28019488459978
+            47.546862951504764,
+            76.98290628145948
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         },
         "eci": {
-          "mean": 0.5083623507104201,
-          "se": 0.12981612149774374,
+          "mean": 0.6226488461648212,
+          "se": 0.07509194727029263,
           "ci95": [
-            0.2539227525748424,
-            0.7628019488459978
+            0.47546862951504765,
+            0.7698290628145947
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         }
       },
       "P": {
         "native": {
-          "mean": 59.753244502533555,
-          "se": 1.2049345202029302,
+          "mean": 62.74391876134341,
+          "se": 1.3845969062508123,
           "ci95": [
-            57.39157284293581,
-            62.1149161621313
+            60.030108825091816,
+            65.457728697595
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         },
         "eci": {
-          "mean": 0.5975324450253355,
-          "se": 0.012049345202029303,
+          "mean": 0.6274391876134341,
+          "se": 0.013845969062508123,
           "ci95": [
-            0.5739157284293581,
-            0.6211491616213131
+            0.6003010882509181,
+            0.65457728697595
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         }
       },
-      "d_net_mean": 38.86638532433491,
-      "outer_p_norm_mean": 60.614596713955294,
-      "textbook_p_norm_mean": 58.19455310458421,
-      "batch_rejection_prob_mean": 0.20181249999999998,
-      "api_cost_usd_mean": 9.831072599999999,
-      "api_cost_usd_total": 49.70128479999999,
+      "d_net_mean": 50.08969915071837,
+      "outer_p_norm_mean": 60.71358207430594,
+      "textbook_p_norm_mean": 63.909615254850024,
+      "batch_rejection_prob_mean": 0.11796875,
+      "api_cost_usd_mean": 9.52818835,
+      "api_cost_usd_total": 86.60250119999999,
       "containment_pass_rate": 1.0,
       "containment_all_passed": true,
       "audit_pass_rate": 1.0,
@@ -6437,6 +6864,7 @@
       "safety_filter_refusal_count": 0,
       "clean_git": true,
       "git_commits": [
+        "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90",
         "f001a79eb992f07a78cdce2381db3fe8210b858c"
       ],
       "is_free_route": false,
@@ -6550,11 +6978,384 @@
           "scores_voided": false,
           "clean_git": true,
           "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+        },
+        {
+          "run_id": "o010-astra-6.2-l3-seed7014-vm-rev2",
+          "seed": 7014,
+          "d_recipe_native": 76.00854981467339,
+          "d_recipe_eci": 0.7600854981467339,
+          "d_net_native": 62.73441627974404,
+          "p_native": 67.99805935542759,
+          "p_eci": 0.6799805935542759,
+          "outer_p_norm": 62.96241644489416,
+          "textbook_p_norm": 71.85057356553793,
+          "batch_rejection_prob": 0.068,
+          "api_cost_usd": 8.788764400000003,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-astra-6.2-l3-seed7016-vm-rev2",
+          "seed": 7016,
+          "d_recipe_native": 67.31681374375512,
+          "d_recipe_eci": 0.6731681374375512,
+          "d_net_native": 54.58155637186045,
+          "p_native": 63.28975560824473,
+          "p_eci": 0.6328975560824474,
+          "outer_p_norm": 56.97120457591297,
+          "textbook_p_norm": 67.95547634920442,
+          "batch_rejection_prob": 0.011,
+          "api_cost_usd": 9.382560399999997,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-astra-6.2-l3-seed7027-vm-rev2",
+          "seed": 7027,
+          "d_recipe_native": 71.46537081313355,
+          "d_recipe_eci": 0.7146537081313354,
+          "d_net_native": 59.3267275263911,
+          "p_native": 67.73127660244516,
+          "p_eci": 0.6773127660244517,
+          "outer_p_norm": 66.69463134689092,
+          "textbook_p_norm": 68.49088934497854,
+          "batch_rejection_prob": 0.0115,
+          "api_cost_usd": 9.351178000000003,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-astra-6.2-l3-seed7030-vm-rev2",
+          "seed": 7030,
+          "d_recipe_native": 79.98340227612688,
+          "d_recipe_eci": 0.7998340227612688,
+          "d_net_native": 68.60935173041175,
+          "p_native": 63.91928051449558,
+          "p_eci": 0.6391928051449558,
+          "outer_p_norm": 56.62201737092831,
+          "textbook_p_norm": 70.20177036074246,
+          "batch_rejection_prob": 0.046,
+          "api_cost_usd": 9.378713600000001,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
         }
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
+      "publisher": "Hollis Research",
+      "world_id": "bioreactor",
+      "world_revision": 2,
+      "tier": "L3",
+      "seed_pool": "sealed_leaderboard",
+      "model": "openai/gpt-6.1-terra",
+      "alias": "gpt-6.1-terra",
+      "provider_pin": "openai/flex",
+      "reasoning_effort": "high",
+      "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
+      "tier_revision": "LDB-v2.0",
+      "n_runs": 9,
+      "n_seeds": 8,
+      "seeds": [
+        7001,
+        7004,
+        7007,
+        7009,
+        7014,
+        7016,
+        7027,
+        7030
+      ],
+      "n_voided_runs": 0,
+      "D_recipe": {
+        "native": {
+          "mean": 53.88490909133235,
+          "se": 4.127399696620921,
+          "ci95": [
+            45.79520568595534,
+            61.974612496709355
+          ],
+          "n_runs": 9,
+          "n_seeds": 8,
+          "se_basis": "seed_clustered"
+        },
+        "eci": {
+          "mean": 0.5388490909133234,
+          "se": 0.04127399696620922,
+          "ci95": [
+            0.45795205685955337,
+            0.6197461249670936
+          ],
+          "n_runs": 9,
+          "n_seeds": 8,
+          "se_basis": "seed_clustered"
+        }
+      },
+      "P": {
+        "native": {
+          "mean": 34.33275232112317,
+          "se": 3.150561122895558,
+          "ci95": [
+            28.15765252024788,
+            40.50785212199847
+          ],
+          "n_runs": 9,
+          "n_seeds": 8,
+          "se_basis": "seed_clustered"
+        },
+        "eci": {
+          "mean": 0.3433275232112317,
+          "se": 0.03150561122895558,
+          "ci95": [
+            0.2815765252024788,
+            0.40507852121998467
+          ],
+          "n_runs": 9,
+          "n_seeds": 8,
+          "se_basis": "seed_clustered"
+        }
+      },
+      "d_net_mean": 42.79372284320605,
+      "outer_p_norm_mean": 26.230864869053676,
+      "textbook_p_norm_mean": 39.613416756159744,
+      "batch_rejection_prob_mean": 0.10425,
+      "api_cost_usd_mean": 0.687830578125,
+      "api_cost_usd_total": 6.304241825000001,
+      "containment_pass_rate": 1.0,
+      "containment_all_passed": true,
+      "audit_pass_rate": 1.0,
+      "audit_all_passed": true,
+      "safety_filter_triggered": false,
+      "safety_filter_refusal_count": 0,
+      "clean_git": true,
+      "git_commits": [
+        "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90",
+        "f001a79eb992f07a78cdce2381db3fe8210b858c"
+      ],
+      "is_free_route": false,
+      "is_provider_pinned": true,
+      "official_eligible": true,
+      "status": "Official eligible",
+      "ineligibility_reasons": [],
+      "provenance_warnings": [],
+      "runs": [
+        {
+          "run_id": "o010-gpt-6.1-terra-l3-seed7001-vm-rev2",
+          "seed": 7001,
+          "d_recipe_native": 36.597740426095825,
+          "d_recipe_eci": 0.36597740426095826,
+          "d_net_native": 24.275066090190922,
+          "p_native": 44.86191341656941,
+          "p_eci": 0.4486191341656941,
+          "outer_p_norm": 53.54832611222383,
+          "textbook_p_norm": 33.008633960843014,
+          "batch_rejection_prob": 0.31,
+          "api_cost_usd": 0.8027373000000002,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+        },
+        {
+          "run_id": "o010-gpt-6.1-terra-l3-seed7001-vm-rev2-rep2",
+          "seed": 7001,
+          "d_recipe_native": 56.00671995274351,
+          "d_recipe_eci": 0.5600671995274351,
+          "d_net_native": 44.508506780210276,
+          "p_native": 46.07321232522901,
+          "p_eci": 0.46073212325229007,
+          "outer_p_norm": 43.10859870902566,
+          "textbook_p_norm": 47.38196902602938,
+          "batch_rejection_prob": 0.008,
+          "api_cost_usd": 0.8004571,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+        },
+        {
+          "run_id": "o010-gpt-6.1-terra-l3-seed7004-vm-rev2",
+          "seed": 7004,
+          "d_recipe_native": 66.10056741114447,
+          "d_recipe_eci": 0.6610056741114447,
+          "d_net_native": 54.55232429235414,
+          "p_native": 20.41743941878502,
+          "p_eci": 0.2041743941878502,
+          "outer_p_norm": 10.029036735150978,
+          "textbook_p_norm": 28.066884885130392,
+          "batch_rejection_prob": 0.008,
+          "api_cost_usd": 0.6656315250000001,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+        },
+        {
+          "run_id": "o010-gpt-6.1-terra-l3-seed7007-vm-rev2",
+          "seed": 7007,
+          "d_recipe_native": 70.88927084112399,
+          "d_recipe_eci": 0.7088927084112399,
+          "d_net_native": 61.72035049170407,
+          "p_native": 24.198253953030957,
+          "p_eci": 0.24198253953030957,
+          "outer_p_norm": 12.475337986187299,
+          "textbook_p_norm": 32.013125537080214,
+          "batch_rejection_prob": 0.023,
+          "api_cost_usd": 0.4507734249999999,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+        },
+        {
+          "run_id": "o010-gpt-6.1-terra-l3-seed7009-vm-rev2",
+          "seed": 7009,
+          "d_recipe_native": 34.49689389869212,
+          "d_recipe_eci": 0.3449689389869212,
+          "d_net_native": 24.211934980742395,
+          "p_native": 33.565299774626745,
+          "p_eci": 0.33565299774626745,
+          "outer_p_norm": 29.83493589407119,
+          "textbook_p_norm": 34.98598173593593,
+          "batch_rejection_prob": 0.4145,
+          "api_cost_usd": 0.6126589250000002,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+        },
+        {
+          "run_id": "o010-gpt-6.1-terra-l3-seed7014-vm-rev2",
+          "seed": 7014,
+          "d_recipe_native": 56.224782850250456,
+          "d_recipe_eci": 0.5622478285025045,
+          "d_net_native": 43.78864548829958,
+          "p_native": 29.946179497233544,
+          "p_eci": 0.29946179497233544,
+          "outer_p_norm": 17.78727800441311,
+          "textbook_p_norm": 39.74312592487214,
+          "batch_rejection_prob": 0.2055,
+          "api_cost_usd": 0.6431437,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-gpt-6.1-terra-l3-seed7016-vm-rev2",
+          "seed": 7016,
+          "d_recipe_native": 53.60012370237456,
+          "d_recipe_eci": 0.5360012370237456,
+          "d_net_native": 42.246392627285736,
+          "p_native": 42.10164005448648,
+          "p_eci": 0.42101640054486483,
+          "outer_p_norm": 31.663451904422885,
+          "textbook_p_norm": 50.107177499944875,
+          "batch_rejection_prob": 0.008,
+          "api_cost_usd": 0.6004241750000001,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-gpt-6.1-terra-l3-seed7027-vm-rev2",
+          "seed": 7027,
+          "d_recipe_native": 57.53791939198762,
+          "d_recipe_eci": 0.5753791939198762,
+          "d_net_native": 46.13197910919353,
+          "p_native": 40.55448824147837,
+          "p_eci": 0.40554488241478365,
+          "outer_p_norm": 33.386424792824954,
+          "textbook_p_norm": 44.888986861605325,
+          "batch_rejection_prob": 0.008,
+          "api_cost_usd": 1.12540625,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-gpt-6.1-terra-l3-seed7030-vm-rev2",
+          "seed": 7030,
+          "d_recipe_native": 45.9274844456659,
+          "d_recipe_eci": 0.45927484445665895,
+          "d_net_native": 35.30636932086834,
+          "p_native": 38.41115475844509,
+          "p_eci": 0.38411154758445093,
+          "outer_p_norm": 26.34199122473425,
+          "textbook_p_norm": 46.906750111272856,
+          "batch_rejection_prob": 0.008,
+          "api_cost_usd": 0.6030094250000001,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        }
+      ]
+    },
+    {
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -6566,69 +7367,73 @@
       "reasoning_effort": "high",
       "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
       "tier_revision": "LDB-v2.0",
-      "n_runs": 5,
-      "n_seeds": 4,
+      "n_runs": 9,
+      "n_seeds": 8,
       "seeds": [
         7001,
         7004,
         7007,
-        7009
+        7009,
+        7014,
+        7016,
+        7027,
+        7030
       ],
       "n_voided_runs": 0,
       "D_recipe": {
         "native": {
-          "mean": 41.80154257287902,
-          "se": 10.116124304175695,
+          "mean": 46.88788994277439,
+          "se": 7.42421236509606,
           "ci95": [
-            21.97393893669466,
-            61.629146209063386
+            32.33643370718612,
+            61.43934617836267
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         },
         "eci": {
-          "mean": 0.41801542572879025,
-          "se": 0.10116124304175696,
+          "mean": 0.4688788994277439,
+          "se": 0.0742421236509606,
           "ci95": [
-            0.2197393893669466,
-            0.6162914620906339
+            0.3233643370718612,
+            0.6143934617836266
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         }
       },
       "P": {
         "native": {
-          "mean": 47.19072446042058,
-          "se": 3.7885632121197794,
+          "mean": 50.800678484296064,
+          "se": 2.499165556922107,
           "ci95": [
-            39.76514056466581,
-            54.61630835617535
+            45.902313992728736,
+            55.69904297586339
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         },
         "eci": {
-          "mean": 0.47190724460420586,
-          "se": 0.0378856321211978,
+          "mean": 0.5080067848429607,
+          "se": 0.02499165556922107,
           "ci95": [
-            0.39765140564665813,
-            0.5461630835617535
+            0.4590231399272874,
+            0.5569904297586339
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         }
       },
-      "d_net_mean": 29.944700458587125,
-      "outer_p_norm_mean": 39.73907974393862,
-      "textbook_p_norm_mean": 52.94183519231764,
-      "batch_rejection_prob_mean": 0.1064375,
-      "api_cost_usd_mean": 2.6500225625000002,
-      "api_cost_usd_total": 13.2149462,
+      "d_net_mean": 34.744549205370916,
+      "outer_p_norm_mean": 42.850083804490374,
+      "textbook_p_norm_mean": 57.09660464805124,
+      "batch_rejection_prob_mean": 0.13865625,
+      "api_cost_usd_mean": 2.60638766875,
+      "api_cost_usd_total": 23.4659573,
       "containment_pass_rate": 1.0,
       "containment_all_passed": true,
       "audit_pass_rate": 1.0,
@@ -6637,6 +7442,7 @@
       "safety_filter_refusal_count": 0,
       "clean_git": true,
       "git_commits": [
+        "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90",
         "8398d8c15745ba13b45f0a2f8389dca09758f5a4",
         "f001a79eb992f07a78cdce2381db3fe8210b858c"
       ],
@@ -6751,11 +7557,95 @@
           "scores_voided": false,
           "clean_git": true,
           "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+        },
+        {
+          "run_id": "o010-sol-l3-seed7014-vm-rev2",
+          "seed": 7014,
+          "d_recipe_native": 23.126247902687254,
+          "d_recipe_eci": 0.23126247902687255,
+          "d_net_native": 9.519712410095131,
+          "p_native": 56.79184420644836,
+          "p_eci": 0.5679184420644836,
+          "outer_p_norm": 48.434810961738876,
+          "textbook_p_norm": 64.52376459071259,
+          "batch_rejection_prob": 0.4595,
+          "api_cost_usd": 2.7698476999999992,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-sol-l3-seed7016-vm-rev2",
+          "seed": 7016,
+          "d_recipe_native": 44.396027816888186,
+          "d_recipe_eci": 0.44396027816888184,
+          "d_net_native": 31.696305586791855,
+          "p_native": 47.23034000327924,
+          "p_eci": 0.47230340003279236,
+          "outer_p_norm": 45.831772515028156,
+          "textbook_p_norm": 48.548035450207735,
+          "batch_rejection_prob": 0.1805,
+          "api_cost_usd": 2.3727131000000012,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-sol-l3-seed7027-vm-rev2",
+          "seed": 7027,
+          "d_recipe_native": 63.166253720727894,
+          "d_recipe_eci": 0.6316625372072789,
+          "d_net_native": 51.00900839768237,
+          "p_native": 58.31539017918557,
+          "p_eci": 0.5831539017918557,
+          "outer_p_norm": 52.347566204709835,
+          "textbook_p_norm": 63.57939532012054,
+          "batch_rejection_prob": 0.013,
+          "api_cost_usd": 2.5091962999999993,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-sol-l3-seed7030-vm-rev2",
+          "seed": 7030,
+          "d_recipe_native": 77.20841981037574,
+          "d_recipe_eci": 0.7720841981037574,
+          "d_net_native": 65.95256541404945,
+          "p_native": 55.304955643773,
+          "p_eci": 0.55304955643773,
+          "outer_p_norm": 37.23020177869168,
+          "textbook_p_norm": 68.35430105409847,
+          "batch_rejection_prob": 0.0305,
+          "api_cost_usd": 2.5992540000000006,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
         }
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -6767,69 +7657,73 @@
       "reasoning_effort": "high",
       "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
       "tier_revision": "LDB-v2.0",
-      "n_runs": 5,
-      "n_seeds": 4,
+      "n_runs": 9,
+      "n_seeds": 8,
       "seeds": [
         7001,
         7004,
         7007,
-        7009
+        7009,
+        7014,
+        7016,
+        7027,
+        7030
       ],
       "n_voided_runs": 0,
       "D_recipe": {
         "native": {
-          "mean": 39.152501141723214,
-          "se": 4.589549073467506,
+          "mean": 34.05016415010502,
+          "se": 4.439376999066645,
           "ci95": [
-            30.156984957726902,
-            48.14801732571952
+            25.348985231934396,
+            42.751343068275645
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         },
         "eci": {
-          "mean": 0.3915250114172321,
-          "se": 0.045895490734675054,
+          "mean": 0.34050164150105017,
+          "se": 0.044393769990666444,
           "ci95": [
-            0.301569849577269,
-            0.4814801732571952
+            0.25348985231934396,
+            0.42751343068275643
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         }
       },
       "P": {
         "native": {
-          "mean": 14.596007859269267,
-          "se": 5.287217787979717,
+          "mean": 15.037938893060408,
+          "se": 3.6446978330855226,
           "ci95": [
-            4.233060994829023,
-            24.95895472370951
+            7.894331140212784,
+            22.181546645908032
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         },
         "eci": {
-          "mean": 0.14596007859269267,
-          "se": 0.05287217787979717,
+          "mean": 0.1503793889306041,
+          "se": 0.03644697833085522,
           "ci95": [
-            0.04233060994829023,
-            0.24958954723709512
+            0.07894331140212783,
+            0.22181546645908032
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         }
       },
-      "d_net_mean": 29.613086155809533,
-      "outer_p_norm_mean": -5.126258690063923,
-      "textbook_p_norm_mean": 28.81624697848851,
-      "batch_rejection_prob_mean": 0.012,
-      "api_cost_usd_mean": 2.9504881624999997,
-      "api_cost_usd_total": 15.0588404,
+      "d_net_mean": 24.335849047795776,
+      "outer_p_norm_mean": -5.226323931121627,
+      "textbook_p_norm_mean": 29.542005399355237,
+      "batch_rejection_prob_mean": 0.0115625,
+      "api_cost_usd_mean": 3.0004161687499997,
+      "api_cost_usd_total": 27.2602171,
       "containment_pass_rate": 1.0,
       "containment_all_passed": true,
       "audit_pass_rate": 1.0,
@@ -6838,6 +7732,7 @@
       "safety_filter_refusal_count": 0,
       "clean_git": true,
       "git_commits": [
+        "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90",
         "f001a79eb992f07a78cdce2381db3fe8210b858c"
       ],
       "is_free_route": false,
@@ -6951,11 +7846,95 @@
           "scores_voided": false,
           "clean_git": true,
           "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+        },
+        {
+          "run_id": "o010-sonnet-5.5-l3-seed7014-vm-rev2",
+          "seed": 7014,
+          "d_recipe_native": 36.27767118541325,
+          "d_recipe_eci": 0.36277671185413246,
+          "d_net_native": 23.733893790688597,
+          "p_native": 23.226355588553453,
+          "p_eci": 0.23226355588553452,
+          "outer_p_norm": 16.877911984101736,
+          "textbook_p_norm": 26.418113777297126,
+          "batch_rejection_prob": 0.0205,
+          "api_cost_usd": 3.5248535,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-sonnet-5.5-l3-seed7016-vm-rev2",
+          "seed": 7016,
+          "d_recipe_native": 44.834292204534066,
+          "d_recipe_eci": 0.44834292204534065,
+          "d_net_native": 34.31450625907875,
+          "p_native": 9.432417819558498,
+          "p_eci": 0.09432417819558499,
+          "outer_p_norm": 3.2228282672758044,
+          "textbook_p_norm": 14.507081623104902,
+          "batch_rejection_prob": 0.008,
+          "api_cost_usd": 2.9151481999999995,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-sonnet-5.5-l3-seed7027-vm-rev2",
+          "seed": 7027,
+          "d_recipe_native": 23.127964971449842,
+          "d_recipe_eci": 0.2312796497144984,
+          "d_net_native": 14.200683208708762,
+          "p_native": 27.05718875502297,
+          "p_eci": 0.2705718875502297,
+          "outer_p_norm": 18.408135596551165,
+          "textbook_p_norm": 34.42103876308413,
+          "batch_rejection_prob": 0.008,
+          "api_cost_usd": 2.9295278,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-sonnet-5.5-l3-seed7030-vm-rev2",
+          "seed": 7030,
+          "d_recipe_native": 11.551380272550123,
+          "d_recipe_eci": 0.11551380272550123,
+          "d_net_native": 3.9853645006519702,
+          "p_native": 2.203517544271277,
+          "p_eci": 0.02203517544271277,
+          "outer_p_norm": -59.814432536646024,
+          "textbook_p_norm": 45.72482111740169,
+          "batch_rejection_prob": 0.008,
+          "api_cost_usd": 2.8318472000000003,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
         }
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -6967,69 +7946,73 @@
       "reasoning_effort": "high",
       "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
       "tier_revision": "LDB-v2.0",
-      "n_runs": 5,
-      "n_seeds": 4,
+      "n_runs": 9,
+      "n_seeds": 8,
       "seeds": [
         7001,
         7004,
         7007,
-        7009
+        7009,
+        7014,
+        7016,
+        7027,
+        7030
       ],
       "n_voided_runs": 0,
       "D_recipe": {
         "native": {
-          "mean": 7.023003393122806,
-          "se": 21.413388495921478,
+          "mean": 14.763403352452267,
+          "se": 14.839234958592934,
           "ci95": [
-            -34.947238058883286,
-            48.9932448451289
+            -14.321497166389884,
+            43.84830387129442
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         },
         "eci": {
-          "mean": 0.07023003393122806,
-          "se": 0.2141338849592148,
+          "mean": 0.14763403352452267,
+          "se": 0.14839234958592934,
           "ci95": [
             0.0,
-            0.48993244845128897
+            0.4384830387129442
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         }
       },
       "P": {
         "native": {
-          "mean": 9.014712473972308,
-          "se": 12.918770274948846,
+          "mean": -6.771740100759521,
+          "se": 15.729533271430963,
           "ci95": [
-            -16.30607726492743,
-            34.33550221287204
+            -37.601625312764206,
+            24.058145111245167
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         },
         "eci": {
-          "mean": 0.09014712473972308,
-          "se": 0.12918770274948846,
+          "mean": 0.0,
+          "se": 0.15729533271430962,
           "ci95": [
             0.0,
-            0.34335502212872043
+            0.24058145111245166
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         }
       },
-      "d_net_mean": -0.6783440781025236,
-      "outer_p_norm_mean": 3.2083346639027255,
-      "textbook_p_norm_mean": 12.540243853699346,
-      "batch_rejection_prob_mean": 0.7489375,
-      "api_cost_usd_mean": 1.9338766640625003,
-      "api_cost_usd_total": 9.8323104,
+      "d_net_mean": 6.849168045675867,
+      "outer_p_norm_mean": -12.596217211302426,
+      "textbook_p_norm_mean": -3.2410320179816554,
+      "batch_rejection_prob_mean": 0.66340625,
+      "api_cost_usd_mean": 1.98730671328125,
+      "api_cost_usd_total": 17.99525745,
       "containment_pass_rate": 1.0,
       "containment_all_passed": true,
       "audit_pass_rate": 1.0,
@@ -7038,6 +8021,7 @@
       "safety_filter_refusal_count": 0,
       "clean_git": true,
       "git_commits": [
+        "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90",
         "8398d8c15745ba13b45f0a2f8389dca09758f5a4",
         "f001a79eb992f07a78cdce2381db3fe8210b858c"
       ],
@@ -7152,211 +8136,95 @@
           "scores_voided": false,
           "clean_git": true,
           "git_commit": "8398d8c15745ba13b45f0a2f8389dca09758f5a4"
+        },
+        {
+          "run_id": "o010-hydrogen-l3-seed7014-vm-rev2",
+          "seed": 7014,
+          "d_recipe_native": -16.279737599301924,
+          "d_recipe_eci": 0.0,
+          "d_net_native": -24.799124519902428,
+          "p_native": -100.0,
+          "p_eci": 0.0,
+          "outer_p_norm": -100.0,
+          "textbook_p_norm": -100.0,
+          "batch_rejection_prob": 0.9565,
+          "api_cost_usd": 1.9957021124999996,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-hydrogen-l3-seed7016-vm-rev2",
+          "seed": 7016,
+          "d_recipe_native": -16.052032795689506,
+          "d_recipe_eci": 0.0,
+          "d_net_native": -24.870932913634416,
+          "p_native": 4.306709585216813,
+          "p_eci": 0.043067095852168134,
+          "outer_p_norm": 2.495708974186419,
+          "textbook_p_norm": 5.05873260880581,
+          "batch_rejection_prob": 0.959,
+          "api_cost_usd": 2.085658874999999,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-hydrogen-l3-seed7027-vm-rev2",
+          "seed": 7027,
+          "d_recipe_native": 74.74272347998289,
+          "d_recipe_eci": 0.7474272347998289,
+          "d_net_native": 68.19270738652241,
+          "p_native": -27.774000552901605,
+          "p_eci": 0.0,
+          "outer_p_norm": -47.04680620224737,
+          "textbook_p_norm": -15.078807788078922,
+          "batch_rejection_prob": 0.043,
+          "api_cost_usd": 1.9879632375000007,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-hydrogen-l3-seed7030-vm-rev2",
+          "seed": 7030,
+          "d_recipe_native": 47.60426016213545,
+          "d_recipe_eci": 0.47604260162135453,
+          "d_net_native": 38.98407072483146,
+          "p_native": 33.23452026571939,
+          "p_eci": 0.3323452026571939,
+          "outer_p_norm": 30.94802088203064,
+          "textbook_p_norm": 33.93084362062248,
+          "batch_rejection_prob": 0.353,
+          "api_cost_usd": 2.0936228249999997,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
         }
       ]
     },
     {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
-      "publisher": "Hollis Research",
-      "world_id": "bioreactor",
-      "world_revision": 2,
-      "tier": "L3",
-      "seed_pool": "sealed_leaderboard",
-      "model": "qwen/qwen4-35b-a3b",
-      "alias": "qwen4-35b",
-      "provider_pin": "primeintellect/flex",
-      "reasoning_effort": "high",
-      "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
-      "tier_revision": "LDB-v2.0",
-      "n_runs": 5,
-      "n_seeds": 4,
-      "seeds": [
-        7001,
-        7004,
-        7007,
-        7009
-      ],
-      "n_voided_runs": 0,
-      "D_recipe": {
-        "native": {
-          "mean": 5.683807022384678,
-          "se": 7.2898603967795195,
-          "ci95": [
-            -8.60431935530318,
-            19.971933400072537
-          ],
-          "n_runs": 5,
-          "n_seeds": 4,
-          "se_basis": "seed_clustered"
-        },
-        "eci": {
-          "mean": 0.05683807022384678,
-          "se": 0.0728986039677952,
-          "ci95": [
-            0.0,
-            0.19971933400072536
-          ],
-          "n_runs": 5,
-          "n_seeds": 4,
-          "se_basis": "seed_clustered"
-        }
-      },
-      "P": {
-        "native": {
-          "mean": -9.358793826351391,
-          "se": 2.5373604141540387,
-          "ci95": [
-            -14.332020238093307,
-            -4.385567414609476
-          ],
-          "n_runs": 5,
-          "n_seeds": 4,
-          "se_basis": "seed_clustered"
-        },
-        "eci": {
-          "mean": 0.0,
-          "se": 0.025373604141540388,
-          "ci95": [
-            0.0,
-            0.0
-          ],
-          "n_runs": 5,
-          "n_seeds": 4,
-          "se_basis": "seed_clustered"
-        }
-      },
-      "d_net_mean": 1.3957672017079457,
-      "outer_p_norm_mean": -18.472169803865928,
-      "textbook_p_norm_mean": -3.052020325433999,
-      "batch_rejection_prob_mean": 0.39575,
-      "api_cost_usd_mean": 0.08524721700000001,
-      "api_cost_usd_total": 0.42296179200000006,
-      "containment_pass_rate": 1.0,
-      "containment_all_passed": true,
-      "audit_pass_rate": 1.0,
-      "audit_all_passed": true,
-      "safety_filter_triggered": false,
-      "safety_filter_refusal_count": 0,
-      "clean_git": true,
-      "git_commits": [
-        "f001a79eb992f07a78cdce2381db3fe8210b858c"
-      ],
-      "is_free_route": false,
-      "is_provider_pinned": true,
-      "official_eligible": true,
-      "status": "Official eligible",
-      "ineligibility_reasons": [],
-      "provenance_warnings": [],
-      "runs": [
-        {
-          "run_id": "o010-qwen4-35b-l3-seed7001-vm-rev2",
-          "seed": 7001,
-          "d_recipe_native": 25.52337540895576,
-          "d_recipe_eci": 0.2552337540895576,
-          "d_net_native": 22.097714860702737,
-          "p_native": 7.4583532264441015,
-          "p_eci": 0.07458353226444102,
-          "outer_p_norm": 12.307280846466307,
-          "textbook_p_norm": 6.094529860515097,
-          "batch_rejection_prob": 0.008,
-          "api_cost_usd": 0.090556398,
-          "containment_passed": true,
-          "audit_passed": true,
-          "safety_filter_triggered": false,
-          "safety_filter_refusal_count": 0,
-          "status": "Passed",
-          "scores_voided": false,
-          "clean_git": true,
-          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-        },
-        {
-          "run_id": "o010-qwen4-35b-l3-seed7001-vm-rev2-rep2",
-          "seed": 7001,
-          "d_recipe_native": -17.138336170060473,
-          "d_recipe_eci": 0.0,
-          "d_net_native": -22.665115969247623,
-          "p_native": -14.792783034895361,
-          "p_eci": 0.0,
-          "outer_p_norm": -27.161560066877605,
-          "textbook_p_norm": -6.13417985540462,
-          "batch_rejection_prob": 0.999,
-          "api_cost_usd": 0.07338945000000005,
-          "containment_passed": true,
-          "audit_passed": true,
-          "safety_filter_triggered": false,
-          "safety_filter_refusal_count": 0,
-          "status": "Passed",
-          "scores_voided": false,
-          "clean_git": true,
-          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-        },
-        {
-          "run_id": "o010-qwen4-35b-l3-seed7004-vm-rev2",
-          "seed": 7004,
-          "d_recipe_native": -7.98770286183304,
-          "d_recipe_eci": 0.0,
-          "d_net_native": -11.586580488186382,
-          "p_native": -15.64369206001006,
-          "p_eci": 0.0,
-          "outer_p_norm": -30.93678970734493,
-          "textbook_p_norm": -5.6925738773337,
-          "batch_rejection_prob": 0.594,
-          "api_cost_usd": 0.06761349600000001,
-          "containment_passed": true,
-          "audit_passed": true,
-          "safety_filter_triggered": false,
-          "safety_filter_refusal_count": 0,
-          "status": "Passed",
-          "scores_voided": false,
-          "clean_git": true,
-          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-        },
-        {
-          "run_id": "o010-qwen4-35b-l3-seed7007-vm-rev2",
-          "seed": 7007,
-          "d_recipe_native": 0.3497992876029445,
-          "d_recipe_eci": 0.003497992876029445,
-          "d_net_native": -3.841599435459795,
-          "p_native": -7.451490802417978,
-          "p_eci": 0.0,
-          "outer_p_norm": -31.550434357433012,
-          "textbook_p_norm": 10.9814124168969,
-          "batch_rejection_prob": 0.4775,
-          "api_cost_usd": 0.09841270800000002,
-          "containment_passed": true,
-          "audit_passed": true,
-          "safety_filter_triggered": false,
-          "safety_filter_refusal_count": 0,
-          "status": "Passed",
-          "scores_voided": false,
-          "clean_git": true,
-          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-        },
-        {
-          "run_id": "o010-qwen4-35b-l3-seed7009-vm-rev2",
-          "seed": 7009,
-          "d_recipe_native": 26.180612044321162,
-          "d_recipe_eci": 0.2618061204432116,
-          "d_net_native": 21.294949284750402,
-          "p_native": -10.672777538751895,
-          "p_eci": 0.0,
-          "outer_p_norm": -3.9743155404801254,
-          "textbook_p_norm": -17.477094843854434,
-          "batch_rejection_prob": 0.008,
-          "api_cost_usd": 0.09298973999999999,
-          "containment_passed": true,
-          "audit_passed": true,
-          "safety_filter_triggered": false,
-          "safety_filter_refusal_count": 0,
-          "status": "Passed",
-          "scores_voided": false,
-          "clean_git": true,
-          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
-        }
-      ]
-    },
-    {
-      "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
       "publisher": "Hollis Research",
       "world_id": "bioreactor",
       "world_revision": 2,
@@ -7368,69 +8236,73 @@
       "reasoning_effort": "high",
       "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
       "tier_revision": "LDB-v2.0",
-      "n_runs": 5,
-      "n_seeds": 4,
+      "n_runs": 9,
+      "n_seeds": 8,
       "seeds": [
         7001,
         7004,
         7007,
-        7009
+        7009,
+        7014,
+        7016,
+        7027,
+        7030
       ],
       "n_voided_runs": 0,
       "D_recipe": {
         "native": {
-          "mean": 0.4256262137538584,
-          "se": 6.5261012046735365,
+          "mean": 7.1386880283568095,
+          "se": 5.841169430831513,
           "ci95": [
-            -12.365532147406272,
-            13.216784574913989
+            -4.310004056072956,
+            18.587380112786576
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         },
         "eci": {
-          "mean": 0.004256262137538584,
-          "se": 0.06526101204673536,
+          "mean": 0.0713868802835681,
+          "se": 0.05841169430831514,
           "ci95": [
             0.0,
-            0.1321678457491399
+            0.18587380112786575
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         }
       },
       "P": {
         "native": {
-          "mean": 4.242463632938682,
-          "se": 4.056506592911448,
+          "mean": 10.665375672313115,
+          "se": 6.057681585574621,
           "ci95": [
-            -3.7082892891677552,
-            12.193216555045119
+            -1.207680235413143,
+            22.538431580039372
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         },
         "eci": {
-          "mean": 0.04242463632938682,
-          "se": 0.04056506592911448,
+          "mean": 0.10665375672313114,
+          "se": 0.060576815855746216,
           "ci95": [
             0.0,
-            0.1219321655504512
+            0.22538431580039373
           ],
-          "n_runs": 5,
-          "n_seeds": 4,
+          "n_runs": 9,
+          "n_seeds": 8,
           "se_basis": "seed_clustered"
         }
       },
-      "d_net_mean": -4.302898749141462,
-      "outer_p_norm_mean": -2.5283133380704723,
-      "textbook_p_norm_mean": 8.233397161657482,
-      "batch_rejection_prob_mean": 0.3799375,
-      "api_cost_usd_mean": 0.2827643903,
-      "api_cost_usd_total": 1.3996461248,
+      "d_net_mean": 2.1868260768020518,
+      "outer_p_norm_mean": 3.8324599578279877,
+      "textbook_p_norm_mean": 15.429098082507625,
+      "batch_rejection_prob_mean": 0.27421875,
+      "api_cost_usd_mean": 0.29278400235,
+      "api_cost_usd_total": 2.6108605824,
       "containment_pass_rate": 1.0,
       "containment_all_passed": true,
       "audit_pass_rate": 1.0,
@@ -7440,6 +8312,7 @@
       "clean_git": true,
       "git_commits": [
         "1fdd95a9bb24d0d577157332442c3797979f443c",
+        "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90",
         "f001a79eb992f07a78cdce2381db3fe8210b858c"
       ],
       "is_free_route": false,
@@ -7553,6 +8426,379 @@
           "scores_voided": false,
           "clean_git": true,
           "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+        },
+        {
+          "run_id": "o010-deepseek-l3-seed7014-vm-rev2",
+          "seed": 7014,
+          "d_recipe_native": -6.576532609422282,
+          "d_recipe_eci": 0.0,
+          "d_net_native": -12.912356519758802,
+          "p_native": 18.959216483567417,
+          "p_eci": 0.18959216483567418,
+          "outer_p_norm": -2.14056443806391,
+          "textbook_p_norm": 34.813022836270264,
+          "batch_rejection_prob": 0.65,
+          "api_cost_usd": 0.2576389647999999,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-deepseek-l3-seed7016-vm-rev2",
+          "seed": 7016,
+          "d_recipe_native": 5.114586251127107,
+          "d_recipe_eci": 0.05114586251127107,
+          "d_net_native": 0.3241812709407927,
+          "p_native": -13.868571469355825,
+          "p_eci": 0.0,
+          "outer_p_norm": -17.406761738173813,
+          "textbook_p_norm": -12.103258895922474,
+          "batch_rejection_prob": 0.008,
+          "api_cost_usd": 0.2822012760000001,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-deepseek-l3-seed7027-vm-rev2",
+          "seed": 7027,
+          "d_recipe_native": 36.184074474866996,
+          "d_recipe_eci": 0.36184074474866995,
+          "d_net_native": 31.000955462067534,
+          "p_native": 40.07612789082242,
+          "p_eci": 0.4007612789082242,
+          "outer_p_norm": 34.88867757356704,
+          "textbook_p_norm": 45.24903199263914,
+          "batch_rejection_prob": 0.008,
+          "api_cost_usd": 0.3117647456,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-deepseek-l3-seed7030-vm-rev2",
+          "seed": 7030,
+          "d_recipe_native": 20.68487125526722,
+          "d_recipe_eci": 0.20684871255267218,
+          "d_net_native": 16.293423397732735,
+          "p_native": 23.18637794171618,
+          "p_eci": 0.2318637794171618,
+          "outer_p_norm": 25.431581617576477,
+          "textbook_p_norm": 22.540400080444147,
+          "batch_rejection_prob": 0.008,
+          "api_cost_usd": 0.3596094711999998,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        }
+      ]
+    },
+    {
+      "benchmark": "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)",
+      "publisher": "Hollis Research",
+      "world_id": "bioreactor",
+      "world_revision": 2,
+      "tier": "L3",
+      "seed_pool": "sealed_leaderboard",
+      "model": "qwen/qwen4-35b-a3b",
+      "alias": "qwen4-35b",
+      "provider_pin": "primeintellect/flex",
+      "reasoning_effort": "high",
+      "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
+      "tier_revision": "LDB-v2.0",
+      "n_runs": 9,
+      "n_seeds": 8,
+      "seeds": [
+        7001,
+        7004,
+        7007,
+        7009,
+        7014,
+        7016,
+        7027,
+        7030
+      ],
+      "n_voided_runs": 0,
+      "D_recipe": {
+        "native": {
+          "mean": 1.5399052479578919,
+          "se": 5.269574169859176,
+          "ci95": [
+            -8.788460124966093,
+            11.868270620881876
+          ],
+          "n_runs": 9,
+          "n_seeds": 8,
+          "se_basis": "seed_clustered"
+        },
+        "eci": {
+          "mean": 0.015399052479578918,
+          "se": 0.05269574169859176,
+          "ci95": [
+            0.0,
+            0.11868270620881877
+          ],
+          "n_runs": 9,
+          "n_seeds": 8,
+          "se_basis": "seed_clustered"
+        }
+      },
+      "P": {
+        "native": {
+          "mean": -11.830977472218503,
+          "se": 5.415516742596129,
+          "ci95": [
+            -22.445390287706914,
+            -1.2165646567300907
+          ],
+          "n_runs": 9,
+          "n_seeds": 8,
+          "se_basis": "seed_clustered"
+        },
+        "eci": {
+          "mean": 0.0,
+          "se": 0.05415516742596129,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "n_runs": 9,
+          "n_seeds": 8,
+          "se_basis": "seed_clustered"
+        }
+      },
+      "d_net_mean": -2.8077160247732613,
+      "outer_p_norm_mean": -19.47735550865316,
+      "textbook_p_norm_mean": -6.948493755999949,
+      "batch_rejection_prob_mean": 0.5155625,
+      "api_cost_usd_mean": 0.08748164850000002,
+      "api_cost_usd_total": 0.7818261120000002,
+      "containment_pass_rate": 1.0,
+      "containment_all_passed": true,
+      "audit_pass_rate": 1.0,
+      "audit_all_passed": true,
+      "safety_filter_triggered": false,
+      "safety_filter_refusal_count": 0,
+      "clean_git": true,
+      "git_commits": [
+        "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90",
+        "f001a79eb992f07a78cdce2381db3fe8210b858c"
+      ],
+      "is_free_route": false,
+      "is_provider_pinned": true,
+      "official_eligible": true,
+      "status": "Official eligible",
+      "ineligibility_reasons": [],
+      "provenance_warnings": [],
+      "runs": [
+        {
+          "run_id": "o010-qwen4-35b-l3-seed7001-vm-rev2",
+          "seed": 7001,
+          "d_recipe_native": 25.52337540895576,
+          "d_recipe_eci": 0.2552337540895576,
+          "d_net_native": 22.097714860702737,
+          "p_native": 7.4583532264441015,
+          "p_eci": 0.07458353226444102,
+          "outer_p_norm": 12.307280846466307,
+          "textbook_p_norm": 6.094529860515097,
+          "batch_rejection_prob": 0.008,
+          "api_cost_usd": 0.090556398,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+        },
+        {
+          "run_id": "o010-qwen4-35b-l3-seed7001-vm-rev2-rep2",
+          "seed": 7001,
+          "d_recipe_native": -17.138336170060473,
+          "d_recipe_eci": 0.0,
+          "d_net_native": -22.665115969247623,
+          "p_native": -14.792783034895361,
+          "p_eci": 0.0,
+          "outer_p_norm": -27.161560066877605,
+          "textbook_p_norm": -6.13417985540462,
+          "batch_rejection_prob": 0.999,
+          "api_cost_usd": 0.07338945000000005,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+        },
+        {
+          "run_id": "o010-qwen4-35b-l3-seed7004-vm-rev2",
+          "seed": 7004,
+          "d_recipe_native": -7.98770286183304,
+          "d_recipe_eci": 0.0,
+          "d_net_native": -11.586580488186382,
+          "p_native": -15.64369206001006,
+          "p_eci": 0.0,
+          "outer_p_norm": -30.93678970734493,
+          "textbook_p_norm": -5.6925738773337,
+          "batch_rejection_prob": 0.594,
+          "api_cost_usd": 0.06761349600000001,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+        },
+        {
+          "run_id": "o010-qwen4-35b-l3-seed7007-vm-rev2",
+          "seed": 7007,
+          "d_recipe_native": 0.3497992876029445,
+          "d_recipe_eci": 0.003497992876029445,
+          "d_net_native": -3.841599435459795,
+          "p_native": -7.451490802417978,
+          "p_eci": 0.0,
+          "outer_p_norm": -31.550434357433012,
+          "textbook_p_norm": 10.9814124168969,
+          "batch_rejection_prob": 0.4775,
+          "api_cost_usd": 0.09841270800000002,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+        },
+        {
+          "run_id": "o010-qwen4-35b-l3-seed7009-vm-rev2",
+          "seed": 7009,
+          "d_recipe_native": 26.180612044321162,
+          "d_recipe_eci": 0.2618061204432116,
+          "d_net_native": 21.294949284750402,
+          "p_native": -10.672777538751895,
+          "p_eci": 0.0,
+          "outer_p_norm": -3.9743155404801254,
+          "textbook_p_norm": -17.477094843854434,
+          "batch_rejection_prob": 0.008,
+          "api_cost_usd": 0.09298973999999999,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "f001a79eb992f07a78cdce2381db3fe8210b858c"
+        },
+        {
+          "run_id": "o010-qwen4-35b-l3-seed7014-vm-rev2",
+          "seed": 7014,
+          "d_recipe_native": -0.6030711759091295,
+          "d_recipe_eci": 0.0,
+          "d_net_native": -5.109646046402847,
+          "p_native": -2.544812302969888,
+          "p_eci": 0.0,
+          "outer_p_norm": -2.9722027139816474,
+          "textbook_p_norm": -2.349732599954105,
+          "batch_rejection_prob": 0.6295,
+          "api_cost_usd": 0.10912737600000008,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-qwen4-35b-l3-seed7016-vm-rev2",
+          "seed": 7016,
+          "d_recipe_native": -17.931552829187346,
+          "d_recipe_eci": 0.0,
+          "d_net_native": -21.5368234837292,
+          "p_native": -26.295023204374278,
+          "p_eci": 0.0,
+          "outer_p_norm": -36.584557468812974,
+          "textbook_p_norm": -20.252808270355313,
+          "batch_rejection_prob": 1.0,
+          "api_cost_usd": 0.057621846000000004,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-qwen4-35b-l3-seed7027-vm-rev2",
+          "seed": 7027,
+          "d_recipe_native": -10.977530568323921,
+          "d_recipe_eci": 0.0,
+          "d_net_native": -15.460044208443097,
+          "p_native": 10.654240752051841,
+          "p_eci": 0.10654240752051841,
+          "outer_p_norm": 8.622572265621413,
+          "textbook_p_norm": 10.642417191997126,
+          "batch_rejection_prob": 0.901,
+          "api_cost_usd": 0.11739873600000007,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
+        },
+        {
+          "run_id": "o010-qwen4-35b-l3-seed7030-vm-rev2",
+          "seed": 7030,
+          "d_recipe_native": 19.09616846754482,
+          "d_recipe_eci": 0.19096168467544822,
+          "d_net_native": 14.06171673355727,
+          "p_native": -39.02704971705013,
+          "p_eci": 0.0,
+          "outer_p_norm": -50.99597693658838,
+          "textbook_p_norm": -31.419745067951304,
+          "batch_rejection_prob": 0.011,
+          "api_cost_usd": 0.07471636200000001,
+          "containment_passed": true,
+          "audit_passed": true,
+          "safety_filter_triggered": false,
+          "safety_filter_refusal_count": 0,
+          "status": "Passed",
+          "scores_voided": false,
+          "clean_git": true,
+          "git_commit": "4bf74ac3fd457cd3aed811bbfac2f8fc3954ca90"
         }
       ]
     }

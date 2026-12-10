@@ -3,7 +3,7 @@
     "runs_dir": "results/phase2/o010-shiftwork/ladder/runs_rev2",
     "tier": "L1",
     "seed_pool": "sealed_leaderboard",
-    "tier_revision_filter": "all",
+    "tier_revision_filter": "LDB-v2.0",
     "observed_tier_revisions": [
       "LDB-v2.0"
     ],

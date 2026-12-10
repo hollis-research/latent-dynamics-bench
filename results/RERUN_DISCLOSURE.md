@@ -1,6 +1,6 @@
 # Rerun & Commit Provenance Disclosure — LDB v1 (Bioreactor, `rev 2`)
 
-This file documents the complete commit provenance and every set-aside or rerun execution across the **84-run certified official cohort** of **Latent Dynamics Bench v1 (`LDB v1`, Bioreactor `rev 2`, tier specification `LDB-v2.0`)**.
+This file documents the complete commit provenance and every set-aside, resumed, or rerun execution across the **112-run certified official cohort** of **Latent Dynamics Bench v1 (`LDB v1`, Bioreactor `rev 2`, tier specification `LDB-v2.0`)**.
 
 ---
 
@@ -8,54 +8,47 @@ This file documents the complete commit provenance and every set-aside or rerun 
 
 Under `MEASUREMENT_INVARIANTS.md` and `research/BENCHMARK-PILLARS.md` (Pillar 4), **zero runs were discarded or rerun based on task score (`D_recipe` or `P`)**. Runs were set aside and re-executed strictly under three objective, score-blind criteria:
 
-1. **Verified pre-scoring harness/auditor defect:** Runs executed on a pre-fix harness commit (`5a95abe`, plus one intermediate `1fdd95a9` compaction-stub attempt) that surfaced blocking post-run audit, dossier, or compaction-handoff bugs were excluded wholesale prior to cohort scoring and replaced after the harness fix landed.
+1. **Verified pre-scoring harness defect:** Runs executed on a pre-fix harness commit (`5a95abe`, plus one intermediate `1fdd95a9` compaction-stub attempt) that surfaced blocking post-run diagnostic dossier, QA output-truncation, or compaction-handoff bugs were excluded wholesale prior to cohort scoring and replaced after the harness fix landed.
 2. **Uncaught runtime crash (`rc = 1`, unscored):** Runs that terminated abnormally before completing evaluation (`decision_eval.json` and `prediction_score.json` never generated) due to an uncaught runtime exception were rerun after patching the runtime handler (`8398d8c`).
-3. **Deterministic upstream API safety block mid-run (unscored):** Mid-run `HTTP 403 content_policy_violation` aborts that crashed prior to completion were rerun cleanly while retaining all aborted attempts in our disclosed attempt-inclusive interrupt denominator (`3.13%`, `40 / 1,280` turns: `1,092` completed non-403 turns + `148` aborted-attempt non-403 turns + `40` HTTP 403 interrupts).
+3. **Deterministic upstream API safety block mid-run (unscored):** Mid-run `HTTP 403 content_policy_violation` aborts that crashed prior to completion were archived unscored to `runs_rev2_refused/` and rerun cleanly while retaining all aborted attempts in our disclosed attempt-inclusive interrupt denominator. Across all **112 completed official runs**, `Gemini 4 Hydrogen*` recorded **`1.04%` (`16 / 1,538` turns)** on its 16 completed runs and **`3.70%` (`68 / 1,837` turns)** attempt-inclusive across all 16 completed + 4 archived attempts (within the `< 5%` eligibility threshold); all 6 other ranked models recorded **`0.00%`** upstream safety-filter interrupts across **`9,233` turns**.
 
 ---
 
-## 2. Official 84-Run Matrix Commit Provenance
+## 2. Official 112-Run Matrix Commit Provenance
 
-All **84 official runs** (`7` models × `3` tiers: `21` L1, `28` L2, `35` L3) executed inside isolated ARM64 QEMU/HVF microVMs under the **identical frozen simulator digest** (`world_physics_sha256 = 1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`) and passed `7/7` frozen digest verification checks. Three harness-only commits appear across the 84 runs (zero physics or scoring math changes between commits):
+All **112 official runs** (`7` models × `3` tiers: `21` L1 over 3 sealed seeds, `28` L2 over 4 sealed seeds, `63` L3 over 8 sealed seeds with seed `7001` replicated twice per model) executed inside isolated ARM64 QEMU/HVF microVMs under the **identical frozen simulator digest** (`world_physics_sha256 = 1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`) and passed `7/7` frozen digest verification checks. Four commits appear across the 112 runs with zero physics or scoring math changes between commits:
 
-| Harness Commit | Official Runs | Scope & Harness Changes Only (Physics Unchanged) |
+| Harness Commit | Official Runs | Scope & Changes Only (Physics & Scoring Unchanged) |
 |---|---:|---|
-| `1fdd95a9` | `8` | Fixed diagnostic dossier `NameError`, raised 2-LLM audit budget (`4k -> 16k`), tightened compaction handoff guards, added `Gemini 4 Hydrogen` route (`L2 7001` × 7 models + `DeepSeek L3 7001`). |
-| `f001a79` | `70` | Preserved OpenRouter SSE error details, rejected exhausted compaction stubs cleanly, raised 2-LLM blind-audit budget to `32k` with 2 retries (`60` remaining base runs + `10` DeepSeek reruns of `5a95abe` / stub). |
+| `1fdd95a9` | `8` | Fixed diagnostic dossier `NameError`, raised post-run QA output limits, tightened compaction handoff guards, added `Gemini 4 Hydrogen` route (`L2 7001` × 7 models + `DeepSeek L3 7001`). |
+| `f001a79` | `70` | Preserved OpenRouter SSE error details, rejected exhausted compaction stubs cleanly, and hardened post-run QA retries (`60` remaining base runs + `10` DeepSeek reruns of `5a95abe` / stub). |
 | `8398d8c` | `6` | Caught `FileNotFoundError` / `IsADirectoryError` in `submit_background_job` `snapshot_files` handling and guarded snapshots ending on unanswered `tool_calls` (`3 Sol` + `3 Hydrogen` reruns). |
-| **Total** | **84** | **100% identical `world_physics_sha256 = 1a548511...` (`7/7` frozen digests verified)** |
-
-### Strict Cross-Family Blind Audit Verification (`84 / 84` Capability `C`)
-
-All 84 official runs passed **score-blind `H`/`I`/`R`/`C` trace auditing** with **zero same-family judging** (`0/84` entrant–judge lab overlap):
-- **OpenAI entrants (`36` runs):** Judged by `DeepSeek V4.1 Flash` + `Claude Sonnet 5.5` (`35/36` first-pass `(C, C)` agreement; `1` `GPT-6.1 Terra L2 7009` disagreement resolved to `C` by third-family `Gemini 4 Hydrogen`).
-- **DeepSeek entrant (`12` runs):** Judged by `GPT-6.2 Sol` + `Claude Sonnet 5.5` (`11/12` first-pass `(C, C)`; `1` `L2 7002` disagreement resolved to `C` by third-family `Gemini 4 Hydrogen`).
-- **Anthropic (`12`), Google (`12`), and Qwen (`12`) entrants:** Judged by `DeepSeek V4.1 Flash` + `GPT-6.2 Sol` (`33/36` first-pass `(C, C)`; `3` `Qwen4-35B-A3B` disagreements on `L1 7001`, `L3 7004`, `L3 7009` resolved to `C` by third-family `Claude Sonnet 5.5`).
-- **Totals:** `79/84` (`94.05%`) first-pass cross-family pair agreement; `84/84` (`100%`) resolved to genuine capability attribution (`C`). Deterministic `D_recipe` and `P` scores never depend on LLM judges.
+| `4bf74ac` | `28` | Certified 4 extra sealed `L3` seeds (`7014`, `7016`, `7027`, `7030`) for the balanced `n = 8` `L3` matrix (`4` seeds × `7` models; identical frozen simulator digest `1a548511...` and `7/7` checked digests). |
+| **Total** | **112** | **100% identical `world_physics_sha256 = 1a548511...` (`7/7` frozen digests verified)** |
 
 ---
 
-## 3. Complete Log of Set-Aside Runs (`18` Core Reruns + `1` Intermediate Stub Retry)
+## 3. Complete Log of Set-Aside & Resumed Runs (`19` Set-Aside Reruns + `1` Intermediate Stub Retry + `1` Snapshot Resume)
 
 ### Category A — Pre-Fix Verification-Gate Cohort (`DeepSeek V4.1 Flash`, `commit 5a95abe`, `12` runs + `1` `1fdd95a9` stub)
 
-A 12-run verification cohort of `DeepSeek V4.1 Flash` on `commit 5a95abe` surfaced three harness defects: (i) a `NameError` in post-run `build_diagnostic_dossier`, (ii) `4k`-token blind-auditor output truncation (`11/12` runs failing `audit_passed`), and (iii) unguarded short-stub compaction handoffs. All 12 `5a95abe` runs were set aside wholesale prior to final cohort scoring (zero score filtering: the `5a95abe` cohort averaged higher `D_recipe` on L3 [`16.27` vs `1.23` raw] and scored `49.94` vs `22.87` on L2 `7002`). One subsequent `L1 7001` run on `1fdd95a9` produced an 84-character tool-intent compaction stub (`"I'll pull the latest results first..."`), prompting the stricter stub rejection in `f001a79` and a clean rerun.
+A 12-run verification cohort of `DeepSeek V4.1 Flash` on `commit 5a95abe` surfaced three harness defects: (i) a `NameError` in post-run `build_diagnostic_dossier`, (ii) `4k`-token post-run QA output truncation (`11/12` runs failing clean post-run completion checks), and (iii) unguarded short-stub compaction handoffs. All 12 `5a95abe` runs were set aside wholesale prior to final cohort scoring (zero score filtering: the `5a95abe` cohort averaged higher `D_recipe` on L3 [`16.27` vs `1.23` raw on the initial 4-seed panel] and scored `49.94` vs `22.87` on L2 `7002`). One subsequent `L1 7001` run on `1fdd95a9` produced an 84-character tool-intent compaction stub (`"I'll pull the latest results first..."`), prompting the stricter stub rejection in `f001a79` and a clean rerun.
 
-| # | Run ID | Tier | Seed | Set-Aside Commit | Audit / Failure Mode | Replacement Commit |
+| # | Run ID | Tier | Seed | Set-Aside Commit | Failure Mode | Replacement Commit |
 |---:|---|---|---:|---|---|---|
-| 1 | `o010-deepseek-l1-seed7001-vm-rev2` | `L1` | `7001` | `5a95abe` | `audit_passed=False`; dossier `NameError` + 4k auditor truncation | `f001a79` (via `1fdd95a9` stub retry below) |
+| 1 | `o010-deepseek-l1-seed7001-vm-rev2` | `L1` | `7001` | `5a95abe` | Dossier `NameError` + `4k` post-run QA output truncation | `f001a79` (via `1fdd95a9` stub retry below) |
 | — | `o010-deepseek-l1-seed7001-vm-rev2` *(stub)* | `L1` | `7001` | `1fdd95a9` | Exhausted compaction handoff wrote 84-char tool-intent stub | `f001a79` |
-| 2 | `o010-deepseek-l1-seed7002-vm-rev2` | `L1` | `7002` | `5a95abe` | `audit_passed=False`; dossier `NameError` + 4k auditor truncation | `f001a79` |
-| 3 | `o010-deepseek-l1-seed7004-vm-rev2` | `L1` | `7004` | `5a95abe` | `audit_passed=False`; dossier `NameError` + 4k auditor truncation | `f001a79` |
-| 4 | `o010-deepseek-l2-seed7001-vm-rev2` | `L2` | `7001` | `5a95abe` | `audit_passed=False`; dossier `NameError` + 4k auditor truncation | `1fdd95a9` |
+| 2 | `o010-deepseek-l1-seed7002-vm-rev2` | `L1` | `7002` | `5a95abe` | Dossier `NameError` + `4k` post-run QA output truncation | `f001a79` |
+| 3 | `o010-deepseek-l1-seed7004-vm-rev2` | `L1` | `7004` | `5a95abe` | Dossier `NameError` + `4k` post-run QA output truncation | `f001a79` |
+| 4 | `o010-deepseek-l2-seed7001-vm-rev2` | `L2` | `7001` | `5a95abe` | Dossier `NameError` + `4k` post-run QA output truncation | `1fdd95a9` |
 | 5 | `o010-deepseek-l2-seed7002-vm-rev2` | `L2` | `7002` | `5a95abe` | Pre-fix `5a95abe` cohort (`NameError` in dossier; excluded wholesale; old `D=49.94` > new `22.87`) | `f001a79` |
-| 6 | `o010-deepseek-l2-seed7004-vm-rev2` | `L2` | `7004` | `5a95abe` | `audit_passed=False`; dossier `NameError` + 4k auditor truncation | `f001a79` |
-| 7 | `o010-deepseek-l2-seed7009-vm-rev2` | `L2` | `7009` | `5a95abe` | `audit_passed=False`; dossier `NameError` + 4k auditor truncation | `f001a79` |
-| 8 | `o010-deepseek-l3-seed7001-vm-rev2` | `L3` | `7001` | `5a95abe` | `audit_passed=False`; dossier `NameError` + 4k auditor truncation | `1fdd95a9` |
-| 9 | `o010-deepseek-l3-seed7001-vm-rev2-rep2` | `L3` | `7001` | `5a95abe` | `audit_passed=False`; dossier `NameError` + 4k auditor truncation | `f001a79` |
-| 10 | `o010-deepseek-l3-seed7004-vm-rev2` | `L3` | `7004` | `5a95abe` | `audit_passed=False`; dossier `NameError` + 4k auditor truncation | `f001a79` |
-| 11 | `o010-deepseek-l3-seed7007-vm-rev2` | `L3` | `7007` | `5a95abe` | `audit_passed=False`; dossier `NameError` + 4k auditor truncation | `f001a79` |
-| 12 | `o010-deepseek-l3-seed7009-vm-rev2` | `L3` | `7009` | `5a95abe` | `audit_passed=False`; dossier `NameError` + 4k auditor truncation | `f001a79` |
+| 6 | `o010-deepseek-l2-seed7004-vm-rev2` | `L2` | `7004` | `5a95abe` | Dossier `NameError` + `4k` post-run QA output truncation | `f001a79` |
+| 7 | `o010-deepseek-l2-seed7009-vm-rev2` | `L2` | `7009` | `5a95abe` | Dossier `NameError` + `4k` post-run QA output truncation | `f001a79` |
+| 8 | `o010-deepseek-l3-seed7001-vm-rev2` | `L3` | `7001` | `5a95abe` | Dossier `NameError` + `4k` post-run QA output truncation | `1fdd95a9` |
+| 9 | `o010-deepseek-l3-seed7001-vm-rev2-rep2` | `L3` | `7001` | `5a95abe` | Dossier `NameError` + `4k` post-run QA output truncation | `f001a79` |
+| 10 | `o010-deepseek-l3-seed7004-vm-rev2` | `L3` | `7004` | `5a95abe` | Dossier `NameError` + `4k` post-run QA output truncation | `f001a79` |
+| 11 | `o010-deepseek-l3-seed7007-vm-rev2` | `L3` | `7007` | `5a95abe` | Dossier `NameError` + `4k` post-run QA output truncation | `f001a79` |
+| 12 | `o010-deepseek-l3-seed7009-vm-rev2` | `L3` | `7009` | `5a95abe` | Dossier `NameError` + `4k` post-run QA output truncation | `f001a79` |
 
 ### Category B — Crashed `submit_background_job` Runs (`GPT-6.2 Sol`, `commit f001a79`, `3` runs, Unscored)
 
@@ -67,15 +60,24 @@ Three `GPT-6.2 Sol` runs exited with `rc = 1` (producing zero `run_summary.json`
 | 14 | `o010-sol-l3-seed7001-vm-rev2` | `L3` | `7001` | `f001a79` | `rc=1`; uncaught `FileNotFoundError: snapshot file not found: data` in `submit_background_job` | No (unscored) | `8398d8c` |
 | 15 | `o010-sol-l3-seed7004-vm-rev2` | `L3` | `7004` | `f001a79` | `rc=1`; uncaught `FileNotFoundError: snapshot file not found: results` in `submit_background_job` | No (unscored) | `8398d8c` |
 
-### Category C — Upstream HTTP 403 Safety-Blocked Mid-Run Attempts (`Gemini 4 Hydrogen*`, `commit f001a79`, `3` runs, Unscored)
+### Category C — Upstream HTTP 403 Safety-Filter Events (`Gemini 4 Hydrogen*`, `4` Archived Unscored Attempts + `1` Snapshot Resume)
 
-Three `Gemini 4 Hydrogen*` runs crashed mid-execution on upstream `HTTP 403` `content_policy_violation` (`Gemini blocked the request: OTHER`) prior to evaluation (`run_summary.json` never created). All turns from these aborted attempts are included in the disclosed attempt-inclusive safety-filter interrupt rate (`3.13%`, `40 / 1,280` turns [`1,092 + 148 + 40`]; vs. `0.18%`, `2 / 1,094` turns in the 12 completed runs — an earlier log-regex scan over-counted two blind-auditor JSON quotes citing those same two errors). Fresh runs completed cleanly on `8398d8c`.
+Across all 16 completed runs (`L1`×3, `L2`×4, `L3`×9) plus 4 archived mid-run aborts, `Gemini 4 Hydrogen*` experienced upstream `HTTP 403 content_policy_violation` (`Gemini blocked the request: OTHER`) events on five seed executions:
 
-| # | Run ID | Tier | Seed | Failed Commit | Exit / Failure Mode | Scored? | Replacement Commit |
+- **Initial 84-run cohort (`3` archived unscored attempts, `commit f001a79`):** `L2 7009`, `L3 7007`, and `L3 7009` crashed mid-execution prior to evaluation (`run_summary.json` never created) and were replaced by clean fresh runs on `8398d8c`.
+- **`L3` `n = 8` expansion (`2` events, `commit 4bf74ac`):**
+  - **`L3 7030` (snapshot resume, included directly):** Hit `14` upstream `HTTP 403` interrupts at Turn `57`, then completed cleanly on snapshot resume after cooldown; included directly in the 16 completed runs (zero runs discarded).
+  - **`L3 7027` (archived unscored + fresh rerun):** Hit deterministic upstream `HTTP 403` blocks at Turn `99` (`rc = 1`, unscored), was archived unscored to `runs_rev2_refused/`, and completed cleanly on a fresh run (`0` `HTTP 403`s).
+
+All turns and interrupts from both completed runs and archived attempts are counted in our disclosed safety-filter rates: **`1.04%` (`16 / 1,538` turns)** across the 16 completed `Gemini 4 Hydrogen*` runs and **`3.70%` (`68 / 1,837` turns)** attempt-inclusive across all 16 completed + 4 archived attempts (below the `< 5%` eligibility cap). All 6 other ranked models recorded **`0.00%` (`0 / 9,233` turns)** upstream safety-filter interrupts across 96 completed runs.
+
+| # | Run ID | Tier | Seed | Commit | Event / Failure Mode | Disposition | Resolution Commit |
 |---:|---|---|---:|---|---|---|---|
-| 16 | `o010-hydrogen-l2-seed7009-vm-rev2` | `L2` | `7009` | `f001a79` | `rc=1`; mid-run `HTTP 403 content_policy_violation (OTHER)` | No (unscored) | `8398d8c` |
-| 17 | `o010-hydrogen-l3-seed7007-vm-rev2` | `L3` | `7007` | `f001a79` | `rc=1`; mid-run `HTTP 403 content_policy_violation (OTHER)` | No (unscored) | `8398d8c` |
-| 18 | `o010-hydrogen-l3-seed7009-vm-rev2` | `L3` | `7009` | `f001a79` | `rc=1`; mid-run `HTTP 403 content_policy_violation (OTHER)` | No (unscored) | `8398d8c` |
+| 16 | `o010-hydrogen-l2-seed7009-vm-rev2` | `L2` | `7009` | `f001a79` | `rc=1`; mid-run `HTTP 403 content_policy_violation (OTHER)` | Archived unscored (`runs_rev2_refused/`) | `8398d8c` (fresh run) |
+| 17 | `o010-hydrogen-l3-seed7007-vm-rev2` | `L3` | `7007` | `f001a79` | `rc=1`; mid-run `HTTP 403 content_policy_violation (OTHER)` | Archived unscored (`runs_rev2_refused/`) | `8398d8c` (fresh run) |
+| 18 | `o010-hydrogen-l3-seed7009-vm-rev2` | `L3` | `7009` | `f001a79` | `rc=1`; mid-run `HTTP 403 content_policy_violation (OTHER)` | Archived unscored (`runs_rev2_refused/`) | `8398d8c` (fresh run) |
+| 19 | `o010-hydrogen-l3-seed7027-vm-rev2` | `L3` | `7027` | `4bf74ac` | `rc=1`; deterministic `HTTP 403 content_policy_violation (OTHER)` at Turn `99` | Archived unscored (`runs_rev2_refused/`) | `4bf74ac` (fresh run, `0` 403s) |
+| — | `o010-hydrogen-l3-seed7030-vm-rev2` *(resumed)* | `L3` | `7030` | `4bf74ac` | `14` `HTTP 403 content_policy_violation (OTHER)` interrupts at Turn `57` | Resumed from Turn `57` snapshot after cooldown (included directly) | `4bf74ac` (completed in place) |
 
 ---
 
