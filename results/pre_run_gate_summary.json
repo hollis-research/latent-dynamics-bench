@@ -1,0 +1,387 @@
+{
+  "schema_version": "ldb_pre_run_gate_summary_v1",
+  "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+  "publisher": "Hollis Research",
+  "world_id": "bioreactor",
+  "world_revision": 2,
+  "tier_revision": "LDB-v2.0",
+  "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
+  "sanitization_note": "Sanitized pre-run CPU certification summary across sealed panels. Excludes all private certified optimal recipes, raw simulator parameters, and per-condition sealed evaluation truths.",
+  "tiers": {
+    "L1": {
+      "tier_id": "L1",
+      "tier_spec_sha256": "6527ed5eeb240392e51c5cca343fa82e83a9c2439a89915dd8132dae0a2b102d",
+      "selected_seeds": [
+        7001,
+        7002,
+        7004
+      ],
+      "n_selected_seeds": 3,
+      "gate_attrition_7001_7009": {
+        "7001": {
+          "status": "selected_certified",
+          "notes": "Onboarding tier: S1/S2/S6/1-knob/R5 pass; p_luck=2.50% (>2.0% strict target)"
+        },
+        "7002": {
+          "status": "selected_certified",
+          "notes": "Passed all per-seed gates (S1/S2/S6/anti-shortcut)"
+        },
+        "7003": {
+          "status": "excluded_gate_failure",
+          "notes": "Excluded during rev 1 sealed screening: failed one_knob_alarm (43.48% > 35.0%) with negative rev 1 V0"
+        },
+        "7004": {
+          "status": "selected_certified",
+          "notes": "Passed all per-seed gates (S1/S2/S6/anti-shortcut)"
+        },
+        "7005": {
+          "status": "not_evaluated_in_panel",
+          "notes": "3-seed L1 panel already filled by {7001, 7002, 7004}"
+        },
+        "7006": {
+          "status": "not_evaluated_in_panel",
+          "notes": "3-seed L1 panel already filled by {7001, 7002, 7004}"
+        },
+        "7007": {
+          "status": "not_evaluated_in_panel",
+          "notes": "3-seed L1 panel already filled by {7001, 7002, 7004}"
+        },
+        "7008": {
+          "status": "not_evaluated_in_panel",
+          "notes": "3-seed L1 panel already filled by {7001, 7002, 7004}"
+        },
+        "7009": {
+          "status": "not_evaluated_in_panel",
+          "notes": "3-seed L1 panel already filled by {7001, 7002, 7004}"
+        }
+      },
+      "s1_dual_optimizer_vstar": {
+        "k_batches": 2000,
+        "max_relative_gap_pct": 0.8059,
+        "relative_gap_pct_range": [
+          0.0554,
+          0.8059
+        ],
+        "all_within_1pct": true,
+        "vstar_interlock_rate_pct_range": [
+          0.65,
+          0.75
+        ],
+        "max_vstar_interlock_rate_pct": 0.75
+      },
+      "anti_shortcut_gates": {
+        "all_tier_gates_passed": false,
+        "all_one_knob_alarms_passed": true,
+        "worst_one_knob_share_pct": 34.75,
+        "worst_g2_share_pct": 50.13,
+        "worst_g3_share_pct": 60.01,
+        "best_shortcut_baseline_d_net_range": [
+          31.3,
+          51.4
+        ],
+        "max_shortcut_baseline_d_net": 51.4,
+        "max_p_luck_pct": 2.5,
+        "bench_only_opt_loss_d_range": [
+          35.82,
+          51.88
+        ],
+        "ood_baseline_outer_p_norm_range": [
+          -33.54,
+          -14.05
+        ],
+        "design_surprise_pct_range": [
+          12.13,
+          14.98
+        ],
+        "mean_design_surprise_pct": 13.96,
+        "mean_early_stop_regret_d": 3.74,
+        "onboarding_tier_note": "L1 is the 10-knob onboarding tier; 7002 and 7004 pass all per-seed gates, while 7001 has p_luck=2.50% (>2.0% strict target) and tier-mean Design Surprise=13.96%."
+      },
+      "s2_truth_blind_informed_solver": {
+        "n_streams_per_seed": 30,
+        "all_passed": true,
+        "d_recipe_mean": 88.95,
+        "d_recipe_range": [
+          88.06,
+          90.43
+        ],
+        "d_net_mean": 84.67,
+        "d_net_range": [
+          83.81,
+          86.18
+        ],
+        "p_overall_mean": 92.89,
+        "p_overall_range": [
+          91.67,
+          93.86
+        ],
+        "p_textbook_mean": 94.5,
+        "p_outer_mean": 90.83,
+        "p_outer_range": [
+          87.33,
+          93.68
+        ]
+      },
+      "s6_diagnostic_signposts": {
+        "all_passed": true,
+        "n_controls_per_seed": 1,
+        "min_detection_power": 1.0,
+        "empirical_d_prime_range": [
+          7.05,
+          17.96
+        ],
+        "max_control_budget_fraction_pct": 1.4
+      }
+    },
+    "L2": {
+      "tier_id": "L2",
+      "tier_spec_sha256": "f8857b52635689ed0e6c4bf660dd88c11a7f1d9d1df5d6dc6067919dd0a2fc63",
+      "selected_seeds": [
+        7001,
+        7002,
+        7004,
+        7009
+      ],
+      "n_selected_seeds": 4,
+      "gate_attrition_7001_7009": {
+        "7001": {
+          "status": "selected_certified",
+          "notes": "Passed all 12 pre-run certification gates"
+        },
+        "7002": {
+          "status": "selected_certified",
+          "notes": "Passed all 12 pre-run certification gates"
+        },
+        "7003": {
+          "status": "excluded_gate_failure",
+          "notes": "Failed R5 negative V0 (-$20,875), one_knob_alarm (39.47% > 35%), G2/G3 (53.40%/60.56%), and p_luck (3.50% > 2.0%)"
+        },
+        "7004": {
+          "status": "selected_certified",
+          "notes": "Passed all 12 pre-run certification gates"
+        },
+        "7005": {
+          "status": "not_evaluated_in_panel",
+          "notes": "Not certified on disk; 7009 selected as 4th L2 seed to maximize shared L2-L3 seeds ({7001, 7004, 7009})"
+        },
+        "7006": {
+          "status": "not_evaluated_in_panel",
+          "notes": "Not certified on disk; 7009 selected as 4th L2 seed to maximize shared L2-L3 seeds ({7001, 7004, 7009})"
+        },
+        "7007": {
+          "status": "not_evaluated_in_panel",
+          "notes": "Not certified on disk; 7009 selected as 4th L2 seed to maximize shared L2-L3 seeds ({7001, 7004, 7009})"
+        },
+        "7008": {
+          "status": "not_evaluated_in_panel",
+          "notes": "Not certified on disk; 7009 selected as 4th L2 seed to maximize shared L2-L3 seeds ({7001, 7004, 7009})"
+        },
+        "7009": {
+          "status": "selected_certified",
+          "notes": "Passed all 12 pre-run certification gates; shared with L3"
+        }
+      },
+      "s1_dual_optimizer_vstar": {
+        "k_batches": 2000,
+        "max_relative_gap_pct": 0.7449,
+        "relative_gap_pct_range": [
+          0.0326,
+          0.7449
+        ],
+        "all_within_1pct": true,
+        "vstar_interlock_rate_pct_range": [
+          0.0,
+          0.3
+        ],
+        "max_vstar_interlock_rate_pct": 0.3
+      },
+      "anti_shortcut_gates": {
+        "all_tier_gates_passed": true,
+        "all_one_knob_alarms_passed": true,
+        "worst_one_knob_share_pct": 27.86,
+        "worst_g2_share_pct": 42.32,
+        "worst_g3_share_pct": 54.02,
+        "best_shortcut_baseline_d_net_range": [
+          18.77,
+          23.13
+        ],
+        "max_shortcut_baseline_d_net": 23.13,
+        "max_p_luck_pct": 1.0,
+        "bench_only_opt_loss_d_range": [
+          97.23,
+          117.9
+        ],
+        "ood_baseline_outer_p_norm_range": [
+          -30.08,
+          -4.88
+        ],
+        "design_surprise_pct_range": [
+          30.69,
+          42.14
+        ],
+        "mean_design_surprise_pct": 37.84,
+        "mean_early_stop_regret_d": 30.51
+      },
+      "s2_truth_blind_informed_solver": {
+        "n_streams_per_seed": 30,
+        "all_passed": true,
+        "d_recipe_mean": 91.83,
+        "d_recipe_range": [
+          88.51,
+          93.89
+        ],
+        "d_net_mean": 85.74,
+        "d_net_range": [
+          82.36,
+          88.07
+        ],
+        "p_overall_mean": 94.64,
+        "p_overall_range": [
+          93.42,
+          95.98
+        ],
+        "p_textbook_mean": 93.49,
+        "p_outer_mean": 96.28,
+        "p_outer_range": [
+          95.82,
+          96.6
+        ]
+      },
+      "s6_diagnostic_signposts": {
+        "all_passed": true,
+        "n_controls_per_seed": 4,
+        "min_detection_power": 1.0,
+        "empirical_d_prime_range": [
+          5.67,
+          36.44
+        ],
+        "max_control_budget_fraction_pct": 4.42
+      }
+    },
+    "L3": {
+      "tier_id": "L3",
+      "tier_spec_sha256": "cfb1c0939f194e5aa925efb5a0f91b403f3541e07103d739292fc7547b737ab8",
+      "selected_seeds": [
+        7001,
+        7004,
+        7007,
+        7009
+      ],
+      "n_selected_seeds": 4,
+      "gate_attrition_7001_7009": {
+        "7001": {
+          "status": "selected_certified",
+          "notes": "Passed all 12 pre-run certification gates (also replicated x2 in official L3 matrix)"
+        },
+        "7002": {
+          "status": "excluded_gate_failure",
+          "notes": "Excluded during sealed screening: failed early_stop_regret (0.0 D)"
+        },
+        "7003": {
+          "status": "excluded_gate_failure",
+          "notes": "Excluded during sealed screening: failed greedy G3 ceiling (41.90% > 35.0%)"
+        },
+        "7004": {
+          "status": "selected_certified",
+          "notes": "Passed all 12 pre-run certification gates"
+        },
+        "7005": {
+          "status": "not_evaluated_in_panel",
+          "notes": "No sealed gate artifact generated on disk"
+        },
+        "7006": {
+          "status": "not_evaluated_in_panel",
+          "notes": "No sealed gate artifact generated on disk"
+        },
+        "7007": {
+          "status": "selected_certified",
+          "notes": "Passed all 12 pre-run certification gates"
+        },
+        "7008": {
+          "status": "not_evaluated_in_panel",
+          "notes": "No sealed gate artifact generated on disk"
+        },
+        "7009": {
+          "status": "selected_certified",
+          "notes": "Passed all 12 pre-run certification gates"
+        }
+      },
+      "s1_dual_optimizer_vstar": {
+        "k_batches": 2000,
+        "max_relative_gap_pct": 0.4837,
+        "relative_gap_pct_range": [
+          0.1595,
+          0.4837
+        ],
+        "all_within_1pct": true,
+        "vstar_interlock_rate_pct_range": [
+          0.0,
+          0.0
+        ],
+        "max_vstar_interlock_rate_pct": 0.0
+      },
+      "anti_shortcut_gates": {
+        "all_tier_gates_passed": true,
+        "all_one_knob_alarms_passed": true,
+        "worst_one_knob_share_pct": 16.2,
+        "worst_g2_share_pct": 28.53,
+        "worst_g3_share_pct": 33.15,
+        "best_shortcut_baseline_d_net_range": [
+          0.0,
+          0.0
+        ],
+        "max_shortcut_baseline_d_net": 0.0,
+        "max_p_luck_pct": 1.0,
+        "bench_only_opt_loss_d_range": [
+          115.81,
+          119.28
+        ],
+        "ood_baseline_outer_p_norm_range": [
+          -8.12,
+          -1.08
+        ],
+        "design_surprise_pct_range": [
+          52.46,
+          100.93
+        ],
+        "mean_design_surprise_pct": 84.59,
+        "mean_early_stop_regret_d": 21.77
+      },
+      "s2_truth_blind_informed_solver": {
+        "n_streams_per_seed": 30,
+        "all_passed": true,
+        "d_recipe_mean": 85.31,
+        "d_recipe_range": [
+          81.32,
+          96.04
+        ],
+        "d_net_mean": 83.12,
+        "d_net_range": [
+          79.44,
+          93.73
+        ],
+        "p_overall_mean": 89.59,
+        "p_overall_range": [
+          86.15,
+          91.7
+        ],
+        "p_textbook_mean": 89.53,
+        "p_outer_mean": 89.65,
+        "p_outer_range": [
+          85.02,
+          93.83
+        ]
+      },
+      "s6_diagnostic_signposts": {
+        "all_passed": true,
+        "n_controls_per_seed": 4,
+        "min_detection_power": 1.0,
+        "empirical_d_prime_range": [
+          6.87,
+          32.35
+        ],
+        "max_control_budget_fraction_pct": 5.27
+      }
+    }
+  }
+}

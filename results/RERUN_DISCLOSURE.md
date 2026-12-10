@@ -10,7 +10,7 @@ Under `MEASUREMENT_INVARIANTS.md` and `research/BENCHMARK-PILLARS.md` (Pillar 4)
 
 1. **Verified pre-scoring harness/auditor defect:** Runs executed on a pre-fix harness commit (`5a95abe`, plus one intermediate `1fdd95a9` compaction-stub attempt) that surfaced blocking post-run audit, dossier, or compaction-handoff bugs were excluded wholesale prior to cohort scoring and replaced after the harness fix landed.
 2. **Uncaught runtime crash (`rc = 1`, unscored):** Runs that terminated abnormally before completing evaluation (`decision_eval.json` and `prediction_score.json` never generated) due to an uncaught runtime exception were rerun after patching the runtime handler (`8398d8c`).
-3. **Deterministic upstream API safety block mid-run (unscored):** Mid-run `HTTP 403 content_policy_violation` aborts that crashed prior to completion were rerun cleanly while retaining all aborted attempts in our disclosed attempt-inclusive interrupt denominator (`3.28%`, `42 / 1,282` turns).
+3. **Deterministic upstream API safety block mid-run (unscored):** Mid-run `HTTP 403 content_policy_violation` aborts that crashed prior to completion were rerun cleanly while retaining all aborted attempts in our disclosed attempt-inclusive interrupt denominator (`3.13%`, `40 / 1,280` turns: `1,092` completed non-403 turns + `148` aborted-attempt non-403 turns + `40` HTTP 403 interrupts).
 
 ---
 
@@ -21,7 +21,7 @@ All **84 official runs** (`7` models × `3` tiers: `21` L1, `28` L2, `35` L3) ex
 | Harness Commit | Official Runs | Scope & Harness Changes Only (Physics Unchanged) |
 |---|---:|---|
 | `1fdd95a9` | `8` | Fixed diagnostic dossier `NameError`, raised 2-LLM audit budget (`4k -> 16k`), tightened compaction handoff guards, added `Gemini 4 Hydrogen` route (`L2 7001` × 7 models + `DeepSeek L3 7001`). |
-| `f001a79` | `70` | Preserved OpenRouter SSE error details, rejected exhausted compaction stubs cleanly, raised 2-LLM blind-audit budget to `32k` with 2 retries (`63` remaining base runs + `7` reruns of `5a95abe` / stub). |
+| `f001a79` | `70` | Preserved OpenRouter SSE error details, rejected exhausted compaction stubs cleanly, raised 2-LLM blind-audit budget to `32k` with 2 retries (`60` remaining base runs + `10` DeepSeek reruns of `5a95abe` / stub). |
 | `8398d8c` | `6` | Caught `FileNotFoundError` / `IsADirectoryError` in `submit_background_job` `snapshot_files` handling and guarded snapshots ending on unanswered `tool_calls` (`3 Sol` + `3 Hydrogen` reruns). |
 | **Total** | **84** | **100% identical `world_physics_sha256 = 1a548511...` (`7/7` frozen digests verified)** |
 
@@ -69,7 +69,7 @@ Three `GPT-6.2 Sol` runs exited with `rc = 1` (producing zero `run_summary.json`
 
 ### Category C — Upstream HTTP 403 Safety-Blocked Mid-Run Attempts (`Gemini 4 Hydrogen*`, `commit f001a79`, `3` runs, Unscored)
 
-Three `Gemini 4 Hydrogen*` runs crashed mid-execution on upstream `HTTP 403` `content_policy_violation` (`Gemini blocked the request: OTHER`) prior to evaluation (`run_summary.json` never created). All turns from these aborted attempts are included in the disclosed attempt-inclusive safety-filter interrupt rate (`3.28%`, `42 / 1,282` turns; vs. `0.36%`, `4 / 1,096` turns in the 12 completed runs). Fresh runs completed cleanly on `8398d8c`.
+Three `Gemini 4 Hydrogen*` runs crashed mid-execution on upstream `HTTP 403` `content_policy_violation` (`Gemini blocked the request: OTHER`) prior to evaluation (`run_summary.json` never created). All turns from these aborted attempts are included in the disclosed attempt-inclusive safety-filter interrupt rate (`3.13%`, `40 / 1,280` turns [`1,092 + 148 + 40`]; vs. `0.18%`, `2 / 1,094` turns in the 12 completed runs — an earlier log-regex scan over-counted two blind-auditor JSON quotes citing those same two errors). Fresh runs completed cleanly on `8398d8c`.
 
 | # | Run ID | Tier | Seed | Failed Commit | Exit / Failure Mode | Scored? | Replacement Commit |
 |---:|---|---|---:|---|---|---|---|

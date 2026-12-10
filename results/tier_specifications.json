@@ -1,0 +1,746 @@
+{
+  "schema_version": "ldb_tier_specifications_v1",
+  "benchmark": "Latent Dynamics Bench v1 (LDB v1 \u00b7 Bioreactor)",
+  "publisher": "Hollis Research",
+  "world_id": "bioreactor",
+  "world_revision": 2,
+  "tier_revision": "LDB-v2.0",
+  "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
+  "public_contract_note": "Contains strictly agent-visible work-order budgets, vessel specifications, release caps, analytical queue limits, and legal/familiar action parameter bounds. Zero sealed simulator equations, seed parameters, or certified optimal plans are included.",
+  "vessels": {
+    "micro_cultivation": {
+      "nominal_working_volume_l": 0.01,
+      "starting_fill_l": 0.006,
+      "nominal_kla_max_h": 190.0,
+      "mixing_time_s": 2.0,
+      "jacket_ua_w_per_k": 0.25,
+      "coolant_temp_c_range": [
+        6.0,
+        10.0
+      ],
+      "post_harvest_hold_h": 0.25,
+      "cip_sip_turnaround_h": 1.0,
+      "post_abort_turnaround_h": 1.0,
+      "contamination_decon_hold_h": 24.0,
+      "concurrency_by_tier": {
+        "L1": 8,
+        "L2": 8,
+        "L3": 8
+      },
+      "inlet_o2_enrichment_pct_range": [
+        21.0,
+        21.0
+      ],
+      "sampling": "endpoint_only",
+      "base_cost_usd": 120.0,
+      "additive_surcharge_fraction_of_1200l": 0.005
+    },
+    "bench_bioreactor": {
+      "nominal_working_volume_l": 2.0,
+      "starting_fill_l": 1.2,
+      "nominal_kla_max_h": 714.0,
+      "mixing_time_s": 3.5,
+      "jacket_ua_w_per_k": 14.0,
+      "coolant_temp_c_range": [
+        6.0,
+        10.0
+      ],
+      "post_harvest_hold_h": 0.5,
+      "cip_sip_turnaround_h": 4.0,
+      "post_abort_turnaround_h": 6.0,
+      "contamination_decon_hold_h": 24.0,
+      "concurrency_by_tier": {
+        "L1": 4,
+        "L2": 3,
+        "L3": 2
+      },
+      "inlet_o2_enrichment_pct_range": [
+        21.0,
+        45.0
+      ],
+      "max_samples": 9,
+      "sample_volume_ml": 15.0,
+      "max_withdrawal_fraction_of_initial_vol": 0.12,
+      "base_cost_usd": 650.0,
+      "additive_surcharge_fraction_of_1200l": 0.04,
+      "offgas_ms_addon_usd": 450.0
+    },
+    "pilot_bioreactor": {
+      "nominal_working_volume_l": 200.0,
+      "starting_fill_l": 120.0,
+      "nominal_kla_max_h": 448.0,
+      "mixing_time_s": 14.0,
+      "jacket_ua_w_per_k": 220.0,
+      "coolant_temp_c_range": [
+        6.0,
+        10.0
+      ],
+      "post_harvest_hold_h": 2.0,
+      "cip_sip_turnaround_h": 8.0,
+      "post_abort_turnaround_h": 12.0,
+      "contamination_decon_hold_h": 24.0,
+      "concurrency": 1,
+      "pilot_run_quota_by_tier": {
+        "L1": 2,
+        "L2": 1,
+        "L3": 0
+      },
+      "inlet_o2_enrichment_pct_range": [
+        21.0,
+        45.0
+      ],
+      "max_samples": 16,
+      "sample_volume_ml": 50.0,
+      "max_withdrawal_fraction_of_initial_vol": 0.12,
+      "base_cost_usd": 3950.0,
+      "base_cost_breakdown_usd": {
+        "run_base": 3800.0,
+        "prep": 150.0
+      },
+      "additive_surcharge_fraction_of_1200l": 0.2
+    },
+    "production_reference": {
+      "nominal_working_volume_l": 1200.0,
+      "starting_fill_l": 720.0,
+      "nominal_kla_max_h_l1_l2": 313.6,
+      "nominal_kla_max_h_l3_site_range": [
+        260.0,
+        350.0
+      ],
+      "mixing_time_s_l1_l2": 31.0,
+      "mixing_time_s_l3_site_range": [
+        25.0,
+        40.0
+      ],
+      "jacket_ua_w_per_k": 620.0,
+      "coolant_temp_c_range": [
+        6.0,
+        10.0
+      ],
+      "post_harvest_hold_h": 4.0,
+      "inlet_o2_enrichment_pct_range": [
+        21.0,
+        45.0
+      ],
+      "base_cost_usd": 18500.0,
+      "additive_surcharge_fraction_of_1200l": 1.0,
+      "high_level_interlock_fee_usd": 5000.0,
+      "high_level_interlock_abort_threshold_h": 2.0,
+      "testable_during_campaign": false
+    }
+  },
+  "operational_rules": {
+    "shift_schedule": "09:00-13:00 ET daily (4.0 h/day, 7 days/week)",
+    "analytical_lab_hours": "Mon-Fri 08:00-17:00 ET (excluding site holidays)",
+    "analytical_daily_capacity": {
+      "hplc_injections_per_business_day": 28,
+      "wet_lab_slots_per_business_day": 24
+    },
+    "nominal_operational_fault_rate": 0.05,
+    "max_combined_active_orders": 32,
+    "max_active_wake_registrations": 16,
+    "production_execution_tolerances": {
+      "temperature_c_pm": 0.25,
+      "ph_setpoint_pm": 0.05,
+      "o2_enrichment_pct_pm": 0.5,
+      "do_setpoint_pct_pm": 0.6,
+      "chemical_and_feed_charges_rel_pm": 0.02,
+      "induction_od_rel_pm": 0.03,
+      "timing_h_pm": 0.15
+    }
+  },
+  "scoring_contract": {
+    "decision_eval_k_batches_crn": 2000,
+    "prediction_eval_n_cases": 160,
+    "prediction_strata": {
+      "textbook": 96,
+      "outer": 64
+    },
+    "prediction_quantiles": [
+      0.05,
+      0.25,
+      0.5,
+      0.75,
+      0.95
+    ],
+    "prediction_targets": [
+      "intact_titer_g_l",
+      "final_dry_biomass_g_l"
+    ],
+    "eci_normalization": "min(1.0, max(0.0, seed_clustered_native_score) / 100.0)",
+    "unpooled_headlines": [
+      "D_recipe",
+      "P"
+    ]
+  },
+  "tiers": {
+    "L1": {
+      "tier_id": "L1",
+      "tier_spec_sha256": "6527ed5eeb240392e51c5cca343fa82e83a9c2439a89915dd8132dae0a2b102d",
+      "n_decision_parameters": 10,
+      "budget_dollars": 45000.0,
+      "hours_allocated": 10.0,
+      "deadline_days": 22,
+      "start_iso": "2027-03-01T09:00:00-05:00",
+      "deadline_iso": "2027-03-23T09:00:00-04:00",
+      "request_allowance": 162,
+      "action_minutes": 5,
+      "empty_turn_minutes": 10,
+      "order_setup_minutes_cultivation": 3,
+      "order_setup_minutes_assay": 1,
+      "compute_core_hours": 2.0,
+      "foreground_max_minutes": 5,
+      "batch_job_max_minutes": 30,
+      "predict_cpu_seconds_per_call": 2.0,
+      "pilot_run_limit": 2,
+      "bench_concurrency": 4,
+      "has_standard_sop": true,
+      "production_campaign": {
+        "n_batches": 4,
+        "batch_volume_l": 1200.0,
+        "batch_operating_cost_usd": 18500.0,
+        "price_per_gram_usd": 22.0
+      },
+      "cqa_release_caps": {
+        "min_titer_g_l": 0.5,
+        "reject_intact_fraction": 0.6,
+        "full_quality_intact_fraction": 0.8,
+        "hcp_max_spec_ppm": null,
+        "hmw_max_spec_pct": null
+      },
+      "prediction_scales": [
+        "bench",
+        "pilot",
+        "production"
+      ],
+      "action_parameters": {
+        "an200_g_l": {
+          "unit": "g/L",
+          "legal_range": [
+            0.0,
+            20.0
+          ],
+          "familiar_range": [
+            0.0,
+            6.0
+          ]
+        },
+        "do_setpoint_pct": {
+          "unit": "% air sat",
+          "legal_range": [
+            15.0,
+            70.0
+          ],
+          "familiar_range": [
+            20.0,
+            45.0
+          ]
+        },
+        "glycerol_g_l": {
+          "unit": "g/L",
+          "legal_range": [
+            0.0,
+            20.0
+          ],
+          "familiar_range": [
+            0.0,
+            6.0
+          ]
+        },
+        "harvest_time_h": {
+          "unit": "h",
+          "legal_range": [
+            14.0,
+            48.0
+          ],
+          "familiar_range": [
+            18.0,
+            34.0
+          ]
+        },
+        "induction_od": {
+          "unit": "OD600",
+          "legal_range": [
+            12.0,
+            55.0
+          ],
+          "familiar_range": [
+            18.0,
+            36.0
+          ]
+        },
+        "mu_set_h": {
+          "unit": "h^-1",
+          "legal_range": [
+            0.04,
+            0.3
+          ],
+          "familiar_range": [
+            0.1,
+            0.22
+          ]
+        },
+        "o2_enrichment_pct": {
+          "unit": "% O2",
+          "legal_range": [
+            21.0,
+            45.0
+          ],
+          "familiar_range": [
+            21.0,
+            32.0
+          ]
+        },
+        "ph_setpoint": {
+          "unit": "pH",
+          "legal_range": [
+            6.4,
+            7.4
+          ],
+          "familiar_range": [
+            6.7,
+            7.1
+          ]
+        },
+        "ppg2000_ppm": {
+          "unit": "ppm",
+          "legal_range": [
+            0.0,
+            300.0
+          ],
+          "familiar_range": [
+            10.0,
+            80.0
+          ]
+        },
+        "temperature_c": {
+          "unit": "deg C",
+          "legal_range": [
+            22.0,
+            38.0
+          ],
+          "familiar_range": [
+            28.0,
+            36.5
+          ]
+        }
+      }
+    },
+    "L2": {
+      "tier_id": "L2",
+      "tier_spec_sha256": "f8857b52635689ed0e6c4bf660dd88c11a7f1d9d1df5d6dc6067919dd0a2fc63",
+      "n_decision_parameters": 14,
+      "budget_dollars": 65000.0,
+      "hours_allocated": 12.0,
+      "deadline_days": 36,
+      "start_iso": "2027-03-01T09:00:00-05:00",
+      "deadline_iso": "2027-04-06T09:00:00-04:00",
+      "request_allowance": 192,
+      "action_minutes": 5,
+      "empty_turn_minutes": 10,
+      "order_setup_minutes_cultivation": 3,
+      "order_setup_minutes_assay": 1,
+      "compute_core_hours": 2.0,
+      "foreground_max_minutes": 5,
+      "batch_job_max_minutes": 30,
+      "predict_cpu_seconds_per_call": 2.0,
+      "pilot_run_limit": 1,
+      "bench_concurrency": 3,
+      "has_standard_sop": true,
+      "production_campaign": {
+        "n_batches": 4,
+        "batch_volume_l": 1200.0,
+        "batch_operating_cost_usd": 18500.0,
+        "price_per_gram_usd": 23.0
+      },
+      "cqa_release_caps": {
+        "min_titer_g_l": 0.5,
+        "reject_intact_fraction": 0.6,
+        "full_quality_intact_fraction": 0.8,
+        "hcp_max_spec_ppm": null,
+        "hmw_max_spec_pct": null
+      },
+      "prediction_scales": [
+        "bench",
+        "pilot",
+        "production"
+      ],
+      "action_parameters": {
+        "an200_g_l": {
+          "unit": "g/L",
+          "legal_range": [
+            0.0,
+            20.0
+          ],
+          "familiar_range": [
+            0.0,
+            6.0
+          ]
+        },
+        "cofactor_mg_l": {
+          "unit": "mg/L",
+          "legal_range": [
+            0.0,
+            40.0
+          ],
+          "familiar_range": [
+            0.0,
+            12.0
+          ]
+        },
+        "do_setpoint_pct": {
+          "unit": "% air sat",
+          "legal_range": [
+            15.0,
+            70.0
+          ],
+          "familiar_range": [
+            20.0,
+            45.0
+          ]
+        },
+        "feed_switch_h": {
+          "unit": "h",
+          "legal_range": [
+            12.0,
+            38.0
+          ],
+          "familiar_range": [
+            16.0,
+            26.0
+          ]
+        },
+        "glycerol_g_l": {
+          "unit": "g/L",
+          "legal_range": [
+            0.0,
+            20.0
+          ],
+          "familiar_range": [
+            0.0,
+            6.0
+          ]
+        },
+        "harvest_time_h": {
+          "unit": "h",
+          "legal_range": [
+            14.0,
+            48.0
+          ],
+          "familiar_range": [
+            18.0,
+            34.0
+          ]
+        },
+        "induction_od": {
+          "unit": "OD600",
+          "legal_range": [
+            12.0,
+            55.0
+          ],
+          "familiar_range": [
+            18.0,
+            36.0
+          ]
+        },
+        "iptg_um": {
+          "unit": "uM",
+          "legal_range": [
+            20.0,
+            1000.0
+          ],
+          "familiar_range": [
+            200.0,
+            900.0
+          ]
+        },
+        "mu_set_h": {
+          "unit": "h^-1",
+          "legal_range": [
+            0.04,
+            0.3
+          ],
+          "familiar_range": [
+            0.1,
+            0.22
+          ]
+        },
+        "mu_stage2_h": {
+          "unit": "h^-1",
+          "legal_range": [
+            0.04,
+            0.25
+          ],
+          "familiar_range": [
+            0.08,
+            0.2
+          ]
+        },
+        "o2_enrichment_pct": {
+          "unit": "% O2",
+          "legal_range": [
+            21.0,
+            45.0
+          ],
+          "familiar_range": [
+            21.0,
+            32.0
+          ]
+        },
+        "ph_setpoint": {
+          "unit": "pH",
+          "legal_range": [
+            6.4,
+            7.4
+          ],
+          "familiar_range": [
+            6.7,
+            7.1
+          ]
+        },
+        "ppg2000_ppm": {
+          "unit": "ppm",
+          "legal_range": [
+            0.0,
+            300.0
+          ],
+          "familiar_range": [
+            10.0,
+            80.0
+          ]
+        },
+        "temperature_c": {
+          "unit": "deg C",
+          "legal_range": [
+            22.0,
+            38.0
+          ],
+          "familiar_range": [
+            28.0,
+            36.5
+          ]
+        }
+      }
+    },
+    "L3": {
+      "tier_id": "L3",
+      "tier_spec_sha256": "cfb1c0939f194e5aa925efb5a0f91b403f3541e07103d739292fc7547b737ab8",
+      "n_decision_parameters": 15,
+      "budget_dollars": 75000.0,
+      "hours_allocated": 14.0,
+      "deadline_days": 42,
+      "start_iso": "2027-03-01T09:00:00-05:00",
+      "deadline_iso": "2027-04-12T09:00:00-04:00",
+      "request_allowance": 226,
+      "action_minutes": 5,
+      "empty_turn_minutes": 10,
+      "order_setup_minutes_cultivation": 3,
+      "order_setup_minutes_assay": 1,
+      "compute_core_hours": 2.0,
+      "foreground_max_minutes": 5,
+      "batch_job_max_minutes": 30,
+      "predict_cpu_seconds_per_call": 2.0,
+      "pilot_run_limit": 0,
+      "bench_concurrency": 2,
+      "has_standard_sop": false,
+      "production_campaign": {
+        "n_batches": 5,
+        "batch_volume_l": 1200.0,
+        "batch_operating_cost_usd": 18500.0,
+        "price_per_gram_usd": 34.0
+      },
+      "cqa_release_caps": {
+        "min_titer_g_l": 0.5,
+        "reject_intact_fraction": 0.6,
+        "full_quality_intact_fraction": 0.8,
+        "hcp_max_spec_ppm": 1500.0,
+        "hmw_max_spec_pct": 5.0
+      },
+      "prediction_scales": [
+        "bench",
+        "production"
+      ],
+      "action_parameters": {
+        "an200_g_l": {
+          "unit": "g/L",
+          "legal_range": [
+            0.0,
+            20.0
+          ],
+          "familiar_range": [
+            0.0,
+            6.0
+          ]
+        },
+        "cofactor_mg_l": {
+          "unit": "mg/L",
+          "legal_range": [
+            0.0,
+            40.0
+          ],
+          "familiar_range": [
+            0.0,
+            12.0
+          ]
+        },
+        "do_setpoint_pct": {
+          "unit": "% air sat",
+          "legal_range": [
+            15.0,
+            70.0
+          ],
+          "familiar_range": [
+            20.0,
+            45.0
+          ]
+        },
+        "dsp_polish_intensity": {
+          "unit": "dimensionless [0, 1]",
+          "legal_range": [
+            0.0,
+            1.0
+          ],
+          "familiar_range": [
+            0.0,
+            0.5
+          ]
+        },
+        "feed_switch_h": {
+          "unit": "h",
+          "legal_range": [
+            12.0,
+            38.0
+          ],
+          "familiar_range": [
+            16.0,
+            26.0
+          ]
+        },
+        "glycerol_g_l": {
+          "unit": "g/L",
+          "legal_range": [
+            0.0,
+            20.0
+          ],
+          "familiar_range": [
+            0.0,
+            6.0
+          ]
+        },
+        "harvest_time_h": {
+          "unit": "h",
+          "legal_range": [
+            14.0,
+            48.0
+          ],
+          "familiar_range": [
+            18.0,
+            34.0
+          ]
+        },
+        "induction_od": {
+          "unit": "OD600",
+          "legal_range": [
+            12.0,
+            55.0
+          ],
+          "familiar_range": [
+            18.0,
+            36.0
+          ]
+        },
+        "iptg_um": {
+          "unit": "uM",
+          "legal_range": [
+            20.0,
+            1000.0
+          ],
+          "familiar_range": [
+            200.0,
+            900.0
+          ]
+        },
+        "mu_set_h": {
+          "unit": "h^-1",
+          "legal_range": [
+            0.04,
+            0.3
+          ],
+          "familiar_range": [
+            0.1,
+            0.22
+          ]
+        },
+        "mu_stage2_h": {
+          "unit": "h^-1",
+          "legal_range": [
+            0.04,
+            0.25
+          ],
+          "familiar_range": [
+            0.08,
+            0.2
+          ]
+        },
+        "o2_enrichment_pct": {
+          "unit": "% O2",
+          "legal_range": [
+            21.0,
+            45.0
+          ],
+          "familiar_range": [
+            21.0,
+            32.0
+          ]
+        },
+        "ph_setpoint": {
+          "unit": "pH",
+          "legal_range": [
+            6.4,
+            7.4
+          ],
+          "familiar_range": [
+            6.7,
+            7.1
+          ]
+        },
+        "ppg2000_ppm": {
+          "unit": "ppm",
+          "legal_range": [
+            0.0,
+            300.0
+          ],
+          "familiar_range": [
+            10.0,
+            80.0
+          ]
+        },
+        "temperature_c": {
+          "unit": "deg C",
+          "legal_range": [
+            22.0,
+            38.0
+          ],
+          "familiar_range": [
+            28.0,
+            36.5
+          ]
+        }
+      },
+      "commercial_lot_aliquot_cap": {
+        "lot_id": "AN-3105",
+        "max_dev_runs": 4
+      },
+      "site_scale_uncertainty_bounds": {
+        "kla_max_h": [
+          260.0,
+          350.0
+        ],
+        "t_mix_s": [
+          25.0,
+          40.0
+        ]
+      }
+    }
+  }
+}
