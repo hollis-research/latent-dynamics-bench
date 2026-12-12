@@ -21,6 +21,12 @@ from .funnel import (
     build_attribution_funnel,
     compute_time_management_descriptors,
 )
+from .multi_horizon_p import (
+    score_multi_horizon_predictions,
+    score_predictions,
+    validate_forecast_script,
+    validate_forecast_script_v3,
+)
 from .prediction import (
     DEFAULT_SEALED_REALIZATIONS_K,
     DEFAULT_VALIDATION_DRAWS,
@@ -33,8 +39,6 @@ from .prediction import (
     is_interface_fault_prediction,
     pinball_loss,
     sample_envelope_conditions,
-    score_predictions,
-    validate_forecast_script,
 )
 from .replay import (
     REPLAY_TERMS_ORDER,

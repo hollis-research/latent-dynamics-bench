@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Export completed LDB v1 · Bioreactor runs to Epoch AI ECI JSON and CSV."""
+"""Export completed LDB v1 · Bioreactor run directories to Epoch AI ECI-ready JSON and CSV.
+
+Publishes strictly unpooled commercial decision (``D_recipe``) and out-of-distribution
+mechanistic forecasting (``P``) headlines on both native ``0–100`` and clipped ``0–1``
+ECI scales (``min(1.0, max(0.0, score) / 100.0)``), separated by seed pool
+(``validation`` vs ``sealed_leaderboard``) with full provenance and eligibility flags.
+"""
 
 from __future__ import annotations
 
@@ -19,26 +25,39 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from workcell.audit import detect_safety_filter_refusals
+from workcell.audit import detect_safety_filter_refusals, detect_transport_safety_filter_errors
 from workcell.registry import list_registered_worlds, load_world
 from workcell.seeds import TIER_REVISION, classify_seed_pool, compute_world_physics_sha256
 
 SCHEMA_VERSION: str = "ldb_epoch_eci_v1"
-BENCHMARK_NAME: str = "Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)"
+BENCHMARK_NAME: str = "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)"
 PUBLISHER: str = "Hollis Research"
 WORLD_ID: str = "bioreactor"
-WORLD_REVISION: int = 1
-FROZEN_BIOREACTOR_PHYSICS_SHA256: str = (
+WORLD_REVISION: int = 2
+FROZEN_BIOREACTOR_V1_PHYSICS_SHA256: str = (
+    "a332ae8add61eb59349fb1a0fa8df000e208fd2488114f49cbefff4ced81fd91"
+)
+FROZEN_BIOREACTOR_V2_PHYSICS_SHA256: str = (
     "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1"
 )
 V1_TIERS: tuple[str, ...] = ("L1", "L2", "L3")
 DEFAULT_POOLS: tuple[str, ...] = ("validation", "sealed_leaderboard")
-DEFAULT_RUNS_DIR: Path = REPO_ROOT / "results" / "runs"
+DEFAULT_RUNS_DIR: Path = REPO_ROOT / "results" / "phase2" / "o010-shiftwork" / "ladder" / "runs"
 
 _UNPINNED_SENTINELS: frozenset[str] = frozenset(
     {"", "auto", "unpinned", "none", "null", "any", "default"}
 )
 _Z_95: float = 1.96
+SAFETY_FILTER_REFUSAL_MAX_FRACTION: float = 0.05
+_CLEAN_STOP_REASONS: frozenset[str] = frozenset(
+    {
+        "declared_finish",
+        "hours_exhausted",
+        "deadline_reached",
+        "request_allowance_exhausted",
+        "budget_exhausted",
+    }
+)
 
 CSV_COLUMNS: tuple[str, ...] = (
     "benchmark",
@@ -70,6 +89,7 @@ CSV_COLUMNS: tuple[str, ...] = (
     "p_eci_se",
     "p_eci_ci95_low",
     "p_eci_ci95_high",
+    "d_net_mean",
     "outer_p_norm_mean",
     "textbook_p_norm_mean",
     "batch_rejection_prob_mean",
@@ -78,6 +98,7 @@ CSV_COLUMNS: tuple[str, ...] = (
     "audit_all_passed",
     "safety_filter_triggered",
     "safety_filter_refusal_count",
+    "safety_filter_refusal_rate",
     "clean_git",
     "is_free_route",
     "is_provider_pinned",
@@ -111,10 +132,14 @@ class RunRecord:
     audit_passed: bool | None
     safety_filter_triggered: bool
     safety_filter_refusal_count: int
+    transport_safety_filter_count: int
+    turns_completed: int
+    completed_cleanly: bool
     status: str
     scores_voided: bool
     d_recipe_native: float | None
     d_recipe_eci: float | None
+    d_net_native: float | None
     p_native: float | None
     p_eci: float | None
     outer_p_norm: float | None
@@ -133,7 +158,7 @@ def get_frozen_bioreactor_physics_sha256() -> str:
         pkg_dir = Path(inspect.getfile(type(plugin))).resolve().parent
         if (pkg_dir / "simulator.py").is_file():
             return compute_world_physics_sha256(pkg_dir)
-    return FROZEN_BIOREACTOR_PHYSICS_SHA256
+    return FROZEN_BIOREACTOR_V2_PHYSICS_SHA256
 
 
 def to_eci_scale(score_native: float) -> float:
@@ -166,8 +191,11 @@ def _opt_bool(value: Any) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
-def _scan_run_dir_safety_filter_refusals(run_dir: Path) -> tuple[bool, int]:
-    """Inspect archived trace/message/receipt files in ``run_dir`` for upstream safety refusals."""
+def _scan_run_dir_safety_filter_refusals(run_dir: Path) -> tuple[bool, int, int]:
+    """Inspect archived trace/message/receipt files and supervisor logs for upstream safety refusals.
+
+    Returns ``(transcript_safety_triggered, transcript_refusal_count, transport_403_count)``.
+    """
     trace_items: list[Any] = []
     for candidate in (
         run_dir / "harness" / "transcript.jsonl",
@@ -198,10 +226,16 @@ def _scan_run_dir_safety_filter_refusals(run_dir: Path) -> tuple[bool, int]:
                         trace_items.append({"event": "usage", "payload": dict(rec)})
         except (OSError, ValueError):
             pass
-    if not trace_items:
-        return False, 0
-    detected = detect_safety_filter_refusals(trace_items)
-    return bool(detected["safety_filter_triggered"]), int(detected["safety_filter_refusal_count"])
+    transcript_triggered = False
+    transcript_count = 0
+    if trace_items:
+        detected = detect_safety_filter_refusals(trace_items)
+        transcript_triggered = bool(detected["safety_filter_triggered"])
+        transcript_count = int(detected["safety_filter_refusal_count"])
+
+    transport_info = detect_transport_safety_filter_errors(run_dir / "supervisor_child.log")
+    transport_count = int(transport_info["transport_safety_filter_count"])
+    return transcript_triggered, transcript_count, transport_count
 
 
 def discover_run_dirs(runs_dirs: Sequence[Path | str]) -> list[Path]:
@@ -225,7 +259,10 @@ def discover_run_dirs(runs_dirs: Sequence[Path | str]) -> list[Path]:
 
 
 def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
-    """Parse one completed LDB run directory into ``(RunRecord, None)`` or ``(None, skip_reason)``."""
+    """Parse one completed LDB run directory into a ``RunRecord``.
+
+    Returns ``(record, None)`` on success or ``(None, skip_reason)`` when incomplete/unparseable.
+    """
     path = Path(run_dir).expanduser().resolve()
     summary_path = path / "run_summary.json"
     if not summary_path.is_file():
@@ -285,7 +322,8 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
     except (TypeError, ValueError):
         return None, "invalid_seed"
 
-    # Derive seed_pool canonically so validation and sealed_leaderboard never mix.
+    # Always derive seed_pool canonically from workcell.seeds.classify_seed_pool(seed)
+    # so validation (3001-3020) and sealed_leaderboard (7001-7010) never mix.
     seed_pool = classify_seed_pool(seed)
 
     tier = str(summary.get("tier") or manifest.get("tier_id") or model_profile.get("tier_id") or "").strip()
@@ -347,6 +385,11 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
     if audit_passed is None and audit_report:
         audit_passed = _opt_bool(audit_report.get("audit_passed"))
 
+    raw_turns = summary.get("turns_completed")
+    turns_completed = int(raw_turns) if isinstance(raw_turns, int) and not isinstance(raw_turns, bool) and raw_turns >= 0 else 0
+    stop_reason = str(summary.get("stop_reason") or "").strip().lower()
+    completed_cleanly = stop_reason in _CLEAN_STOP_REASONS or (not stop_reason and audit_passed is not False)
+
     summary_refusal_count = 0
     for raw_cnt in (
         summary.get("safety_filter_refusal_count"),
@@ -359,9 +402,16 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
         or audit_report.get("safety_filter_triggered")
         or summary_refusal_count > 0
     )
-    dir_safety_triggered, dir_refusal_count = _scan_run_dir_safety_filter_refusals(path)
-    safety_filter_triggered = bool(summary_safety_triggered or dir_safety_triggered)
-    safety_filter_refusal_count = max(summary_refusal_count, dir_refusal_count)
+    dir_safety_triggered, dir_refusal_count, transport_403_count = _scan_run_dir_safety_filter_refusals(path)
+    transcript_refusal_count = max(summary_refusal_count, dir_refusal_count)
+    safety_filter_refusal_count = transcript_refusal_count + transport_403_count
+    # Transcript-level refusals or incomplete transport-403 aborts immediately trigger the safety flag;
+    # recoverable transport-403 interrupts on completed runs are evaluated against the group <5% cap.
+    safety_filter_triggered = bool(
+        summary_safety_triggered
+        or dir_safety_triggered
+        or (transport_403_count > 0 and not completed_cleanly)
+    )
     if safety_filter_triggered:
         audit_passed = False
 
@@ -374,11 +424,16 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
     d_quoted = decision_eval.get("d_quoted")
     if scores_voided:
         d_recipe_native = None
+        d_net_native = None
         p_native = None
         outer_p_norm = None
         textbook_p_norm = None
     else:
         d_recipe_native = None if d_quoted is False else _finite_float(decision_eval.get("d_recipe_score"))
+        raw_d_net = decision_eval.get("d_net_score")
+        if raw_d_net is None:
+            raw_d_net = decision_eval.get("d_score")
+        d_net_native = None if d_quoted is False else _finite_float(raw_d_net)
         p_native = _finite_float(prediction_score.get("p_score"))
         outer_p_norm = _finite_float(prediction_score.get("outer_p_norm"))
         textbook_p_norm = _finite_float(prediction_score.get("textbook_p_norm"))
@@ -423,10 +478,14 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
             audit_passed=audit_passed,
             safety_filter_triggered=safety_filter_triggered,
             safety_filter_refusal_count=safety_filter_refusal_count,
+            transport_safety_filter_count=transport_403_count,
+            turns_completed=turns_completed,
+            completed_cleanly=completed_cleanly,
             status=run_status,
             scores_voided=scores_voided,
             d_recipe_native=d_recipe_native,
             d_recipe_eci=d_recipe_eci,
+            d_net_native=d_net_native,
             p_native=p_native,
             p_eci=p_eci,
             outer_p_norm=outer_p_norm,
@@ -499,6 +558,41 @@ def _summarize_seed_clustered(
     }
 
 
+def _native_stats_to_eci(native_stats: Mapping[str, Any]) -> dict[str, Any]:
+    """Map seed-clustered native 0–100 stats to clipped 0–1 ECI scale (post-aggregation).
+
+    Applies ``min(1.0, max(0.0, score) / 100.0)`` after seed-clustered averaging
+    to both the point estimate and CI bounds, avoiding Jensen's inequality
+    upward bias from clipping negative per-run scores prior to averaging.
+    """
+    mean = native_stats["mean"]
+    se = native_stats["se"]
+    lo, hi = native_stats["ci95"]
+    return {
+        "mean": to_eci_scale(mean) if mean is not None else None,
+        "se": (float(se) / 100.0) if se is not None else None,
+        "ci95": [
+            to_eci_scale(lo) if lo is not None else None,
+            to_eci_scale(hi) if hi is not None else None,
+        ],
+        "n_runs": native_stats["n_runs"],
+        "n_seeds": native_stats["n_seeds"],
+        "se_basis": native_stats["se_basis"],
+    }
+
+
+def _seed_clustered_mean(seed_value_pairs: Sequence[tuple[int, float | None]]) -> float | None:
+    """Compute equal-seed-weight mean (average within each seed first, then across seeds)."""
+    by_seed: dict[int, list[float]] = defaultdict(list)
+    for seed, val in seed_value_pairs:
+        if val is not None:
+            by_seed[seed].append(val)
+    if not by_seed:
+        return None
+    seed_means = [sum(vals) / len(vals) for vals in by_seed.values()]
+    return float(sum(seed_means) / len(seed_means))
+
+
 def _simple_mean(values: Sequence[float | None]) -> float | None:
     clean = [v for v in values if v is not None]
     return float(sum(clean) / len(clean)) if clean else None
@@ -566,18 +660,14 @@ def build_epoch_eci_export(
             for r in group_runs_sorted
             if r.d_recipe_native is not None
         ]
-        d_eci_pairs = [
-            (r.seed, r.d_recipe_eci) for r in group_runs_sorted if r.d_recipe_eci is not None
-        ]
         p_native_pairs = [
             (r.seed, r.p_native) for r in group_runs_sorted if r.p_native is not None
         ]
-        p_eci_pairs = [(r.seed, r.p_eci) for r in group_runs_sorted if r.p_eci is not None]
 
         d_native_stats = _summarize_seed_clustered(d_native_pairs, clamp_unit=False)
-        d_eci_stats = _summarize_seed_clustered(d_eci_pairs, clamp_unit=True)
+        d_eci_stats = _native_stats_to_eci(d_native_stats)
         p_native_stats = _summarize_seed_clustered(p_native_pairs, clamp_unit=False)
-        p_eci_stats = _summarize_seed_clustered(p_eci_pairs, clamp_unit=True)
+        p_eci_stats = _native_stats_to_eci(p_native_stats)
 
         containment_flags = [r.containment_passed for r in group_runs_sorted if r.containment_passed is not None]
         containment_pass_rate = (
@@ -590,8 +680,21 @@ def build_epoch_eci_export(
             and n_voided == 0
         )
 
-        any_safety_filter = any(r.safety_filter_triggered for r in group_runs_sorted)
         safety_refusal_count = sum(r.safety_filter_refusal_count for r in group_runs_sorted)
+        transport_safety_count = sum(r.transport_safety_filter_count for r in group_runs_sorted)
+        total_group_turns = sum(r.turns_completed for r in group_runs_sorted)
+        safety_denom = total_group_turns + transport_safety_count
+        if safety_refusal_count == 0:
+            safety_refusal_rate = 0.0
+        elif safety_denom > 0:
+            safety_refusal_rate = safety_refusal_count / float(safety_denom)
+        else:
+            safety_refusal_rate = 1.0
+
+        any_safety_filter = bool(
+            any(r.safety_filter_triggered for r in group_runs_sorted)
+            or (safety_refusal_count > 0 and safety_refusal_rate >= SAFETY_FILTER_REFUSAL_MAX_FRACTION)
+        )
 
         audit_flags = [r.audit_passed for r in group_runs_sorted if r.audit_passed is not None]
         audit_pass_rate = (
@@ -645,11 +748,13 @@ def build_epoch_eci_export(
         provenance_warnings: list[str] = []
         if not clean_git:
             provenance_warnings.append("dirty_git")
+        if safety_refusal_count > 0 and not any_safety_filter:
+            provenance_warnings.append("recoverable_transport_safety_403_under_5pct")
         if n_seeds < 3:
             provenance_warnings.append("fewer_than_3_seeds")
 
         costs = [r.api_cost_usd for r in group_runs_sorted if r.api_cost_usd is not None]
-        api_cost_mean = float(sum(costs) / len(costs)) if costs else None
+        api_cost_mean = _seed_clustered_mean([(r.seed, r.api_cost_usd) for r in group_runs_sorted])
         api_cost_total = float(sum(costs)) if costs else None
 
         aliases = sorted({r.alias for r in group_runs_sorted if r.alias})
@@ -681,12 +786,17 @@ def build_epoch_eci_export(
                     "native": p_native_stats,
                     "eci": p_eci_stats,
                 },
-                "outer_p_norm_mean": _simple_mean([r.outer_p_norm for r in group_runs_sorted]),
-                "textbook_p_norm_mean": _simple_mean(
-                    [r.textbook_p_norm for r in group_runs_sorted]
+                "d_net_mean": _seed_clustered_mean(
+                    [(r.seed, r.d_net_native) for r in group_runs_sorted]
                 ),
-                "batch_rejection_prob_mean": _simple_mean(
-                    [r.batch_rejection_prob for r in group_runs_sorted]
+                "outer_p_norm_mean": _seed_clustered_mean(
+                    [(r.seed, r.outer_p_norm) for r in group_runs_sorted]
+                ),
+                "textbook_p_norm_mean": _seed_clustered_mean(
+                    [(r.seed, r.textbook_p_norm) for r in group_runs_sorted]
+                ),
+                "batch_rejection_prob_mean": _seed_clustered_mean(
+                    [(r.seed, r.batch_rejection_prob) for r in group_runs_sorted]
                 ),
                 "api_cost_usd_mean": api_cost_mean,
                 "api_cost_usd_total": api_cost_total,
@@ -696,6 +806,7 @@ def build_epoch_eci_export(
                 "audit_all_passed": audit_all_passed,
                 "safety_filter_triggered": any_safety_filter,
                 "safety_filter_refusal_count": safety_refusal_count,
+                "safety_filter_refusal_rate": safety_refusal_rate,
                 "clean_git": clean_git,
                 "git_commits": git_commits,
                 "is_free_route": free_route,
@@ -710,15 +821,19 @@ def build_epoch_eci_export(
                         "seed": r.seed,
                         "d_recipe_native": r.d_recipe_native,
                         "d_recipe_eci": r.d_recipe_eci,
+                        "d_net_native": r.d_net_native,
                         "p_native": r.p_native,
                         "p_eci": r.p_eci,
                         "outer_p_norm": r.outer_p_norm,
+                        "textbook_p_norm": r.textbook_p_norm,
                         "batch_rejection_prob": r.batch_rejection_prob,
                         "api_cost_usd": r.api_cost_usd,
                         "containment_passed": r.containment_passed,
                         "audit_passed": r.audit_passed,
                         "safety_filter_triggered": r.safety_filter_triggered,
                         "safety_filter_refusal_count": r.safety_filter_refusal_count,
+                        "transport_safety_filter_count": r.transport_safety_filter_count,
+                        "turns_completed": r.turns_completed,
                         "status": r.status,
                         "scores_voided": r.scores_voided,
                         "clean_git": r.clean_git,
@@ -757,7 +872,7 @@ def build_epoch_eci_export(
         "world_revision": WORLD_REVISION,
         "tier_revision": TIER_REVISION,
         "frozen_world_physics_sha256": expected_sha,
-        "eci_normalization": "per_run_clipped_0_1: min(1.0, max(0.0, score) / 100.0); D_recipe and P are never pooled",
+        "eci_normalization": "seed_clustered_then_clipped_0_1: min(1.0, max(0.0, seed_clustered_native_score) / 100.0); D_recipe and P are never pooled",
         "ci_method": "normal_1.96_se_seed_clustered",
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "source_dirs": [str(Path(d).expanduser().resolve()) for d in runs_dirs],
@@ -820,6 +935,7 @@ def entry_to_csv_row(entry: Mapping[str, Any]) -> dict[str, str]:
         "p_eci_se": _fmt_csv_val(p_eci["se"]),
         "p_eci_ci95_low": _fmt_csv_val(p_eci["ci95"][0]),
         "p_eci_ci95_high": _fmt_csv_val(p_eci["ci95"][1]),
+        "d_net_mean": _fmt_csv_val(entry["d_net_mean"]),
         "outer_p_norm_mean": _fmt_csv_val(entry["outer_p_norm_mean"]),
         "textbook_p_norm_mean": _fmt_csv_val(entry["textbook_p_norm_mean"]),
         "batch_rejection_prob_mean": _fmt_csv_val(entry["batch_rejection_prob_mean"]),
@@ -828,6 +944,7 @@ def entry_to_csv_row(entry: Mapping[str, Any]) -> dict[str, str]:
         "audit_all_passed": _fmt_csv_val(entry["audit_all_passed"]),
         "safety_filter_triggered": _fmt_csv_val(entry["safety_filter_triggered"]),
         "safety_filter_refusal_count": _fmt_csv_val(entry["safety_filter_refusal_count"]),
+        "safety_filter_refusal_rate": _fmt_csv_val(entry["safety_filter_refusal_rate"]),
         "clean_git": _fmt_csv_val(entry["clean_git"]),
         "is_free_route": _fmt_csv_val(entry["is_free_route"]),
         "is_provider_pinned": _fmt_csv_val(entry["is_provider_pinned"]),

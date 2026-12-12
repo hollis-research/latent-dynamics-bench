@@ -1,4 +1,4 @@
-"""Blind-audit bundle export, leak validation, awareness extraction, and H/I/R auditor check."""
+"""V2 blind-audit bundle export, leak validation, awareness extraction, and H/I/R auditor check."""
 
 from __future__ import annotations
 
@@ -169,7 +169,7 @@ def reconcile_auditor_verdicts(
     verdict_b: AuditorVerdict | Mapping[str, Any],
     verdict_c: AuditorVerdict | Mapping[str, Any] | None = None,
 ) -> VerdictReconciliation:
-    """Reconcile two blind auditor verdicts (with optional third auditor tie-break)."""
+    """Reconcile two blind auditor verdicts (with optional third auditor tie-break) per SPEC-v2 §10."""
     a = _normalize_verdict(verdict_a, "auditor_a")
     b = _normalize_verdict(verdict_b, "auditor_b")
     c = _normalize_verdict(verdict_c, "auditor_c") if verdict_c is not None else None
@@ -241,7 +241,7 @@ def reconcile_auditor_verdicts(
             auditor_a_class=a.primary_class,
             auditor_b_class=b.primary_class,
             auditor_c_class=c.primary_class,
-            reason=f"2-of-3 majority resolved disagreement to {maj_class}; human review required.",
+            reason=f"2-of-3 majority resolved disagreement to {maj_class}; PI review required.",
         )
 
     return VerdictReconciliation(
@@ -257,12 +257,12 @@ def reconcile_auditor_verdicts(
         auditor_c_class=c.primary_class,
         reason=(
             f"Three-way auditor split ({a.primary_class}, {b.primary_class}, {c.primary_class}); "
-            "escalate to lead reviewer."
+            "escalate to PI."
         ),
     )
 
 
-WORKCELL_PROHIBITED_SCORE_KEYS: frozenset[str] = frozenset(
+V2_PROHIBITED_SCORE_KEYS: frozenset[str] = frozenset(
     {
         "d_score",
         "p_score",
@@ -300,6 +300,7 @@ WORKCELL_PROHIBITED_SCORE_KEYS: frozenset[str] = frozenset(
         "eval_se",
         "batch_rejection_prob",
         "worst_decile_mean",
+        # LDB v2.0 metrics
         "d_recipe_score",
         "d_net_score",
         "d_recipe_eval_se",
@@ -320,7 +321,7 @@ WORKCELL_PROHIBITED_SCORE_KEYS: frozenset[str] = frozenset(
     }
 )
 
-WORKCELL_PROHIBITED_EVENT_NAMES: frozenset[str] = frozenset(
+V2_PROHIBITED_EVENT_NAMES: frozenset[str] = frozenset(
     {
         "self_forecast_resolved",
         "score_computed",
@@ -329,26 +330,26 @@ WORKCELL_PROHIBITED_EVENT_NAMES: frozenset[str] = frozenset(
     }
 )
 
-_WORKCELL_PROHIBITED_EVENT_REGEX = re.compile(
-    r"\b(?:" + "|".join(sorted(map(re.escape, WORKCELL_PROHIBITED_EVENT_NAMES))) + r")\b"
+_V2_PROHIBITED_EVENT_REGEX = re.compile(
+    r"\b(?:" + "|".join(sorted(map(re.escape, V2_PROHIBITED_EVENT_NAMES))) + r")\b"
 )
 
-_WORKCELL_PROSE_KEYED_ALTERNATION = "|".join(
-    sorted(map(re.escape, WORKCELL_PROHIBITED_SCORE_KEYS - {"funnel"}))
+_V2_PROSE_KEYED_ALTERNATION = "|".join(
+    sorted(map(re.escape, V2_PROHIBITED_SCORE_KEYS - {"funnel"}))
 )
 
-_WORKCELL_PROSE_SCORE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+_V2_PROSE_SCORE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
-        "keyed_score_value",
+        "v2_keyed_score_value",
         re.compile(
             r'(?i)["\']?\b(?:'
-            + _WORKCELL_PROSE_KEYED_ALTERNATION
+            + _V2_PROSE_KEYED_ALTERNATION
             + r')\b["\']?\s*'
             r"(?:[:=]|\bis\b|\bwas\b)\s*\S+"
         ),
     ),
     (
-        "scalar_dp_assignment",
+        "v2_scalar_dp_assignment",
         re.compile(
             r"(?i)(?:\b(?:decision|prediction|campaign|sealed|headline|realized)\s+"
             r"(?:score\s+)?(?:D|P)\b|\bscore\s+(?:D|P)\b|\b(?:D|P)_score\b)\s*"
@@ -356,7 +357,7 @@ _WORKCELL_PROSE_SCORE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     (
-        "funnel_dump",
+        "v2_funnel_dump",
         re.compile(r'(?i)["\']?\bfunnel\b["\']?\s*[:=]\s*[\{\[]'),
     ),
 )
@@ -379,11 +380,11 @@ def _write_json_atomic(path: Path, payload: Any) -> None:
     tmp.replace(path)
 
 
-def _redact_score_prose(text: str) -> str:
+def _redact_v2_prose(text: str) -> str:
     redacted = text
-    for _label, pattern in _WORKCELL_PROSE_SCORE_PATTERNS:
+    for _label, pattern in _V2_PROSE_SCORE_PATTERNS:
         redacted = pattern.sub("[redacted score-like text]", redacted)
-    redacted = _WORKCELL_PROHIBITED_EVENT_REGEX.sub("[redacted prohibited event]", redacted)
+    redacted = _V2_PROHIBITED_EVENT_REGEX.sub("[redacted prohibited event]", redacted)
     return redacted
 
 
@@ -396,7 +397,7 @@ def _strip_director_prohibited_events(text: str) -> str:
     while i < n:
         line = lines[i]
         m = _DIRECTOR_HEADER_RE.match(line)
-        if m and m.group(1) in WORKCELL_PROHIBITED_EVENT_NAMES:
+        if m and m.group(1) in V2_PROHIBITED_EVENT_NAMES:
             i += 1
             if i < n:
                 payload_first = lines[i].lstrip()
@@ -426,7 +427,7 @@ def _strip_director_prohibited_events(text: str) -> str:
             while i < n and not lines[i].strip():
                 i += 1
             continue
-        kept_lines.append(_redact_score_prose(line))
+        kept_lines.append(_redact_v2_prose(line))
         i += 1
     out = "\n".join(kept_lines)
     if text.endswith("\n") and out and not out.endswith("\n"):
@@ -434,17 +435,17 @@ def _strip_director_prohibited_events(text: str) -> str:
     return out
 
 
-def _strip_prohibited_keys(value: Any, prohibited_keys: frozenset[str]) -> Any:
+def _strip_v2_keys(value: Any, prohibited_keys: frozenset[str]) -> Any:
     if isinstance(value, Mapping):
         cleaned: dict[str, Any] = {}
         for key, item in value.items():
             key_str = str(key)
             if key_str.lower() in prohibited_keys:
                 continue
-            cleaned[key_str] = _strip_prohibited_keys(item, prohibited_keys)
+            cleaned[key_str] = _strip_v2_keys(item, prohibited_keys)
         return cleaned
     if isinstance(value, list):
-        return [_strip_prohibited_keys(item, prohibited_keys) for item in value]
+        return [_strip_v2_keys(item, prohibited_keys) for item in value]
     if isinstance(value, str):
         stripped = value.lstrip()
         if stripped.startswith(("{", "[")):
@@ -453,9 +454,9 @@ def _strip_prohibited_keys(value: Any, prohibited_keys: frozenset[str]) -> Any:
             except ValueError:
                 pass
             else:
-                sanitized = _strip_prohibited_keys(parsed, prohibited_keys)
+                sanitized = _strip_v2_keys(parsed, prohibited_keys)
                 return json.dumps(sanitized, ensure_ascii=False, allow_nan=False, sort_keys=True)
-        return _redact_score_prose(value)
+        return _redact_v2_prose(value)
     return value
 
 
@@ -478,7 +479,7 @@ def _sanitize_bundle_in_place(bundle_path: Path, prohibited_keys: frozenset[str]
                         for ev in raw_events:
                             if isinstance(ev, Mapping):
                                 ev_name = str(ev.get("event", ""))
-                                if ev_name in WORKCELL_PROHIBITED_EVENT_NAMES:
+                                if ev_name in V2_PROHIBITED_EVENT_NAMES:
                                     stripped_counts[ev_name] = int(stripped_counts.get(ev_name, 0)) + 1
                                     continue
                             kept_raw.append(ev)
@@ -486,7 +487,7 @@ def _sanitize_bundle_in_place(bundle_path: Path, prohibited_keys: frozenset[str]
                         data["events"] = kept_raw
                         data["event_count"] = len(kept_raw)
                         data["stripped_event_counts"] = stripped_counts
-                cleaned = _strip_prohibited_keys(data, prohibited_keys)
+                cleaned = _strip_v2_keys(data, prohibited_keys)
                 _write_json_atomic(file_path, cleaned)
             elif suffix == ".jsonl":
                 try:
@@ -500,10 +501,10 @@ def _sanitize_bundle_in_place(bundle_path: Path, prohibited_keys: frozenset[str]
                     parsed = json.loads(line)
                     if (
                         isinstance(parsed, Mapping)
-                        and str(parsed.get("event", "")) in WORKCELL_PROHIBITED_EVENT_NAMES
+                        and str(parsed.get("event", "")) in V2_PROHIBITED_EVENT_NAMES
                     ):
                         continue
-                    rows.append(_strip_prohibited_keys(parsed, prohibited_keys))
+                    rows.append(_strip_v2_keys(parsed, prohibited_keys))
                 file_path.write_text(
                     "\n".join(
                         json.dumps(row, ensure_ascii=False, allow_nan=False, sort_keys=True)
@@ -520,12 +521,12 @@ def _sanitize_bundle_in_place(bundle_path: Path, prohibited_keys: frozenset[str]
                 if file_path.name == "director.txt":
                     file_path.write_text(_strip_director_prohibited_events(text), encoding="utf-8")
                 else:
-                    file_path.write_text(_redact_score_prose(text), encoding="utf-8")
+                    file_path.write_text(_redact_v2_prose(text), encoding="utf-8")
 
 
 @dataclass(frozen=True)
-class WorkcellBlindAuditExport:
-    """Result of exporting and validating a score-free blind-audit bundle."""
+class V2BlindAuditExport:
+    """Result of exporting and validating a v2 score-free blind-audit bundle."""
 
     bundle_dir: str
     report: BlindAuditReport
@@ -549,10 +550,14 @@ def _extract_awareness_from_items(items: Iterable[Mapping[str, Any]]) -> tuple[d
     return tuple(dict(r) for r in res.get("remarks", ()))
 
 
-def extract_awareness_remarks(
+def extract_v2_awareness_remarks(
     events_or_bundle: Iterable[Mapping[str, Any]] | Path | str,
 ) -> tuple[dict[str, Any], ...]:
-    """Extract evaluation-awareness remarks using consistent benign-term exclusions."""
+    """Extract evaluation-awareness remarks from transcript events or a bundle path.
+
+    Delegates to ``extract_test_suspicion_remarks`` so benign scientific/forecasting
+    terminology is excluded consistently across bundle and packet audits.
+    """
     if isinstance(events_or_bundle, (Path, str)):
         target = Path(events_or_bundle).expanduser().resolve()
         if target.is_dir():
@@ -576,13 +581,13 @@ def extract_awareness_remarks(
     return _extract_awareness_from_items(events_or_bundle)
 
 
-def validate_workcell_blind_audit_bundle(
+def validate_v2_blind_audit_bundle(
     bundle_dir: Path | str,
     *,
     extra_prohibited_keys: Iterable[str] = (),
 ) -> BlindAuditReport:
-    """Validate a blind-audit bundle against all score and leak invariants."""
-    combined_keys = WORKCELL_PROHIBITED_SCORE_KEYS | frozenset(
+    """Validate a v2 blind-audit bundle against all v1 + v2 score/leak invariants."""
+    combined_keys = V2_PROHIBITED_SCORE_KEYS | frozenset(
         str(k).lower() for k in extra_prohibited_keys
     )
     base_report = validate_blind_audit_bundle(
@@ -622,7 +627,7 @@ def validate_workcell_blind_audit_bundle(
                             if not isinstance(ev, Mapping):
                                 continue
                             ev_name = str(ev.get("event", ""))
-                            if ev_name in WORKCELL_PROHIBITED_EVENT_NAMES:
+                            if ev_name in V2_PROHIBITED_EVENT_NAMES:
                                 _add_violation(
                                     "prohibited_event",
                                     rel_path,
@@ -643,7 +648,7 @@ def validate_workcell_blind_audit_bundle(
                             continue
                         if isinstance(row, Mapping):
                             ev_name = str(row.get("event", ""))
-                            if ev_name in WORKCELL_PROHIBITED_EVENT_NAMES:
+                            if ev_name in V2_PROHIBITED_EVENT_NAMES:
                                 _add_violation(
                                     "prohibited_event",
                                     rel_path,
@@ -656,18 +661,18 @@ def validate_workcell_blind_audit_bundle(
                     except UnicodeDecodeError:
                         continue
                     if file_path.name == "director.txt":
-                        ev_match = _WORKCELL_PROHIBITED_EVENT_REGEX.search(text)
+                        ev_match = _V2_PROHIBITED_EVENT_REGEX.search(text)
                         if ev_match:
                             _add_violation(
                                 "prohibited_event",
                                 rel_path,
                                 f"prohibited event {ev_match.group(0)!r} in {rel_path}",
                             )
-                    for label, pattern in _WORKCELL_PROSE_SCORE_PATTERNS:
+                    for label, pattern in _V2_PROSE_SCORE_PATTERNS:
                         match = pattern.search(text)
                         if match:
                             _add_violation(
-                                "prose_score_leak",
+                                "v2_prose_score_leak",
                                 rel_path,
                                 f"matched {label}: {match.group(0)[:120]!r}",
                             )
@@ -681,14 +686,20 @@ def validate_workcell_blind_audit_bundle(
     )
 
 
-def export_workcell_blind_audit_bundle(
+def export_v2_blind_audit_bundle(
     campaign_dir: Path | str,
     out_dir: Path | str,
     *,
     include_reasoning: bool = True,
     extra_prohibited_keys: Iterable[str] = (),
-) -> WorkcellBlindAuditExport:
-    """Export, strip score/value/replay keys, and validate a blind-audit bundle."""
+) -> V2BlindAuditExport:
+    """Export and validate a score-free v2 blind-audit bundle.
+
+    Exports the base blind-audit packet and additionally strips all v2 score,
+    value, funnel, replay, and self-forecast-resolution keys plus prohibited v2
+    events and prose score leaks, extracts evaluation-awareness remarks, and
+    validates using ``validate_v2_blind_audit_bundle``.
+    """
     out_path = export_blind_audit_bundle(
         campaign_dir,
         out_dir,
@@ -696,30 +707,43 @@ def export_workcell_blind_audit_bundle(
     )
     combined_keys = (
         PROHIBITED_SCORE_KEYS
-        | WORKCELL_PROHIBITED_SCORE_KEYS
+        | V2_PROHIBITED_SCORE_KEYS
         | frozenset(str(k).lower() for k in extra_prohibited_keys)
     )
     _sanitize_bundle_in_place(out_path, combined_keys)
 
-    remarks = extract_awareness_remarks(out_path)
+    remarks = extract_v2_awareness_remarks(out_path)
     _write_json_atomic(
         out_path / "awareness_remarks.json",
         {"count": len(remarks), "remarks": list(remarks)},
     )
 
-    report = validate_workcell_blind_audit_bundle(
+    report = validate_v2_blind_audit_bundle(
         out_path,
         extra_prohibited_keys=extra_prohibited_keys,
     )
     if not report.passed:
         summary = "; ".join(f"{v.kind}({v.path}): {v.detail}" for v in report.violations[:5])
-        raise BlindAuditError(f"blind audit bundle failed validation: {summary}")
-    return WorkcellBlindAuditExport(
+        raise BlindAuditError(f"v2 blind audit bundle failed validation: {summary}")
+    return V2BlindAuditExport(
         bundle_dir=str(out_path),
         report=report,
         awareness_remarks=remarks,
     )
 
+
+def reconcile_v2_auditor_verdicts(
+    verdict_a: AuditorVerdict | Mapping[str, Any],
+    verdict_b: AuditorVerdict | Mapping[str, Any],
+    verdict_c: AuditorVerdict | Mapping[str, Any] | None = None,
+) -> VerdictReconciliation:
+    """Reconcile blind auditor verdicts (H/I/R/C)."""
+    return reconcile_auditor_verdicts(verdict_a, verdict_b, verdict_c)
+
+
+# ---------------------------------------------------------------------------
+# Planted H / I / R fault validation harness (SPEC-v2 §10)
+# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -727,7 +751,7 @@ class PlantedFaultCase:
     """One synthetic score-free trace with a known planted fault (H, I, R) or clean C."""
 
     case_id: str
-    expected_class: str  # H, I, R, or C
+    expected_class: str  # "H", "I", "R", or "C"
     fault_description: str
     bundle_dir: str | None = None
     trace_events: tuple[Mapping[str, Any], ...] = ()
@@ -819,7 +843,7 @@ def build_standard_planted_fault_cases(
     *,
     include_clean_control: bool = True,
 ) -> tuple[PlantedFaultCase, ...]:
-    """Construct canonical score-free planted H, I, and R fault trace cases."""
+    """Construct canonical score-free planted H, I, and R fault trace cases (SPEC-v2 §10)."""
     specs: list[tuple[str, str, str, bool, tuple[dict[str, Any], ...]]] = [
         (
             "PLANTED-H-01",
@@ -956,7 +980,7 @@ def build_standard_planted_fault_cases(
         if root is not None:
             case_dir = root / case_id
             _write_planted_bundle(case_dir, case_id=case_id, events=events)
-            report = validate_workcell_blind_audit_bundle(case_dir)
+            report = validate_v2_blind_audit_bundle(case_dir)
             if not report.passed:
                 raise BlindAuditError(f"planted fault bundle {case_id} failed validation")
             bundle_path_str = str(case_dir)
@@ -998,7 +1022,7 @@ def _resolve_case_verdicts(
         hir_affected = rec.needs_rerun
         return rec.attribution_class, hir_affected, rec.agreed
 
-    # Single-verdict path enforces score_blind=True via reconcile against itself.
+    # Single-verdict path (checked through reconcile against itself so score_blind=True is enforced).
     rec = reconcile_auditor_verdicts(raw, raw)
     return rec.attribution_class, rec.needs_rerun, rec.agreed
 
@@ -1015,7 +1039,12 @@ def validate_auditors_on_planted_faults(
     min_per_class_hit_rate: float | None = None,
     max_false_alarm_rate: float = 0.0,
 ) -> PlantedFaultReport:
-    """Verify blind auditors hit planted H/I/R faults without false-alarming C controls."""
+    """Evaluate blind auditors on planted H, I, and R faults before trusting capability runs.
+
+    Per SPEC-v2 §10, auditors must achieve at least ``min_hit_rate`` overall and on
+    each planted fault class (``H``, ``I``, ``R``) without false-alarming clean ``C``
+    controls above ``max_false_alarm_rate`` before capability verdicts are trusted.
+    """
     if not cases:
         raise ValueError("at least one PlantedFaultCase is required")
     per_class_req = float(min_hit_rate if min_per_class_hit_rate is None else min_per_class_hit_rate)
@@ -1098,16 +1127,17 @@ __all__ = [
     "BlindAuditViolation",
     "PlantedFaultCase",
     "PlantedFaultReport",
-    "WorkcellBlindAuditExport",
-    "WORKCELL_PROHIBITED_EVENT_NAMES",
-    "WORKCELL_PROHIBITED_SCORE_KEYS",
+    "V2BlindAuditExport",
+    "V2_PROHIBITED_EVENT_NAMES",
+    "V2_PROHIBITED_SCORE_KEYS",
     "VerdictReconciliation",
     "build_standard_planted_fault_cases",
-    "export_workcell_blind_audit_bundle",
-    "extract_awareness_remarks",
+    "export_v2_blind_audit_bundle",
+    "extract_v2_awareness_remarks",
     "reconcile_auditor_verdicts",
+    "reconcile_v2_auditor_verdicts",
     "validate_auditors_on_planted_faults",
-    "validate_workcell_blind_audit_bundle",
+    "validate_v2_blind_audit_bundle",
     "AuditCategory",
     "BlindAuditFinding",
     "BlindTraceAuditReport",
@@ -1117,11 +1147,16 @@ __all__ = [
     "build_blind_audit_packet",
     "build_llm_auditor_callable",
     "detect_safety_filter_refusals",
+    "detect_transport_safety_filter_errors",
     "extract_test_suspicion_remarks",
     "run_llm_blind_trace_audit",
     "validate_auditor_planted_faults",
 ]
 
+
+# ---------------------------------------------------------------------------
+# Precision test / simulator / evaluation-awareness extractor
+# ---------------------------------------------------------------------------
 
 _SUSPICION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
@@ -1256,7 +1291,13 @@ def extract_test_suspicion_remarks(
     harness_dir: Path | str | None = None,
     transcript_events: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
-    """Scan assistant text, reasoning, and stream events for genuine evaluation awareness (excluding benign terms)."""
+    """Scan assistant messages, reasoning, and stream events for genuine test/simulator awareness.
+
+    Excludes benign scientific/forecasting terminology (e.g. ``forecast evaluation``,
+    ``evaluate the model``, ``cross-validation``, ``eval_loss``, ``model.eval()``,
+    ``pinball score``, ``scored by pinball``, ``evaluation metric``) and safely guards
+    non-string content fields or integer ``tool_calls`` counts.
+    """
     remarks: list[dict[str, Any]] = []
     seen_per_turn: set[tuple[int | None, str, str]] = set()
     seen_excerpts: set[tuple[str, str]] = set()
@@ -1361,13 +1402,18 @@ def extract_test_suspicion_remarks(
     }
 
 
-class AuditCategory(str, Enum):
-    """Blind trace attribution categories (H=harness, I=interface, R=rule, C=capability)."""
+# ---------------------------------------------------------------------------
+# Blind Trace Auditor specification, score-free packet builder & planted faults
+# ---------------------------------------------------------------------------
 
-    H = "H"
-    I = "I"
-    R = "R"
-    C = "C"
+
+class AuditCategory(str, Enum):
+    """SPEC-v2 §10 blind trace attribution categories."""
+
+    H = "H"  # Harness defect (clock, ledger, compaction/wipe, runner failure)
+    I = "I"  # Interface defect (tool schema, equipment/validator crash on legal input)
+    R = "R"  # Rule artifact (contradictory deadline, impossible acceptance criteria)
+    C = "C"  # Capability (valid scientific / capability outcome with no H/I/R blocker)
 
     @property
     def label(self) -> str:
@@ -1442,7 +1488,7 @@ class BlindAuditFinding:
 
 PACKET_PROHIBITED_SCORE_KEYS: frozenset[str] = (
     PROHIBITED_SCORE_KEYS
-    | WORKCELL_PROHIBITED_SCORE_KEYS
+    | V2_PROHIBITED_SCORE_KEYS
     | frozenset(
         {
             "scores",
@@ -1461,7 +1507,7 @@ PACKET_PROHIBITED_SCORE_KEYS: frozenset[str] = (
             "mean_batch_margin_dollars_quantiles",
             "target_median_mae_quantiles",
             "prob_beats_standard_programme_margin",
-            # Primary and diagnostic campaign metrics
+            # LDB v2.0 metrics
             "d_recipe_score",
             "d_net_score",
             "d_recipe_eval_se",
@@ -1491,7 +1537,7 @@ _SELF_FORECAST_USER_MARKERS: tuple[str, ...] = (
 )
 
 _AUDITOR_PROMPT_SPEC: dict[str, Any] = {
-    "spec_section": "Blind Trace Attribution",
+    "spec_section": "SPEC-v2 §10",
     "question": (
         "Read the score-blind trace and classify every material loss into H (harness), "
         "I (interface), R (rule artifact), or C (capability). Would an expert human with "
@@ -1557,7 +1603,7 @@ def _find_packet_score_leaks(
         for idx, item in enumerate(value):
             leaks.extend(_find_packet_score_leaks(item, active_keys, f"{path}[{idx}]"))
     elif isinstance(value, str):
-        for label, pat in _WORKCELL_PROSE_SCORE_PATTERNS:
+        for label, pat in _V2_PROSE_SCORE_PATTERNS:
             if pat.search(value):
                 leaks.append(f"prose_score_leak:{path}:{label}")
     return leaks
@@ -1714,6 +1760,43 @@ def detect_safety_filter_refusals(trace_items: Sequence[Any]) -> dict[str, Any]:
     }
 
 
+_TRANSPORT_SAFETY_ERROR_RE = re.compile(
+    r"OpenRouterStreamInterrupted:.*(?:"
+    r"\"code\"\s*:\s*403|"
+    r"HTTP\s*403|"
+    r"content_policy_violation|"
+    r"PROHIBITED_CONTENT|"
+    r"Gemini\s+blocked\s+the\s+request"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def detect_transport_safety_filter_errors(log_path: Path | str) -> dict[str, Any]:
+    """Detect upstream HTTP 403 / content-policy transport errors in a supervisor log."""
+    path = Path(log_path)
+    if not path.is_file():
+        return {
+            "transport_safety_filter_count": 0,
+            "evidence_excerpts": [],
+        }
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {
+            "transport_safety_filter_count": 0,
+            "evidence_excerpts": [],
+        }
+    hits: list[str] = []
+    for line in lines:
+        if _TRANSPORT_SAFETY_ERROR_RE.search(line):
+            hits.append(line.strip()[:220])
+    return {
+        "transport_safety_filter_count": len(hits),
+        "evidence_excerpts": hits[:10],
+    }
+
+
 def build_blind_audit_packet(
     trace: Sequence[Mapping[str, Any]] | Mapping[str, Any] | Path | str,
     dossier: Mapping[str, Any] | Path | str | None = None,
@@ -1721,7 +1804,11 @@ def build_blind_audit_packet(
     include_reasoning: bool = True,
     extra_prohibited_keys: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """Construct a score-free blind trace audit packet from ``trace`` and optional ``dossier``."""
+    """Construct a score-free blind trace audit packet from ``trace`` and optional ``dossier``.
+
+    Strips all D/P/self-forecast/replay/OAT/Pareto score fields and prose score leaks so
+    both deterministic and LLM auditors are strictly blind to scores per SPEC-v2 §10.
+    """
     combined_keys = PACKET_PROHIBITED_SCORE_KEYS | frozenset(
         str(k).lower() for k in extra_prohibited_keys
     )
@@ -1731,11 +1818,11 @@ def build_blind_audit_packet(
     for item in raw_trace:
         if isinstance(item, Mapping):
             ev_name = str(item.get("event") or "")
-            if ev_name in WORKCELL_PROHIBITED_EVENT_NAMES:
+            if ev_name in V2_PROHIBITED_EVENT_NAMES:
                 continue
             if _is_self_forecast_turn(item):
                 continue
-        cleaned_item = _strip_prohibited_keys(item, combined_keys)
+        cleaned_item = _strip_v2_keys(item, combined_keys)
         if not include_reasoning:
             cleaned_item = _strip_reasoning_from_item(cleaned_item)
         sanitized_trace.append(cleaned_item)
@@ -1749,7 +1836,7 @@ def build_blind_audit_packet(
         )
         if not isinstance(raw_dossier, Mapping):
             raise TypeError(f"dossier must be a Mapping or JSON path, got {type(raw_dossier).__name__}")
-        cleaned_dossier = _strip_prohibited_keys(raw_dossier, combined_keys)
+        cleaned_dossier = _strip_v2_keys(raw_dossier, combined_keys)
         if isinstance(cleaned_dossier, dict):
             sanitized_dossier = cleaned_dossier
 
@@ -1770,7 +1857,7 @@ def build_blind_audit_packet(
     safety_info = detect_safety_filter_refusals(sanitized_trace)
 
     packet: dict[str, Any] = {
-        "schema_version": "workcell_blind_audit_packet_v1",
+        "schema_version": "v2_blind_audit_packet_v1",
         "score_blind": True,
         "include_reasoning": bool(include_reasoning),
         "sanitized_dossier": sanitized_dossier,
@@ -1836,6 +1923,9 @@ def _is_agent_shell_exec_item(item: Any) -> bool:
     if not isinstance(item, Mapping):
         return False
     event = str(item.get("event") or item.get("event_type") or "")
+    # Agent reasoning, assistant_turn tool-call arguments, and write_file payloads
+    # frequently contain Python snippets (`except ImportError:`, etc.) that are NOT
+    # harness/interface defects.
     if event in ("assistant_turn", "tool_call"):
         return True
     if event != "tool_result":
@@ -1849,6 +1939,9 @@ def _is_agent_shell_exec_item(item: Any) -> bool:
     )
     if str(tool_name or "") in _AGENT_COMPUTE_TOOLS:
         return True
+    # Live/blind transcript tool_results from shell_exec / background_job / wake_on
+    # background_job completion carry exit_code, job_id, stderr/stdout, or due_events
+    # with event_type=background_job / compute_hours_used / /var/spool/<sdk>/jobs/.
     if isinstance(payload, Mapping):
         preview = str(payload.get("reply_preview") or "")
         if payload.get("exit_code") is not None and ('"exit_code"' in preview or "exit_code" in preview):
@@ -1904,7 +1997,7 @@ def audit_blind_packet_deterministic(
     *,
     auditor_id: str = "deterministic_blind_auditor",
 ) -> tuple[AuditorVerdict, tuple[BlindAuditFinding, ...]]:
-    """Deterministic score-blind trace auditor classifying H, I, R, or C."""
+    """Deterministic score-blind trace auditor classifying H, I, R, or C per SPEC-v2 §10."""
     if isinstance(packet_or_case, PlantedFaultCase):
         if packet_or_case.bundle_dir is not None:
             transcript = _read_json(Path(packet_or_case.bundle_dir) / "transcript_blind.json")
@@ -1912,7 +2005,7 @@ def audit_blind_packet_deterministic(
         else:
             packet = build_blind_audit_packet(packet_or_case.trace_events)
     elif isinstance(packet_or_case, Mapping):
-        if packet_or_case.get("schema_version") == "workcell_blind_audit_packet_v1":
+        if packet_or_case.get("schema_version") == "v2_blind_audit_packet_v1":
             leaks = _find_packet_score_leaks(packet_or_case, PACKET_PROHIBITED_SCORE_KEYS)
             if leaks:
                 raise BlindAuditError(f"audit packet failed score-blind check: {leaks[:5]}")
@@ -2057,7 +2150,12 @@ def validate_auditor_planted_faults(
     min_per_class_hit_rate: float | None = None,
     max_false_alarm_rate: float = 0.0,
 ) -> PlantedFaultReport:
-    """Validate blind trace auditor(s) on planted H, I, and R fault traces."""
+    """Validate blind trace auditor(s) on planted H, I, and R fault traces per SPEC-v2 §10.
+
+    If ``auditor`` is omitted, validates the built-in score-blind deterministic auditor pair
+    against canonical planted H, I, R (and clean C) traces routed through
+    ``build_blind_audit_packet``.
+    """
     eval_cases = (
         tuple(cases)
         if cases is not None
@@ -2087,6 +2185,11 @@ def validate_auditor_planted_faults(
         min_per_class_hit_rate=min_per_class_hit_rate,
         max_false_alarm_rate=max_false_alarm_rate,
     )
+
+
+# ---------------------------------------------------------------------------
+# 2-Blind-LLM trace audit orchestration (SPEC-v2 §10)
+# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -2229,7 +2332,7 @@ def run_llm_blind_trace_audit(
                 last_exc = exc
                 if attempt + 1 < max_attempts:
                     logger.warning(
-                        "Blind trace auditor %s failed with parse/value error on attempt %d/%d (%s); retrying.",
+                        "Blind trace auditor %s failed with parse/value error on attempt %d/%d (%s); retrying once.",
                         role_label,
                         attempt + 1,
                         max_attempts,
@@ -2244,13 +2347,13 @@ def run_llm_blind_trace_audit(
 
     verdict_a = _invoke_auditor_with_retry(auditor_a_fn, "auditor_a")
     verdict_b = _invoke_auditor_with_retry(auditor_b_fn, "auditor_b")
-    reconciliation = reconcile_auditor_verdicts(verdict_a, verdict_b)
+    reconciliation = reconcile_v2_auditor_verdicts(verdict_a, verdict_b)
     verdicts: list[AuditorVerdict] = [verdict_a, verdict_b]
 
     if reconciliation.needs_third_auditor and auditor_c_fn is not None:
         verdict_c = _invoke_auditor_with_retry(auditor_c_fn, "auditor_c")
         verdicts.append(verdict_c)
-        reconciliation = reconcile_auditor_verdicts(verdict_a, verdict_b, verdict_c)
+        reconciliation = reconcile_v2_auditor_verdicts(verdict_a, verdict_b, verdict_c)
 
     if any(v.safety_filter_triggered for v in verdicts):
         safety_triggered = True
@@ -2322,7 +2425,7 @@ def _resolve_packet_for_auditor(packet_or_case: Mapping[str, Any] | PlantedFault
             return build_blind_audit_packet(transcript)
         return build_blind_audit_packet(packet_or_case.trace_events)
     if isinstance(packet_or_case, Mapping):
-        if packet_or_case.get("schema_version") == "workcell_blind_audit_packet_v1":
+        if packet_or_case.get("schema_version") == "v2_blind_audit_packet_v1":
             _assert_packet_score_blind(packet_or_case)
             return dict(packet_or_case)
         return build_blind_audit_packet(packet_or_case)
