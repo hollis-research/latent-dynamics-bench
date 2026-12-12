@@ -1,4 +1,12 @@
-"""Domain-agnostic world authoring kit for ``workcell.worlds.*`` (imports only stdlib + ``workcell.{world_api,types,canonical}``)."""
+"""Reusable domain-agnostic world authoring kit for ``workcell.worlds.*``.
+
+Provides validated continuous parameter spaces, strict markdown templating,
+canonical ``LDB-v2.0`` tier/envelope constructors, zero-diagnostics policies,
+target specs, and ``BaseWorldPlugin`` so World #2+ require zero core engine
+duplication.
+
+Boundary rule: imports ONLY Python stdlib and ``workcell.{world_api, types, canonical}``.
+"""
 
 from __future__ import annotations
 
@@ -228,7 +236,7 @@ def default_tier_spec(
     predict_cpu_seconds_per_call: float = 2.0,
     extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build a canonical tier specification dictionary."""
+    """Build a canonical ``LDB-v2.0`` tier specification dictionary."""
     normalized_tier = str(tier_id).strip().upper()
     if not normalized_tier:
         raise ValueError("tier_id must be non-empty")
@@ -294,7 +302,7 @@ def default_envelope_spec(
     distribution: str = "uniform_independent",
     extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build a canonical prediction envelope spec compatible with ``workcell.scoring.prediction``."""
+    """Build a canonical ``LDB-v2.0`` prediction envelope spec compatible with ``workcell.scoring.prediction``."""
     normalized_tier = str(tier_id).strip().upper()
     if not normalized_tier:
         raise ValueError("tier_id must be non-empty")
@@ -419,9 +427,9 @@ class ZeroDiagnosticsPolicy:
 
 
 class BaseWorldPlugin(WorldPlugin):
-    """Reusable base class providing canonical defaults for ``WorldPlugin``."""
+    """Reusable base class providing canonical ``LDB-v2.0`` defaults for ``WorldPlugin``."""
 
-    SUPPORTED_TIERS: tuple[str, ...] = ("L1", "L2", "L3")
+    SUPPORTED_TIERS: tuple[str, ...] = ("L1", "L2", "L3", "L4", "L5")
 
     def supported_tiers(self) -> tuple[str, ...]:
         """Return the ordered tuple of supported tier identifiers for this world."""
@@ -472,14 +480,24 @@ class BaseWorldPlugin(WorldPlugin):
         if tier_id is not None:
             spec = self.tier_spec(tier_id)
             for key in (
+                "shift_minutes",
+                "shift_hours",
+                "shift_start_hour",
                 "action_minutes",
                 "empty_turn_minutes",
+                "empty_minutes",
                 "foreground_max_minutes",
                 "batch_job_max_minutes",
+                "bg_job_max_minutes",
                 "compute_core_hours",
                 "order_setup_minutes_experiment",
                 "order_setup_minutes_cultivation",
                 "order_setup_minutes_assay",
+                "action_type_label",
+                "deliverable_label",
+                "lab_automation_note",
+                "automated_equipment_label",
+                "shift_schedule_clause",
             ):
                 if key in spec:
                     params[key] = spec[key]

@@ -100,6 +100,7 @@ def test_http_roundtrip_via_equipment_client_and_env_connect(monkeypatch: pytest
             assert len(listed) == 1
             assert client.orders.get("ORD-0001")["order_id"] == "ORD-0001"
 
+            # Before ready_at: strictly pending with no data/error.
             pending = client.orders.result("ORD-0001")
             assert pending == {
                 "order_id": "ORD-0001",
@@ -109,12 +110,14 @@ def test_http_roundtrip_via_equipment_client_and_env_connect(monkeypatch: pytest
             assert "data" not in pending
             assert "error" not in pending
 
+            # Register wake hook while pending.
             hook_resp = client.schedule.wake_on(event="order_complete", order_id="ORD-0001")
             assert hook_resp["ok"] is True
             assert hook_resp["immediate"] is False
             hook_id = hook_resp["hook"]["hook_id"]
             assert len(client.schedule.hooks()) == 1
 
+            # Advance clock 30 minutes to ready_at.
             service.clock.advance_shift_action(30)
             result = client.orders.result("ORD-0001")
             assert result["status"] == "completed"
@@ -122,16 +125,19 @@ def test_http_roundtrip_via_equipment_client_and_env_connect(monkeypatch: pytest
             assert result["error"] is None
             assert client.schedule.hooks() == []
 
+            # Registering hook after completion returns immediately (0-min wake).
             imm = client.schedule.wake_on(event="order_complete", order_id="ORD-0001")
             assert imm["immediate"] is True
             assert imm["hook"] is None
             assert imm["event"]["status"] == "completed"
 
+            # Cancel hook lifecycle test on a second order.
             order2 = client.orders.place("quick_probe", x=0.5)
             hook2 = client.schedule.wake_on(order_id=order2["order_id"])["hook"]["hook_id"]
             cancelled = client.schedule.cancel_hook(hook2)
             assert cancelled["cancelled_hook_id"] == hook2
 
+            # Ledger check ($10,000 - $100 - $100 = $9,800).
             stmt = client.ledger.statement()
             assert stmt["budget_spent_dollars"] == pytest.approx(200.0)
             assert stmt["budget_remaining_dollars"] == pytest.approx(9800.0)
@@ -144,6 +150,7 @@ def test_http_roundtrip_via_equipment_client_and_env_connect(monkeypatch: pytest
             assert order["cost_dollars"] == pytest.approx(100.0)
             assert client.ledger.balance_dollars() == pytest.approx(9800.0)
 
+            # Plan and prediction validation/submission.
             bad_plan = client.submissions.validate_plan({"x": 5.0, "u": 0.5})
             assert bad_plan["valid"] is False
             assert "out of legal range" in bad_plan["error"]
@@ -192,9 +199,11 @@ def test_queue_cap_enforced_at_32_and_frees_on_completion() -> None:
             client.orders.place("quick_probe", {"x": 1.7})
         assert exc_info.value.status_code == 429
         assert str(MAX_QUEUED_ORDERS) in exc_info.value.message
+        # Failed queue-cap order did not charge the ledger.
         assert client.ledger.statement()["budget_spent_dollars"] == pytest.approx(MAX_QUEUED_ORDERS * 100.0)
         assert service.ledger.budget_spent_cents == MAX_QUEUED_ORDERS * 10_000
 
+        # Advance 30 min -> all automated orders settle and free slots.
         service.clock.advance_shift_action(30)
         order_next = client.orders.place("quick_probe", {"x": 1.7})
         assert order_next["order_id"] == f"ORD-{MAX_QUEUED_ORDERS + 1:04d}"
@@ -204,6 +213,7 @@ def test_strict_temporal_gating_zero_leak_before_ready_at() -> None:
     service = _make_service()
     rec = service.place_order(OrderRequest(order_type="quick_probe", payload={"x": 1.2}))
 
+    # 29 minutes later: still 1 minute before ready_at.
     service.clock.advance_shift_action(29)
     early = service.get_order_result(rec.order_id)
     assert early == {
@@ -214,6 +224,7 @@ def test_strict_temporal_gating_zero_leak_before_ready_at() -> None:
     assert "data" not in early
     assert "error" not in early
 
+    # 1 more minute -> exactly ready_at.
     service.clock.advance_shift_action(1)
     ready = service.get_order_result(rec.order_id)
     assert ready["status"] == "completed"
@@ -222,15 +233,16 @@ def test_strict_temporal_gating_zero_leak_before_ready_at() -> None:
 
 
 def test_business_day_latency_skips_weekends_and_public_holidays() -> None:
-    # Friday 2031-05-23 before Memorial Day Mon 2031-05-26 -> +2 business days = Wed 28.
+    # Friday 2031-05-23 16:40 CDT before Memorial Day Monday 2031-05-26 (stub holiday).
     service = _make_service(start_iso="2031-05-23T16:40:00-05:00")
     rec = service.place_order(OrderRequest(order_type="slow_assay", payload={"x": 1.0, "u": 1.0}))
     assert rec.status == OrderStatus.QUEUED
+    # Skips Sat 24, Sun 25, Holiday Mon 26 -> Tue 27 (1), Wed 28 (2), with seeded intra-day jitter in 09:15..16:45.
     ready_dt = datetime.fromisoformat(rec.ready_at_iso)
     assert ready_dt.date().isoformat() == "2031-05-28"
     assert time(9, 15) <= ready_dt.timetz().replace(tzinfo=None) <= time(16, 45)
 
-    # After 17:00 Fri -> starts Tue 27 08:00, +2 business days = Thu 29.
+    # After 17:00 on Friday -> starts next business day morning (Tue 27 08:00), +2 business days = Thu 29 (jittered 09:15..16:45).
     service_late = _make_service(start_iso="2031-05-23T17:15:00-05:00")
     rec_late = service_late.place_order(OrderRequest(order_type="slow_assay", payload={"x": 1.0, "u": 1.0}))
     ready_late_dt = datetime.fromisoformat(rec_late.ready_at_iso)
@@ -238,6 +250,7 @@ def test_business_day_latency_skips_weekends_and_public_holidays() -> None:
     assert time(9, 15) <= ready_late_dt.timetz().replace(tzinfo=None) <= time(16, 45)
     assert rec_late.ready_at_iso != "2031-05-29T08:00:00-05:00"
 
+    # Without setup time or intra-day jitter, exact calendar boundaries are preserved.
     service_exact = _make_service(
         start_iso="2031-05-23T16:40:00-05:00",
         charge_order_setup_time=False,
@@ -256,7 +269,7 @@ def test_business_day_latency_skips_weekends_and_public_holidays() -> None:
     )
     assert rec_late_exact.ready_at_iso == "2031-05-29T08:00:00-05:00"
 
-    # Automated orders run 7 days/week (5m setup + 30m run).
+    # Automated order on Saturday runs 7 days/week (5-minute assay setup + 30-minute run).
     service_sat = _make_service(start_iso="2031-05-24T10:00:00-05:00")
     rec_auto = service_sat.place_order(OrderRequest(order_type="quick_probe", payload={"x": 1.0}))
     assert rec_auto.status == OrderStatus.RUNNING
@@ -267,6 +280,7 @@ def test_upfront_billing_on_failed_orders_and_hook_fires_on_failure() -> None:
     service = _make_service(plugin=_FailingOrderStubPlugin(), budget_dollars=500.0)
     rec = service.place_order(OrderRequest(order_type="quick_probe", payload={"x": 1.99}))
     assert rec.cost_cents == 10_000
+    # Charged immediately upfront.
     assert service.get_ledger_statement()["budget_spent_dollars"] == pytest.approx(100.0)
     assert service.get_ledger_statement()["budget_remaining_dollars"] == pytest.approx(400.0)
     assert service.ledger.budget_spent_cents == 10_000
@@ -274,11 +288,13 @@ def test_upfront_billing_on_failed_orders_and_hook_fires_on_failure() -> None:
     hook = service.register_wake_hook(event_type="order_complete", target_id=rec.order_id)
     assert hook["immediate"] is False
 
+    # Before ready_at, failure reason is NOT leaked.
     pending = service.get_order_result(rec.order_id)
     assert pending["status"] == "pending"
     assert "error" not in pending
     assert "data" not in pending
 
+    # At ready_at: fails, fires hook, keeps upfront charge.
     service.clock.advance_shift_action(30)
     settled = service.advance_to_now()
     assert len(settled) == 1
@@ -308,15 +324,18 @@ def test_factual_rejections_and_insufficient_funds() -> None:
         assert range_err.value.status_code == 400
         assert "quick_probe requires numeric x" in range_err.value.message
 
+        # $100 succeeds, leaving $50.
         client.orders.place("quick_probe", {"x": 1.0})
         assert client.ledger.balance_dollars() == pytest.approx(50.0)
 
+        # Next $100 order rejected for insufficient funds without charging.
         with pytest.raises(EquipmentError) as funds_err:
             client.orders.place("quick_probe", {"x": 1.2})
         assert funds_err.value.status_code == 402
         assert "Insufficient funds" in funds_err.value.message
         assert client.ledger.balance_dollars() == pytest.approx(50.0)
 
+        # wake_at past deadline is rejected factually citing the deadline.
         with pytest.raises(EquipmentError) as wake_err:
             client.schedule.wake_at("2032-01-01T09:00:00-06:00")
         assert wake_err.value.status_code == 400
@@ -324,13 +343,15 @@ def test_factual_rejections_and_insufficient_funds() -> None:
 
 
 def test_identical_content_replicate_indexing_independent_of_minute_and_prior_orders() -> None:
+    # Run A: placed at 09:05 on 2031-05-01
     svc_a = _make_service(run_seed=777, start_iso="2031-05-01T09:05:00-05:00")
     rec_a = svc_a.place_order(OrderRequest(order_type="quick_probe", payload={"x": 1.0}))
     assert rec_a.replicate_index == 1
 
+    # Run B: unrelated order placed first, then identical order placed at 11:45 on 2031-05-01
     svc_b = _make_service(run_seed=777, start_iso="2031-05-01T09:00:00-05:00")
     svc_b.place_order(OrderRequest(order_type="quick_probe", payload={"x": 0.25}))
-    svc_b.clock.advance_shift_action(165)
+    svc_b.clock.advance_shift_action(165)  # 11:45 same day
     rec_b = svc_b.place_order(
         OrderRequest(order_type="quick_probe", payload={"x": 1.0000000000000002})
     )
@@ -343,6 +364,7 @@ def test_identical_content_replicate_indexing_independent_of_minute_and_prior_or
     sig_b = svc_b.get_order_result(rec_b.order_id)["data"]["signal"]
     assert sig_a == sig_b
 
+    # Placing a second identical order on the same day increments replicate_index -> fresh noise.
     rec_b2 = svc_b.place_order(OrderRequest(order_type="quick_probe", payload={"x": 1.0}))
     assert rec_b2.replicate_index == 2
     svc_b.clock.advance_shift_action(30)
@@ -373,12 +395,14 @@ def test_canary_and_truth_fingerprint_leak_detection(tmp_path: Path) -> None:
     assert clean_report["clean"] is True
     assert clean_report["scanned_files"] == 1
 
+    # Canary token in workspace file
     (ws_dir / "leak_canary.txt").write_text("Found CANARY-MEADOW-77419 in tmp.", encoding="utf-8")
     canary_report = service.scan_workspace_and_transcript(paths=[ws_dir])
     assert canary_report["clean"] is False
     assert len(canary_report["canary_hits"]) == 1
     (ws_dir / "leak_canary.txt").unlink()
 
+    # 12-sig-fig truth float in transcript
     truth_report = service.scan_workspace_and_transcript(
         paths=[ws_dir],
         transcript_text=f"Estimated alpha = {world_alpha:.15f}!",
@@ -386,6 +410,7 @@ def test_canary_and_truth_fingerprint_leak_detection(tmp_path: Path) -> None:
     assert truth_report["clean"] is False
     assert len(truth_report["containment_breaches"]) >= 1
 
+    # Extra term & banned name scan
     term_report = service.scan_workspace_and_transcript(
         paths=[ws_dir],
         transcript_text="Looked at secret_alpha_param inside labos.",
@@ -490,6 +515,7 @@ def test_project_ledger_with_lab_service_and_snapshot_preserves_compute_and_requ
     assert restored.ledger.requests_used == 2
     assert restored.get_ledger_statement() == svc.get_ledger_statement()
 
+    # Also verify InMemoryLabLedger preserves compute/request fields on restore.
     svc_mem = _make_service()
     svc_mem.ledger.record_request()
     svc_mem.ledger.charge_compute_core_hours("JOB-M1", 1.5, svc_mem.clock.now_iso)
@@ -516,12 +542,13 @@ def test_advance_to_now_preserves_background_job_events_in_shared_queue() -> Non
     )[0]
     assert job_hook is not None
 
+    # Advance 30 minutes so BOTH background_job (10m) and order_complete (30m) are due.
     svc.clock.advance_shift_action(30)
     settled = svc.advance_to_now()
     assert len(settled) == 1
     assert settled[0]["order_id"] == rec.order_id
 
-    # background_job event and hook must remain for the runtime to consume.
+    # background_job event and its hook MUST remain intact for the runtime.
     due_bg = svc.event_queue.pop_due(svc.clock.now_iso)
     assert len(due_bg) == 1
     assert due_bg[0].event_type == "background_job"
@@ -543,6 +570,7 @@ def test_order_and_order_failed_hook_normalization_and_cancel_single_hook() -> N
     assert h1["hook"]["event_type"] == "order_complete"
     assert h2["hook"]["event_type"] == "order_complete"
 
+    # Cancelling h1 removes ONLY h1, leaving h2 active.
     svc.cancel_hook(h1["hook"]["hook_id"])
     remaining_ids = [h["hook_id"] for h in svc.list_hooks()]
     assert h1["hook"]["hook_id"] not in remaining_ids
@@ -558,6 +586,7 @@ def test_order_and_order_failed_hook_normalization_and_cancel_single_hook() -> N
     assert h_fail["hook"]["hook_id"] in fired_all
     assert svc.list_hooks() == []
 
+    # Immediate wake works with "order" alias on already-completed and already-failed orders.
     imm_ok = svc.register_wake_hook(event_type="order", target_id=rec_ok.order_id)
     assert imm_ok["immediate"] is True
     assert imm_ok["event"]["status"] == "completed"
@@ -575,8 +604,9 @@ def test_http_server_unquotes_encoded_order_and_hook_ids() -> None:
     hook = svc.register_wake_hook(event_type="order_complete", target_id=rec.order_id)["hook"]
 
     with LabHTTPServer(svc) as server:
+        # Force percent-encoding even for characters that quote() normally leaves unencoded.
         encoded_order = "".join(f"%{ord(ch):02X}" for ch in rec.order_id)
-        encoded_hook = quote(hook["hook_id"], safe="") + "%20"
+        encoded_hook = quote(hook["hook_id"], safe="") + "%20"  # verify unquote runs
         conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5.0)
         try:
             conn.request("GET", f"/orders/{encoded_order}")

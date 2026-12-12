@@ -1,5 +1,20 @@
 #!/usr/bin/env python3
-"""Supervised multi-run launcher with watchdog, ledger reconciliation, and snapshot resume."""
+"""Supervised multi-run launcher with automatic recovery for Latent Dynamics Bench (LDB).
+
+Manages N concurrent VM/container runs (e.g., 8 runs: 4 models x 2 tiers) launched via
+``scripts/run_o010_3model_ladder.py``. Provides purely transport/substrate-level recovery:
+  - Per-child stall watchdog (monitors ``harness/live_state.json``, ``live_stream.jsonl``,
+    ``decision_eval.json``, and child stdout/stderr log; skips stall-kill during offline scoring
+    or operator SpendReview pauses).
+  - Run-scoped orphaned ``qemu-system-*`` cleanup (matches exact ``run_dir`` path only).
+  - Run-scoped ``phase-spend.sqlite3`` pending/unknown/retry_hold reconciliation via the
+    sanctioned ``PhaseSpend.settle(...)`` API and OpenRouter ``/api/v1/generation?id=...``.
+  - Verified snapshot resume via ``workcell.snapshot.load_snapshot`` (or clean fresh relaunch
+    if failure occurred before Turn 1).
+  - Exponential backoff (15s, 30s, 60s, 120s, ...) up to ``--max-retries``.
+  - Live atomic ``batch_status.json`` reporting every run's PID, attempt count, status, turn,
+    hours, lab spend, API spend, and last recovery reason.
+"""
 
 from __future__ import annotations
 
@@ -34,17 +49,18 @@ from workcell.snapshot import SnapshotError, load_snapshot
 from workcell.spend import resolve_policy_ledger_path
 
 
-DEFAULT_LADDER_DIR = REPO_ROOT / "results" / "ldb_v1"
-DEFAULT_POLICY_PATH = DEFAULT_LADDER_DIR / "policy.json"
+DEFAULT_LADDER_DIR = REPO_ROOT / "results" / "phase2" / "o010-shiftwork" / "ladder"
+DEFAULT_POLICY_PATH = DEFAULT_LADDER_DIR / "o010-3model-policy.json"
 DEFAULT_OUTPUT_ROOT = DEFAULT_LADDER_DIR / "runs"
-DEFAULT_CHILD_SCRIPT = REPO_ROOT / "scripts" / "run_ldb_benchmark.py"
-DEFAULT_BENCHMARK_CHILD_SCRIPT = DEFAULT_CHILD_SCRIPT
+DEFAULT_CHILD_SCRIPT = REPO_ROOT / "scripts" / "run_o010_3model_ladder.py"
+DEFAULT_BENCHMARK_CHILD_SCRIPT = REPO_ROOT / "scripts" / "run_ldb_benchmark.py"
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_WORLD_ID = "bioreactor"
-VALID_TIERS: tuple[str, ...] = ("L1", "L2", "L3")
+VALID_TIERS: tuple[str, ...] = ("L1", "L2", "L3", "L4", "L5")
 VALID_MODES: tuple[str, ...] = ("benchmark", "dev")
 VALID_REASONING_EFFORTS: tuple[str, ...] = ("provider", "low", "medium", "high")
 DEFAULT_PROGRAM_THRESHOLD_USD = "150.00"
+DEFAULT_MAX_RETRIES = 12
 DEFAULT_NOT_FOUND_GRACE_SECONDS = 30.0
 DEFAULT_STALL_TIMEOUT_SECONDS = 1800.0
 DEFAULT_RUN_TIMEOUT_SECONDS = 28800.0
@@ -55,7 +71,7 @@ def _utc_now_iso() -> str:
 
 
 def normalize_tier_id(tier_id: str) -> str:
-    """Normalize tier identifiers to LDB names ('L1', 'L2', 'L3')."""
+    """Normalize tier identifiers to LDB names ('L1', 'L2', 'L3', 'L4'); rejects 'L1r2'."""
     upper = str(tier_id).strip().upper()
     if upper in VALID_TIERS:
         return upper
@@ -70,11 +86,11 @@ def build_run_id(
     backend: str = "vm",
     run_tag: str | None = None,
 ) -> str:
-    """Construct the canonical run_id for a benchmark run directory."""
+    """Construct the exact run_id used by ``scripts/run_o010_3model_ladder.py``."""
     norm_tier = normalize_tier_id(tier)
     raw_tag = str(run_tag or "").strip()
     tag_suffix = f"-{re.sub(r'[^a-zA-Z0-9._-]+', '-', raw_tag).strip('-')}" if raw_tag else ""
-    return f"ldb-{model}-{norm_tier.lower()}-seed{int(seed)}-{backend}{tag_suffix}"
+    return f"o010-{model}-{norm_tier.lower()}-seed{int(seed)}-{backend}{tag_suffix}"
 
 
 def write_json_atomic(path: Path, payload: Mapping[str, Any]) -> Path:
@@ -302,7 +318,7 @@ def reconcile_run_pending_holds(
     now_mono: float | None = None,
 ) -> list[dict[str, Any]]:
     """Reconcile any ``pending``/``unknown``/``retry_hold`` attempts belonging strictly to ``run_id`` via ``PhaseSpend.settle``."""
-    _ = dead_pids  # Retained for signature compatibility; owner death verified via OS probe.
+    _ = dead_pids  # Retained for signature compatibility; always verify owner death via OS probe.
     resolved_policy = Path(policy_path).expanduser().resolve()
     ledger_path = resolve_policy_ledger_path(resolved_policy)
     if not ledger_path.is_file():
@@ -731,7 +747,7 @@ class SupervisedBatchRunner:
         *,
         status_file: Path,
         batch_tag: str | None = None,
-        max_retries: int = 6,
+        max_retries: int = DEFAULT_MAX_RETRIES,
         stall_timeout_seconds: float = DEFAULT_STALL_TIMEOUT_SECONDS,
         run_timeout_seconds: float = DEFAULT_RUN_TIMEOUT_SECONDS,
         backoff_base_seconds: float = 15.0,
@@ -1029,6 +1045,23 @@ class SupervisedBatchRunner:
             state.updated_wall_iso = _utc_now_iso()
             return
 
+        if is_run_completed(state.spec.run_dir):
+            note = f"{reason}; run_already_completed"
+            state.status = "completed"
+            state.last_recovery_reason = note
+            state.recovery_history.append(
+                {
+                    "attempt": state.attempt,
+                    "reason": reason,
+                    "action": "completed_despite_nonzero_exit",
+                    "killed_qemu_pids": killed_qemu,
+                    "reconciled_attempts": reconciled,
+                    "wall_iso": _utc_now_iso(),
+                }
+            )
+            state.updated_wall_iso = _utc_now_iso()
+            return
+
         if state.retries_used >= state.max_retries:
             state.status = "failed"
             state.last_recovery_reason = f"{reason}; max_retries_exhausted({state.max_retries})"
@@ -1230,6 +1263,7 @@ class SupervisedBatchRunner:
                             self._launch_attempt(state, now_mono=now_mono, resume_dir=resume_dir)
                         continue
 
+                    # status == "running"
                     proc = state.proc
                     if proc is None:
                         continue
@@ -1240,12 +1274,33 @@ class SupervisedBatchRunner:
                         state.pid = None
                         self._close_proc_log(state)
                         self._refresh_telemetry(state, now_mono=now_mono)
-                        if rc == 0 and is_run_completed(state.spec.run_dir):
+                        if is_run_completed(state.spec.run_dir):
+                            if rc != 0:
+                                killed_qemu = cleanup_run_qemu_processes(state.spec.run_dir)
+                                log_path = state.spec.run_dir / "supervisor_child.log"
+                                try:
+                                    with log_path.open("a", encoding="utf-8") as log_fh:
+                                        log_fh.write(
+                                            f"\n=== SUPERVISOR NOTE ({_utc_now_iso()}): child exited rc={rc} "
+                                            f"but run_summary.json + eval artifacts are complete; marking completed ===\n"
+                                        )
+                                except OSError:
+                                    pass
+                                state.last_recovery_reason = f"completed_despite_nonzero_exit_rc_{rc}"
+                                state.recovery_history.append(
+                                    {
+                                        "attempt": state.attempt,
+                                        "reason": f"child_exited_rc_{rc}",
+                                        "action": "completed_despite_nonzero_exit",
+                                        "killed_qemu_pids": killed_qemu,
+                                        "wall_iso": _utc_now_iso(),
+                                    }
+                                )
                             state.status = "completed"
                             state.updated_wall_iso = _utc_now_iso()
                         else:
                             reason = f"child_exited_rc_{rc}"
-                            if rc == 0 and not is_run_completed(state.spec.run_dir):
+                            if rc == 0:
                                 summary_doc = _read_json_dict(state.spec.run_dir / "run_summary.json")
                                 if summary_doc and summary_doc.get("stop_reason") == "infrastructure_incident":
                                     reason = "child_exited_0_infrastructure_incident"
@@ -1551,7 +1606,7 @@ def load_batch_specs_from_args(args: argparse.Namespace) -> tuple[list[BatchRunS
         "status_file": status_file,
         "batch_tag": run_tag,
         "max_retries": int(
-            args.max_retries if args.max_retries is not None else spec_data.get("max_retries", 6)
+            args.max_retries if args.max_retries is not None else spec_data.get("max_retries", DEFAULT_MAX_RETRIES)
         ),
         "stall_timeout_seconds": float(
             args.stall_timeout_seconds
@@ -1613,12 +1668,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--models",
         default=None,
-        help="Comma-separated model aliases",
+        help="Comma-separated model aliases (e.g. sonnet-5.5,neon,sol,qwen4-35b)",
     )
     parser.add_argument(
         "--tiers",
         default=None,
-        help="Comma-separated tier IDs (e.g. L1,L2,L3; default: L1,L2)",
+        help="Comma-separated tier IDs (e.g. L1,L2,L3,L4; default: L1,L2)",
     )
     parser.add_argument("--seed", type=int, default=None, help="Single world seed (default: 1003)")
     parser.add_argument(
@@ -1632,12 +1687,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Evaluation mode forwarded to child runner ('benchmark' or 'dev'; default: benchmark for built-in runner)",
     )
-    parser.add_argument("--run-tag", default=None, help="Optional run tag suffix")
+    parser.add_argument("--run-tag", default=None, help="Optional run tag suffix (e.g. v2)")
     parser.add_argument("--backend", choices=("vm", "container"), default=None, help="Workstation backend (default: vm)")
     parser.add_argument("--policy", default=None, help="Phase spend policy JSON path")
     parser.add_argument("--output-root", default=None, help="Output root for run directories")
     parser.add_argument("--status-file", default=None, help="Path to write live atomic batch_status.json")
-    parser.add_argument("--child-script", default=None, help="Runner script path (default: run_ldb_benchmark.py)")
+    parser.add_argument("--child-script", default=None, help="Runner script path (default: run_o010_3model_ladder.py)")
     parser.add_argument("--vm-vcpus", type=int, default=None, help="VM guest vCPUs (default: 2)")
     parser.add_argument("--vm-memory-mb", type=int, default=None, help="VM guest RAM MB (default: 2048)")
     parser.add_argument("--stream-liveness-seconds", type=float, default=None, help="OpenRouter stream liveness timeout (default: 300.0)")
@@ -1667,7 +1722,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_false",
         help="Disable required thought_process argument (default)",
     )
-    parser.add_argument("--max-retries", type=int, default=None, help="Max auto-recovery retries per run (default: 6)")
+    parser.add_argument(
+        "--max-retries",
+        type=int,
+        default=None,
+        help=f"Max auto-recovery retries per run (default: {DEFAULT_MAX_RETRIES})",
+    )
     parser.add_argument(
         "--stall-timeout-seconds",
         type=float,
@@ -1684,7 +1744,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--compaction-trigger-tokens",
         type=int,
         default=None,
-        help="Optional context compaction trigger threshold in prompt tokens forwarded to child runner",
+        help="Optional context compaction trigger threshold in prompt tokens forwarded to child runner (e.g. 80000 for L4/L5)",
     )
     parser.add_argument(
         "--enable-llm-blind-audit",

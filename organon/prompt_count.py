@@ -1,4 +1,9 @@
-"""Count wire prompt tokens across LM Studio and hosted provider templates."""
+"""Count model input from the same wire messages, tool schema and serving template.
+
+LM Studio exposes applyPromptTemplate and countTokens on its SDK websocket. An
+ordinary OpenAI-compatible URL alone does not imply this protocol is supported.
+Hosted reference encodings must be qualified against the pinned provider.
+"""
 
 from __future__ import annotations
 
@@ -142,7 +147,9 @@ def _inkling_history(messages: list[dict]) -> dict:
             if parts[0]["name"] is None:
                 del parts[0]["name"]
         elif role in {"user", "system", "assistant"}:
-            # OpenAI adapter injects reasoning delimiters into template; prefill appends raw text.
+            # The OpenAI adapter synthesizes the configured reasoning delimiters
+            # before handing history to the native template. For a final
+            # assistant prefill its renderer appends this text directly.
             reasoning = message.get("reasoning_content") or message.get("reasoning")
             if role == "assistant" and reasoning:
                 parts.append(
@@ -216,7 +223,8 @@ def _inkling_count(payload: dict, base_url: str) -> int:
         [] if payload.get("tool_choice") == "none" else payload.get("tools", [])
     )
     scheme = "wss" if url.scheme == "https" else "ws"
-    # Bypass SDK's 64 KiB inbound websocket cap during full-context template rendering.
+    # The high-level Python SDK's 64 KiB inbound websocket limit disconnects
+    # during full-context template rendering. The two RPCs use its wire format.
     with connect(
         f"{scheme}://{url.netloc}/llm",
         open_timeout=10,
@@ -263,7 +271,8 @@ def _inkling_count(payload: dict, base_url: str) -> int:
 
 @lru_cache(maxsize=2)
 def _flash41_tokenizer_json(tokenizer_path: str) -> str:
-    # DeepSeek V4.1 MIT tokenizer (deepseek-ai/deepseek-recipe rev 935817c66f5d).
+    # Official MIT-licensed tokenizer from deepseek-ai/deepseek-recipe,
+    # revision 935817c66f5d6e64838f419692545f06787e485f, static/tokenizers/v41.
     data = Path(tokenizer_path).read_bytes()
     if hashlib.sha256(data).hexdigest() != _FLASH41_TOKENIZER_SHA256:
         raise PromptCountUnavailable("DeepSeek V4.1 tokenizer checksum does not match")
@@ -292,7 +301,9 @@ _FLASH41_BOS = "<｜begin▁of▁sentence｜>"
 
 
 def _assistant_bos_delta(rendered, tokenizer_path: str) -> int:
-    # Pinned route treats literal BOS inside reasoning/compute spans as a special token.
+    # The pinned route recognizes a literal BOS in assistant reasoning and
+    # compute expressions. The creator treats it as ordinary text. Its
+    # structural ranges distinguish actual field delimiters from quoted text.
     delta = 0
     in_compute = False
     ranges = rendered.special_ranges
@@ -309,20 +320,25 @@ def _assistant_bos_delta(rendered, tokenizer_path: str) -> int:
         if eligible and _FLASH41_BOS in span:
             plain = _flash41_plain_tokenizer(tokenizer_path)
             parts = span.split(_FLASH41_BOS)
-            # Keep boundaries split so whitespace/punctuation cannot merge with the marker.
+            # Boundaries matter: whitespace and punctuation can otherwise merge
+            # with the marker, producing different deltas in different contexts.
             provider_count = sum(len(plain.encode(part)) for part in parts) + len(parts) - 1
             delta += provider_count - len(plain.encode(span))
     return delta
 
 
 def _router_schema_numbers(value):
-    # OpenRouter normalizes integral floats in schemas (1.0 -> 1) before forwarding.
+    # OpenRouter parses and reserializes JSON before forwarding it. Integral
+    # numbers in schemas reach the upstream model as 1, even for input 1.0.
+    # Historical function arguments have a separate, upstream parse below.
     if isinstance(value, dict):
         return {k: _router_schema_numbers(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_router_schema_numbers(v) for v in value]
     if type(value) is int and value == 2**63 - 1:
-        # Node.js JSON round-trip rounds 2**63 - 1 to 9223372036854776000.
+        # V1 configure_experiment.episode_seed.maximum is 2**63 - 1; Node.js
+        # JSON.parse -> JSON.stringify rounds it to 9223372036854776000 (same
+        # DeepSeek V4.1 Flash token length as 2**63 - 1).
         return 9223372036854776000
     if type(value) in {int, float} and abs(value) > 2**53 - 1:
         raise PromptCountUnavailable("Unverified out-of-range number in tool schema")
@@ -341,7 +357,8 @@ def _deepinfra_number(text: str) -> int | float:
         if -(2**63) <= value < 2**64:
             return -0.0 if text == "-0" else value
 
-    # serde_json accumulates u64 before binary64: dropped integer digits shift exponent.
+    # serde_json accumulates a u64 before converting to binary64. Dropped
+    # integer digits shift the decimal point; dropped fractional digits do not.
     significand = 0
     exponent = 0
     for index, digit in enumerate(integer):
@@ -382,6 +399,7 @@ def _deepinfra_number(text: str) -> int | float:
 
 def _deepinfra_arguments(arguments: str) -> str:
     """Normalize the numeric values of parsed argument objects for counting only."""
+    # Other JSON roots and malformed objects are rendered as literal text.
     if not arguments.lstrip().startswith("{"):
         return arguments
     changed = False
@@ -424,7 +442,8 @@ def _deepinfra_arguments(arguments: str) -> str:
             "Unverified duplicate keys in hosted tool arguments"
         )
 
-    # Above serde_json's depth limit (128), renderer falls back to raw text.
+    # Above serde_json's default nesting limit the renderer may use the raw
+    # argument string, so reserializing it would count different literal text.
     pending = [(parsed, 1)]
     while pending:
         container, depth = pending.pop()
@@ -440,7 +459,7 @@ def _deepinfra_arguments(arguments: str) -> str:
     try:
         rendered.encode("utf-8")
     except UnicodeEncodeError:
-        return arguments
+        return arguments  # Unpaired surrogates also select the literal fallback.
     return rendered
 
 

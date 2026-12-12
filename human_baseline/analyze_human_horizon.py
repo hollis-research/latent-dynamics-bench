@@ -1,5 +1,22 @@
 #!/usr/bin/env python3
-"""METR human expert time-horizon analysis for LDB v1 (Bioreactor L1–L3)."""
+"""METR Human Expert Time-Horizon Analysis for LDB v1 (Bioreactor rev 2, L1-L3).
+
+Reads structured JSON or CSV expert elicitation responses, aggregates decomposed
+subtask (p10, p50, p90) active-hour estimates via seeded log-normal Monte Carlo
+convolution, computes per-tier geometric means with exact Student-t log-normal
+95% CIs, quantifies inter-rater agreement (ICC(2,1), ICC(2,k), ICC(3,1), IQR),
+and fits the METR logistic success-vs-log-horizon curve (T_50 and T_80) for any
+AI model given its L1-L3 pass/score profile.
+
+Usage:
+    # Generate a ready-to-fill JSON template
+    uv run python human_baseline/analyze_human_horizon.py --generate-template
+
+    # Analyze expert responses and fit model time horizons
+    uv run python human_baseline/analyze_human_horizon.py responses.json \\
+        --model-scores '{"Frontier-A": {"L1": 0.90, "L2": 0.55, "L3": 0.15}}' \\
+        --json-out summary.json
+"""
 
 from __future__ import annotations
 
@@ -35,11 +52,16 @@ LN_4: float = math.log(4.0)
 DEFAULT_PRIOR_BETA: float = 1.5  # Typical METR logistic slope in ln(hours)
 
 
+# ---------------------------------------------------------------------------
+# Template generation & data loading (JSON + CSV)
+# ---------------------------------------------------------------------------
+
+
 def build_responses_template() -> dict[str, Any]:
     """Return a clean, self-documenting JSON template for expert responses."""
     return {
         "schema_version": "1.0",
-        "benchmark": "Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)",
+        "benchmark": "LDB v1 · Bioreactor (rev 2, L1-L3)",
         "world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
         "seed_hygiene": "DEV_SEEDS (1001-1010) visible artifacts only; zero VAL/SEALED exposure",
         "units": {
@@ -158,7 +180,14 @@ def _validate_quantile_triplet(
 
 
 def load_expert_responses(path: str | Path) -> dict[str, Any]:
-    """Load expert responses from JSON or tidy CSV (expert_id,tier,subtask,p10,p50,p90)."""
+    """Load expert responses from either a JSON file or a tidy CSV file.
+
+    Supported CSV columns:
+      ``expert_id,tier,subtask,p10,p50,p90``
+    where ``subtask`` is one of ``SUBTASKS``, ``"total"`` (tier total without
+    decomposition), ``"holistic_total_hours"``, ``"real_world_calendar_weeks"``,
+    ``"expected_human_d_recipe"``, or ``"expected_human_p"``.
+    """
     src = Path(path)
     if not src.exists():
         raise FileNotFoundError(f"Responses file not found: {src}")
@@ -212,11 +241,16 @@ def load_expert_responses(path: str | Path) -> dict[str, Any]:
             raise ValueError(f"{src}: CSV contained zero data rows")
         return {
             "schema_version": "1.0-csv",
-            "benchmark": "Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)",
+            "benchmark": "LDB v1 · Bioreactor (rev 2, L1-L3)",
             "experts": list(experts_by_id.values()),
         }
 
     raise ValueError(f"Unsupported file extension {suffix!r}; use .json or .csv")
+
+
+# ---------------------------------------------------------------------------
+# Subtask log-normal convolution & summary statistics
+# ---------------------------------------------------------------------------
 
 
 def _stable_seed(base_seed: int, expert_id: str, tier: str) -> int:
@@ -231,7 +265,12 @@ def convolve_lognormal_subtasks(
     seed: int = 42,
     context: str = "subtasks",
 ) -> dict[str, float]:
-    """Convolve independent log-normal subtask estimates into total (p10, p50, p90)."""
+    """Convolve independent log-normal subtask estimates into total (p10, p50, p90).
+
+    Each subtask ``k`` is parameterized from ``(p10_k, p50_k, p90_k)`` as:
+      ``mu_k = ln(p50_k)``,
+      ``sigma_k = (ln(p90_k) - ln(p10_k)) / (2 * z_0.90)``.
+    """
     if not subtasks:
         raise ValueError(f"{context}: subtasks mapping cannot be empty")
     if n_draws < 100:
@@ -323,7 +362,12 @@ def geometric_mean_with_lognormal_ci(
 
 
 def compute_icc(matrix: np.ndarray) -> dict[str, float | int | None]:
-    """Compute Shrout-Fleiss / McGraw-Wong ICCs on a (n_targets, n_raters) matrix."""
+    """Compute Shrout-Fleiss / McGraw-Wong ICCs on a ``(n_targets, n_raters)`` matrix.
+
+    Rows correspond to targets (e.g. tiers ``L1, L2, L3``) and columns to raters
+    (experts), typically measured on ``ln(hours)`` so multiplicative rater scale
+    differences are additive.
+    """
     y = np.asarray(matrix, dtype=np.float64)
     if y.ndim != 2:
         raise ValueError(f"Expected 2D matrix, got shape {y.shape}")
@@ -368,6 +412,11 @@ def compute_icc(matrix: np.ndarray) -> dict[str, float | int | None]:
         "icc_3_1": _safe_div(msr - mse, denom_3_1),
         "icc_3_k": _safe_div(msr - mse, denom_3_k),
     }
+
+
+# ---------------------------------------------------------------------------
+# METR logistic success-vs-log-horizon fit (T_50 and T_80)
+# ---------------------------------------------------------------------------
 
 
 def _sigmoid(x: np.ndarray) -> np.ndarray:
@@ -447,9 +496,11 @@ def _is_quasi_separated(log_h: np.ndarray, y: np.ndarray) -> bool:
     n_interior = int(np.sum((y_ord > 1e-9) & (y_ord < 1.0 - 1e-9)))
     if n_interior >= 2:
         return False
-    # Monotonic separation drives unregularized MLE beta -> +inf.
+    # If all points are 0 or 1, or only 1 interior point with 1s before and 0s after,
+    # unregularized binomial MLE can drive beta -> +inf.
     if n_interior == 0:
         return True
+    # Single interior point: check if everything left is 1 and everything right is 0
     idx = int(np.where((y_ord > 1e-9) & (y_ord < 1.0 - 1e-9))[0][0])
     left_all_one = bool(np.all(y_ord[:idx] >= 1.0 - 1e-9)) if idx > 0 else True
     right_all_zero = bool(np.all(y_ord[idx + 1 :] <= 1e-9)) if idx + 1 < len(y_ord) else True
@@ -475,7 +526,9 @@ def _fit_logistic_core(
         beta = math.exp(ln_beta)
         z = -beta * (log_h - ln_t50)
         p = _sigmoid(z)
+        # Stable binomial negative log-likelihood: w * (softplus(z) - y * z)
         nll = float(np.sum(w * (np.logaddexp(0.0, z) - y * z)))
+        # Gradient wrt z: w * (p - y)
         dz = w * (p - y)
         d_ln_t50 = float(np.sum(dz * beta))
         d_ln_beta = float(np.sum(dz * (-beta * (log_h - ln_t50))))
@@ -525,7 +578,13 @@ def fit_metr_logistic_horizon(
     bootstrap_n: int = 1000,
     seed: int = 42,
 ) -> dict[str, Any]:
-    """Fit P(success|h) = sigmoid(-beta*(ln h - ln T_50)) and compute T_50, T_80."""
+    """Fit METR logistic success-vs-log-horizon curve and compute ``T_50`` & ``T_80``.
+
+    Model:
+        ``P(success | h) = 1 / (1 + exp(beta * (ln(h) - ln(T_50))))``, ``beta > 0``.
+    Consequently:
+        ``T_80 = T_50 * exp(-ln(4) / beta) < T_50``.
+    """
     tiers = [t for t in TIERS if t in tier_hours]
     if len(tiers) < 2:
         tiers = sorted(tier_hours.keys(), key=lambda k: float(tier_hours[k]))
@@ -547,6 +606,7 @@ def fit_metr_logistic_horizon(
 
     tier_pass_rates = {t: float(val) for t, val in zip(tiers, y)}
 
+    # Check ceiling / floor saturation
     if bool(np.all(y >= 1.0 - 1e-9)):
         return {
             "status": "censored_above",
@@ -595,6 +655,7 @@ def fit_metr_logistic_horizon(
     pred = _sigmoid(-beta * (log_h - ln_t50))
     brier = float(np.average((pred - y) ** 2, weights=w))
 
+    # Optional Monte Carlo CI propagation across human-horizon log-SE uncertainty
     t50_ci95: list[float] | None = None
     t80_ci95: list[float] | None = None
     if tier_log_se is not None and bootstrap_n > 0:
@@ -636,6 +697,11 @@ def fit_metr_logistic_horizon(
         "reg_strength": float(effective_reg),
         "non_monotonic_warning": non_monotonic,
     }
+
+
+# ---------------------------------------------------------------------------
+# Full cohort analysis pipeline
+# ---------------------------------------------------------------------------
 
 
 def analyze_human_horizon(
@@ -771,6 +837,7 @@ def analyze_human_horizon(
         if all(t in expert_log_by_tier for t in TIERS):
             complete_expert_log_rows.append([expert_log_by_tier[t] for t in TIERS])
 
+    # Aggregate per-tier stats
     tier_summaries: dict[str, Any] = {}
     tier_gm_hours: dict[str, float] = {}
     tier_log_se: dict[str, float | None] = {}
@@ -867,8 +934,9 @@ def analyze_human_horizon(
             "prob_d_recipe_ge_80": prob80_summary,
         }
 
+    # Inter-rater agreement: (n_tiers x n_complete_experts) on ln(hours)
     if len(complete_expert_log_rows) >= 2:
-        # (n_tiers, k_experts) log-hours matrix
+        # shape (3 tiers, k experts)
         log_matrix = np.asarray(complete_expert_log_rows, dtype=np.float64).T
         icc_stats = compute_icc(log_matrix)
     else:
@@ -881,6 +949,7 @@ def analyze_human_horizon(
             "icc_3_k": None,
         }
 
+    # Realism summary if present
     realism_buckets: dict[str, list[float]] = {}
     for expert in experts_raw:
         rr = expert.get("realism_ratings_1_to_5")
@@ -893,6 +962,7 @@ def analyze_human_horizon(
         for k, vs in realism_buckets.items()
     }
 
+    # Model METR logistic horizon fits
     model_horizons: dict[str, Any] = {}
     if model_scores:
         for model_name, score_profile in model_scores.items():
@@ -906,7 +976,7 @@ def analyze_human_horizon(
             )
 
     return {
-        "benchmark": responses.get("benchmark", "Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)"),
+        "benchmark": responses.get("benchmark", "LDB v1 · Bioreactor (rev 2, L1-L3)"),
         "aggregation": aggregation,
         "n_experts_total": len(experts_raw),
         "tiers": tier_summaries,
@@ -919,6 +989,11 @@ def analyze_human_horizon(
         "model_horizons": model_horizons,
         "per_expert": per_expert_records,
     }
+
+
+# ---------------------------------------------------------------------------
+# Formatting & CLI
+# ---------------------------------------------------------------------------
 
 
 def format_markdown_report(summary: Mapping[str, Any]) -> str:
@@ -1013,6 +1088,7 @@ def _load_model_scores_arg(raw: str) -> dict[str, dict[str, Any]]:
         data = json.loads(raw)
     if not isinstance(data, dict):
         raise ValueError("--model-scores must be a JSON object mapping model_name -> {L1, L2, L3}")
+    # Convenience: allow passing a single {"L1": ..., "L2": ..., "L3": ...} dict
     if set(data.keys()).issubset(set(TIERS)):
         return {"model": data}
     return data

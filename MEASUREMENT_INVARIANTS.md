@@ -1,4 +1,4 @@
-# Latent Dynamics Bench measurement invariants
+# ORGANON measurement invariants
 
 These invariants govern every scored `benchmark` run. They protect measurement
 validity even when a change would make agents more successful or produce more
@@ -85,10 +85,10 @@ attractive scores.
     is lossy: the hidden field reaches the sensors as a loud slow envelope and as
     sidebands the lattice attenuates to the transducer noise floor. The sensors
     therefore show unmistakably *that* a second layer is present and how hard it
-    pushes, while *what it is made of* sits at the noise floor. Direct
-    measurement showed that recovering the composition without an
-    instrument does not cost tens to hundreds of averaged records:
-    an apparent barrier rested on a periodogram — peak-picking against a per-line
+    pushes, while *what it is made of* sits at the noise floor. This invariant
+    previously went on to claim that recovering the composition without an
+    instrument cost tens to hundreds of averaged records. That was measured and
+    is false. It rested on a periodogram — peak-picking against a per-line
     threshold — which is a weak estimator, and the Cramér–Rao bound over every
     generator parameter jointly says a campaign that drives inside the hidden
     band pins each mode frequency to about 0.01 per cent from a single pass of
@@ -333,11 +333,11 @@ Any proposed benchmark-mode exception requires an explicit methodology decision 
 new regression coverage demonstrating that it measures substrate correctness rather
 than installing the behavior under study.
 
-## Benchmark v1 rules
+## v1 amendments (PI, approved direction from Lead Researcher, 2026-12-03)
 
-These rules apply to Latent Dynamics Bench v1 scored runs. The core invariants above are otherwise unchanged.
+These apply to ORGANON v1 scored runs (research/SPEC-v1.md). The invariants above are otherwise unchanged.
 
 - **A1, amending 1 and 9: terminal submission window.** At every research stop, including a declared finish, every entrant receives the same fixed final-submission request. It may submit, replace, validate or read, within up to three requests, and the window ends at the first accepted submission. This is a uniform terminal disposition, disclosed on the rule card. It offers a submission and never requires one, and it carries no advice about content. It is not a development-mode recovery prompt.
 - **A2, amending 2 and 5: no declaration wipe and no scheduled wipes in v1.** A declared finish freezes the standing submission immediately. Budget-fraction wipes are removed from the scored condition. Context compaction under invariant 5 remains the continuity mechanism, with its fixed neutral handoff request. A paired wipe study is a separate future condition.
-- **A3, superseding 10 for v1: generated tokens are reported, not charged to the lab account.** Lab and inference accounts are separate. There is no inference cap. Per-draw dollar thresholds pause the draw for owner review, invisibly to the entrant; they never stop or score a draw. Every generated and reasoning token is still recorded once.
+- **A3, superseding 10 for v1: generated tokens are reported, not charged to the lab account.** Lab and inference accounts are separate (D8). There is no inference cap. Per-draw dollar thresholds pause the draw for owner review, invisibly to the entrant; they never stop or score a draw (Lead Researcher, 2026-12-03). Every generated and reasoning token is still recorded once.
 - **A4, extending 3 and 28: action fees and the request allowance.** Every entrant pays the same posted per-call fees and empty-turn fee and has the same request allowance. Both are disclosed as facts on the rule card and in the status line. They are prices and stop rules, not advice.

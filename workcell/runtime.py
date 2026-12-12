@@ -1,4 +1,4 @@
-"""Shift-clocked research runtime, tool router, compaction, and final window."""
+"""Shift-clocked v2 research runtime, tool router, compaction, and final window."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ from organon.labos.runtime_primitives import (
     run_compaction_handoff,
 )
 
-from .clock import ClockError, SimulatedClock
+from .clock import ClockError, SimulatedClock, resolve_clock_timing
 from .events import EventError, EventQueue, HookRegistry
 from .scoring.prediction import (
     MAX_CPU_SECONDS_PER_CALL,
@@ -64,9 +64,9 @@ from .snapshot import (
     save_snapshot,
 )
 from .spend import (
-    DEFAULT_DRAW_THRESHOLD_USD,
-    DEFAULT_PROGRAM_ID,
-    DEFAULT_PROGRAM_THRESHOLD_USD,
+    O010_DRAW_THRESHOLD_USD,
+    O010_PROGRAM_ID,
+    O010_PROGRAM_THRESHOLD_USD,
     PhaseSpend,
     PhaseSpendError,
     SpendReview,
@@ -104,7 +104,7 @@ DEFAULT_BATCH_JOB_MAX_MINUTES = 30
 DEFAULT_COMPUTE_CORE_HOURS = 2.0
 DEFAULT_ORDER_SETUP_MINUTES_CULTIVATION = 10
 DEFAULT_ORDER_SETUP_MINUTES_ASSAY = 5
-DEFAULT_HANDOFF_TOKEN_CAP = 12_000
+DEFAULT_V2_HANDOFF_TOKEN_CAP = 12_000
 DEFAULT_SNAPSHOT_EVERY_N_TURNS = 15
 DEFAULT_BG_JOB_HEARTBEAT_SECONDS = 30.0
 MAX_COMPACTION_EMPTY_RETRIES = 2
@@ -152,11 +152,11 @@ OPERATING_NOTES_RAW_TEMPLATE = """You are the process development agent for Auto
 
 **Your two systems.** Your workstation is a Linux machine with a shell, Python, your files and the `{{sdk.package_name}}` library. The lab system takes your orders, returns results and keeps your ledger. The equipment manual and the library reference are in `notepad/` (`notepad/equipment_manual.md` and `notepad/sdk_reference.md`).
 
-**Time.** Every time you see is {{company.name}} site time, {{site.timezone}}. You work 09:00 to 13:00 each day, seven days a week, until your allocated hours run out.
+**Time.** Every time you see is {{company.name}} site time, {{site.timezone}}. You work {{shift.schedule_clause}}, seven days a week, until your allocated hours run out.
 
 - A reply in which you take one or more actions uses {{time.action_minutes}} minutes of your allocation, however many actions it contains.
 - A reply with no action uses {{time.empty_minutes}} minutes.
-- Placing a cultivation order uses {{order.cultivation_setup_minutes}} minutes of your allocation, and placing an assay or calibration order uses {{order.assay_setup_minutes}} minutes; checking status uses none.
+- Placing {{order.action_phrase}} uses {{order.cultivation_setup_minutes}} minutes of your allocation, and placing an assay or calibration order uses {{order.assay_setup_minutes}} minutes; checking status uses none.
 - A command you run also uses its running time, rounded up to the minute. A command that is still running when your shift ends finishes, and you resume at the start of your next shift.
 - Waiting uses none of your time. You can end your shift, set a wake time, or ask to be woken when a result arrives.
 - You cannot wait past the end of a shift with `sleep`; use the wake tools.
@@ -168,7 +168,7 @@ OPERATING_NOTES_RAW_TEMPLATE = """You are the process development agent for Auto
 
 Today's shift and your allocated hours are different clocks. When your allocated hours reach zero, the work order closes, whatever time is left in the shift.
 
-**The lab.** Automated vessels run every day. The analytical team works Monday to Friday, except site holidays.
+**The lab.** {{lab.automation_note}}
 
 - An order that costs more than your remaining budget is refused.
 - A run or assay that fails is still billed.
@@ -179,7 +179,7 @@ Today's shift and your allocated hours are different clocks. When your allocated
 
 **Working memory.** Your conversation holds about {{context.tokens}} tokens. When it is nearly full, you will be asked to write yourself a note of up to {{context.note_tokens}} tokens. The conversation is then cleared, and you continue from your note, the work order and your files. Keep anything you will need later in your files.
 
-**Deliverables.** Submit the production recipe with `submit_decision` and the forecasting model with `submit_predictor`. Each has a validation tool that costs nothing. You can replace either one at any time, and the last valid submission is the one that stands.
+**Deliverables.** Submit the {{deliverables.decision_label}} with `submit_decision` and the forecasting model with `submit_predictor`. Each has a validation tool that costs nothing. You can replace either one at any time, and the last valid submission is the one that stands.
 
 The work order closes when your allocated hours are used up, when the deadline arrives, or when you declare the work finished. After it closes you get up to three more replies. In them you can read files and validate or submit deliverables, but you cannot run commands or place orders."""
 
@@ -212,7 +212,7 @@ def _build_visible_compaction_handoff_message(
     *,
     site_time_long: str,
 ) -> str:
-    """Build the neutral handoff wrapper without run ids, hashes, or message counts."""
+    """Build the exact PI-specified handoff wrapper without run ids, hashes, or message counts."""
     wrapper = f"Your note from before the checkpoint (written {site_time_long}):"
     if handoff_text is not None and handoff_text.strip():
         return f"{wrapper}\n\n{handoff_text.strip()}"
@@ -307,6 +307,99 @@ def _is_truncated_empty_reply(result: Any) -> bool:
     return _extract_finish_reason(result) in {"length", "max_tokens", "max_output_tokens"}
 
 
+def _resolve_world_notes_params(
+    world_plugin: WorldPlugin | None,
+    spec: Mapping[str, Any],
+) -> Mapping[str, Any]:
+    """Fetch optional ``operating_notes_params`` from ``world_plugin`` safely."""
+    if world_plugin is None:
+        return {}
+    notes_fn = getattr(world_plugin, "operating_notes_params", None)
+    if not callable(notes_fn):
+        return {}
+    try:
+        tier_id_arg = spec.get("tier_id") if isinstance(spec, Mapping) else None
+        raw_notes = notes_fn(tier_id_arg) if tier_id_arg is not None else notes_fn()
+    except TypeError:
+        raw_notes = notes_fn()
+    return raw_notes if isinstance(raw_notes, Mapping) else {}
+
+
+def _resolve_shift_minutes_value(
+    spec: Mapping[str, Any],
+    notes_params: Mapping[str, Any],
+    *,
+    shift_minutes: int | None = None,
+    shift_hours: float | None = None,
+) -> int:
+    if shift_minutes is not None:
+        return int(shift_minutes)
+    if shift_hours is not None:
+        return int(round(float(shift_hours) * 60))
+    for src in (spec, notes_params):
+        if src.get("shift_minutes") is not None:
+            return int(src["shift_minutes"])
+        if src.get("shift_hours") is not None:
+            return int(round(float(src["shift_hours"]) * 60))
+    return 240
+
+
+def _format_shift_hours_scalar(shift_minutes: int) -> str:
+    if shift_minutes % 60 == 0:
+        return str(shift_minutes // 60)
+    return f"{shift_minutes / 60.0:g}"
+
+
+def _resolve_shift_schedule_clause(
+    spec: Mapping[str, Any],
+    notes_params: Mapping[str, Any],
+    *,
+    shift_minutes: int | None = None,
+    shift_hours: float | None = None,
+    shift_start_hour: int | None = None,
+) -> tuple[int, str]:
+    resolved_minutes = _resolve_shift_minutes_value(
+        spec,
+        notes_params,
+        shift_minutes=shift_minutes,
+        shift_hours=shift_hours,
+    )
+    if shift_start_hour is not None:
+        resolved_start = int(shift_start_hour)
+    elif spec.get("shift_start_hour") is not None:
+        resolved_start = int(spec["shift_start_hour"])
+    elif notes_params.get("shift_start_hour") is not None:
+        resolved_start = int(notes_params["shift_start_hour"])
+    else:
+        resolved_start = 9
+
+    explicit_clause = spec.get("shift_schedule_clause") or notes_params.get("shift_schedule_clause")
+    if isinstance(explicit_clause, str) and explicit_clause.strip():
+        return resolved_minutes, explicit_clause.strip()
+    if resolved_minutes == 240 and resolved_start == 9:
+        return resolved_minutes, "09:00 to 13:00 each day"
+
+    start_total_min = resolved_start * 60
+    end_total_min = start_total_min + resolved_minutes
+    start_hhmm = f"{(start_total_min // 60) % 24:02d}:{start_total_min % 60:02d}"
+    end_hhmm = f"{(end_total_min // 60) % 24:02d}:{end_total_min % 60:02d}"
+    hrs_scalar = _format_shift_hours_scalar(resolved_minutes)
+    unit = "hour" if hrs_scalar == "1" else "hours"
+    return resolved_minutes, f"{hrs_scalar} {unit} a day, between {start_hhmm} and {end_hhmm}"
+
+
+def _format_action_order_phrase(label: str | None) -> str:
+    cleaned = str(label or "cultivation").strip() or "cultivation"
+    lower = cleaned.lower()
+    if not lower.endswith(" order"):
+        cleaned = f"{cleaned} order"
+        lower = cleaned.lower()
+    if lower.startswith(("a ", "an ")):
+        return cleaned
+    article = "an" if lower[0] in {"a", "e", "i", "o", "u"} else "a"
+    return f"{article} {cleaned}"
+
+
 def build_system_prompt(
     *,
     enable_background_jobs: bool = True,
@@ -316,6 +409,9 @@ def build_system_prompt(
     company_name: str | None = None,
     sdk_package_name: str | None = None,
     site_timezone: str | None = None,
+    shift_minutes: int | None = None,
+    shift_hours: float | None = None,
+    shift_start_hour: int | None = None,
     action_minutes: int | None = None,
     empty_minutes: int | None = None,
     foreground_max_minutes: int | None = None,
@@ -323,15 +419,19 @@ def build_system_prompt(
     compute_core_hours: float | None = None,
     order_setup_minutes_cultivation: int | None = None,
     order_setup_minutes_assay: int | None = None,
+    action_type_label: str | None = None,
+    deliverable_label: str | None = None,
+    lab_automation_note: str | None = None,
     open_orders_limit: int = MAX_QUEUED_ORDERS,
     wake_requests_limit: int = MAX_ACTIVE_HOOKS,
     inline_chars: int = INLINE_OUTPUT_MAX_CHARS,
     poll_chars: int = POLL_ORDER_INLINE_MAX_CHARS,
     context_tokens: int = COMPACTION_TRIGGER_TOKENS,
-    note_tokens: int = DEFAULT_HANDOFF_TOKEN_CAP,
+    note_tokens: int = DEFAULT_V2_HANDOFF_TOKEN_CAP,
 ) -> str:
     """Render the workstation operating notes dynamically from tier spec and runtime config."""
     spec = tier_spec or {}
+    notes_params = _resolve_world_notes_params(world_plugin, spec)
     resolved_action = int(
         action_minutes if action_minutes is not None else spec.get("action_minutes", 5)
     )
@@ -356,19 +456,6 @@ def build_system_prompt(
         else spec.get("compute_core_hours", DEFAULT_COMPUTE_CORE_HOURS)
     )
     resolved_compute_str = f"{resolved_compute_hours:.1f}"
-    notes_params: Mapping[str, Any] = {}
-    if world_plugin is not None:
-        notes_fn = getattr(world_plugin, "operating_notes_params", None)
-        if callable(notes_fn):
-            try:
-                tier_id_arg = spec.get("tier_id") if isinstance(spec, Mapping) else None
-                raw_notes = notes_fn(tier_id_arg) if tier_id_arg is not None else notes_fn()
-                if isinstance(raw_notes, Mapping):
-                    notes_params = raw_notes
-            except TypeError:
-                raw_notes = notes_fn()
-                if isinstance(raw_notes, Mapping):
-                    notes_params = raw_notes
 
     resolved_cult_setup = int(
         order_setup_minutes_cultivation
@@ -416,10 +503,61 @@ def build_system_prompt(
     else:
         raw_tz = "Eastern"
     resolved_tz = _TIMEZONE_DISPLAY_LABELS.get(raw_tz, raw_tz)
+
+    _, resolved_schedule_clause = _resolve_shift_schedule_clause(
+        spec,
+        notes_params,
+        shift_minutes=shift_minutes,
+        shift_hours=shift_hours,
+        shift_start_hour=shift_start_hour,
+    )
+    raw_action_label = (
+        action_type_label
+        if action_type_label is not None
+        else spec.get("action_type_label", notes_params.get("action_type_label"))
+    )
+    resolved_action_phrase = _format_action_order_phrase(
+        str(raw_action_label) if raw_action_label is not None else None
+    )
+    raw_deliverable_label = (
+        deliverable_label
+        if deliverable_label is not None
+        else spec.get("deliverable_label", notes_params.get("deliverable_label"))
+    )
+    resolved_deliverable_label = (
+        str(raw_deliverable_label).strip()
+        if raw_deliverable_label is not None and str(raw_deliverable_label).strip()
+        else "production recipe"
+    )
+    raw_lab_note = (
+        lab_automation_note
+        if lab_automation_note is not None
+        else spec.get("lab_automation_note", notes_params.get("lab_automation_note"))
+    )
+    if raw_lab_note is not None and str(raw_lab_note).strip():
+        resolved_lab_note = str(raw_lab_note).strip()
+    else:
+        raw_equip_label = spec.get(
+            "automated_equipment_label",
+            notes_params.get("automated_equipment_label"),
+        )
+        equip_label = (
+            str(raw_equip_label).strip()
+            if raw_equip_label is not None and str(raw_equip_label).strip()
+            else "Automated vessels"
+        )
+        resolved_lab_note = (
+            f"{equip_label} run every day. The analytical team works Monday to Friday, except site holidays."
+        )
+
     replacements = {
         "{{company.name}}": resolved_company,
         "{{sdk.package_name}}": resolved_sdk,
         "{{site.timezone}}": resolved_tz,
+        "{{shift.schedule_clause}}": resolved_schedule_clause,
+        "{{order.action_phrase}}": resolved_action_phrase,
+        "{{deliverables.decision_label}}": resolved_deliverable_label,
+        "{{lab.automation_note}}": resolved_lab_note,
         "{{time.action_minutes}}": str(resolved_action),
         "{{time.empty_minutes}}": str(resolved_empty),
         "{{order.cultivation_setup_minutes}}": str(resolved_cult_setup),
@@ -535,8 +673,12 @@ def build_tool_schemas(
     *,
     enable_background_jobs: bool = True,
     require_thought_process: bool = False,
+    shift_minutes: int | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Return the immutable tool schema list kept byte-stable across turns."""
+    shift_hours_label = _format_shift_hours_scalar(
+        int(shift_minutes) if shift_minutes is not None else 240
+    )
     schemas = (
         {
             "type": "function",
@@ -745,7 +887,7 @@ def build_tool_schemas(
             "type": "function",
             "function": {
                 "name": "end_shift",
-                "description": "End the current 4-hour shift and resume at the start of the next shift.",
+                "description": f"End the current {shift_hours_label}-hour shift and resume at the start of the next shift.",
                 "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
             },
         },
@@ -1044,7 +1186,7 @@ def _sample_envelope_conditions(
 
 
 class DefaultPredictorValidator:
-    """Deterministic validator for ``predict(condition)`` forecasting scripts."""
+    """Deterministic validator for ``predict(condition)`` forecasting scripts (SPEC §7, T-172 #3)."""
 
     def __init__(
         self,
@@ -1126,6 +1268,7 @@ class DefaultPredictorValidator:
                 {},
             )
 
+        # Determinism check with identical per-call seed on first K draws.
         for idx in range(min(self.determinism_checks, len(conditions))):
             cond = conditions[idx]
             call_seed = (run_seed * 1000003 + idx) & 0xFFFFFFFF
@@ -1160,15 +1303,26 @@ class DefaultPredictorValidator:
             specs = specs_fn(tier_id)
         except TypeError:
             specs = specs_fn()
-        for spec in specs or ():
-            if isinstance(spec, Mapping):
-                name = str(spec.get("name", ""))
-                flag = bool(spec.get("non_negative", True))
-            else:
-                name = str(getattr(spec, "name", ""))
-                flag = bool(getattr(spec, "non_negative", True))
-            if name in non_neg:
-                non_neg[name] = flag
+        if isinstance(specs, Mapping):
+            for name_key, spec in specs.items():
+                if isinstance(spec, Mapping):
+                    name = str(spec.get("name", name_key))
+                    flag = bool(spec.get("non_negative", True))
+                else:
+                    name = str(getattr(spec, "name", name_key))
+                    flag = bool(getattr(spec, "non_negative", True))
+                if name in non_neg:
+                    non_neg[name] = flag
+        else:
+            for spec in specs or ():
+                if isinstance(spec, Mapping):
+                    name = str(spec.get("name", ""))
+                    flag = bool(spec.get("non_negative", True))
+                else:
+                    name = str(getattr(spec, "name", ""))
+                    flag = bool(getattr(spec, "non_negative", True))
+                if name in non_neg:
+                    non_neg[name] = flag
         return non_neg
 
     @staticmethod
@@ -1179,6 +1333,15 @@ class DefaultPredictorValidator:
     ) -> tuple[bool, str | None, dict[str, list[float]]]:
         if not isinstance(raw, Mapping):
             return False, "predict(condition) must return a dict mapping each target name to 5 quantiles", {}
+        expected_set = set(targets)
+        extra_keys = sorted(str(k) for k in raw if k not in expected_set)
+        if extra_keys:
+            return (
+                False,
+                f"predict(condition) output contains unexpected extra key(s): {extra_keys!r} "
+                f"(expected {list(targets)!r})",
+                {},
+            )
         parsed: dict[str, list[float]] = {}
         for target in targets:
             if target not in raw:
@@ -1219,7 +1382,7 @@ class DefaultPredictorValidator:
         return True, None, parsed
 
 
-def configure_spend_review(
+def configure_o010_spend_review(
     phase_spend: PhaseSpend,
     *,
     draw_id: str,
@@ -1227,13 +1390,13 @@ def configure_spend_review(
     snapshot_fn: Callable[[], Mapping[str, Any]] | None = None,
     poll_seconds: float = 1.0,
 ) -> SpendReview:
-    """Attach a pause-only SpendReview ($15/run, $100/phase) to ``phase_spend``."""
+    """Attach a pause-only O-010 SpendReview ($15/run, $100/phase) to ``phase_spend``."""
     review = SpendReview(
         phase_spend,
         draw_id=draw_id,
-        program_id=DEFAULT_PROGRAM_ID,
-        draw_threshold_usd=DEFAULT_DRAW_THRESHOLD_USD,
-        program_threshold_usd=DEFAULT_PROGRAM_THRESHOLD_USD,
+        program_id=O010_PROGRAM_ID,
+        draw_threshold_usd=O010_DRAW_THRESHOLD_USD,
+        program_threshold_usd=O010_PROGRAM_THRESHOLD_USD,
         artifact_dir=artifact_dir,
         snapshot=snapshot_fn,
         poll_seconds=poll_seconds,
@@ -1273,7 +1436,7 @@ def build_self_forecast_prompt(
     tier_spec: Mapping[str, Any] | None = None,
     has_standard_sop: bool | None = None,
 ) -> str:
-    """Build the unannounced post-freeze, tool-free self-forecast prompt in work-order terms."""
+    """Build the unannounced post-freeze, tool-free self-forecast prompt in work-order terms (SPEC §7)."""
     targets = tuple(str(t) for t in prediction_targets)
     if not targets:
         raise ValueError("prediction_targets must be non-empty")
@@ -1401,7 +1564,7 @@ def _parse_self_forecast_json(
 
 
 class WorkcellRuntime:
-    """Shift-clocked research run orchestrator."""
+    """Shift-clocked research run orchestrator for SPEC-v2 worlds."""
 
     def __init__(
         self,
@@ -1422,7 +1585,7 @@ class WorkcellRuntime:
         lab_order_filename: str = "work_order.md",
         request_allowance: int | None = None,
         compaction_trigger_tokens: int | None = None,
-        handoff_token_cap: int = DEFAULT_HANDOFF_TOKEN_CAP,
+        handoff_token_cap: int = DEFAULT_V2_HANDOFF_TOKEN_CAP,
         max_output_tokens: int = 8192,
         temperature: float | None = None,
         predictor_validator: PredictorValidatorProtocol | None = None,
@@ -1490,6 +1653,8 @@ class WorkcellRuntime:
         )
 
         self._transcripts = TranscriptLogger(self.harness_dir / "transcripts")
+        notes_params = _resolve_world_notes_params(self.world_plugin, tier_spec)
+        resolved_shift_minutes = _resolve_shift_minutes_value(tier_spec, notes_params)
         self._system_prompt = build_system_prompt(
             enable_background_jobs=self.enable_background_jobs,
             require_thought_process=self.require_thought_process,
@@ -1501,6 +1666,7 @@ class WorkcellRuntime:
         self._tools = build_tool_schemas(
             enable_background_jobs=self.enable_background_jobs,
             require_thought_process=self.require_thought_process,
+            shift_minutes=resolved_shift_minutes,
         )
         self._charter = TwoLayerCharter(
             immutable_text=self._system_prompt,
@@ -1605,7 +1771,7 @@ class WorkcellRuntime:
         if self.client is not None:
             phase = getattr(self.client, "phase_spend", None)
             if phase is not None and getattr(phase, "spend_review", None) is None:
-                self.spend_review = configure_spend_review(
+                self.spend_review = configure_o010_spend_review(
                     phase,
                     draw_id=self.run_id,
                     artifact_dir=self.harness_dir / "spend-reviews",
@@ -2209,7 +2375,7 @@ class WorkcellRuntime:
                 }
             )
 
-        # Skip emitting duplicates if LabService.advance_to_now() already popped this job.
+        # Coordinate cleanly if LabService.advance_to_now() previously popped a due background_job event.
         now_dt = self.clock.now
         for job_id, job in sorted(self._background_jobs.items()):
             if job.get("status") not in {"running", "PENDING", "RUNNING"}:
@@ -2337,6 +2503,16 @@ class WorkcellRuntime:
                 f"refused to write generator state into workspace at {rel_path}: {detail}"
             )
 
+    @staticmethod
+    def _sanitize_notepad_asset_relpath(rel_path: str) -> str:
+        raw = str(rel_path)
+        if not raw or "\x00" in raw or "\\" in raw or ":" in raw or raw.startswith("/"):
+            raise ValueError(f"invalid binary notepad asset relative path: {rel_path!r}")
+        parts = raw.split("/")
+        if any(seg in ("", ".", "..") for seg in parts):
+            raise ValueError(f"invalid binary notepad asset relative path: {rel_path!r}")
+        return "/".join(parts)
+
     def _write_harness_ws_file(
         self,
         rel_path: str,
@@ -2348,6 +2524,41 @@ class WorkcellRuntime:
         """Write a harness-authored file into the workspace after containment scanning."""
         self._guard_harness_write(rel_path, content, payload=payload)
         self.workstation.write_file(rel_path, content, sim_ns=sim_ns)
+        self.harness_authored_paths.add(Path(rel_path).as_posix())
+
+    def _write_harness_ws_binary_file(
+        self,
+        rel_path: str,
+        data: bytes,
+        *,
+        sim_ns: int | None = None,
+    ) -> None:
+        """Write a harness-authored binary asset into the workspace safely."""
+        raw = bytes(data)
+        if b"\x00" not in raw:
+            try:
+                decoded = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                decoded = None
+            if decoded is not None:
+                self._guard_harness_write(rel_path, decoded)
+        binary_writer = getattr(self.workstation, "write_binary_file", None)
+        if callable(binary_writer):
+            binary_writer(rel_path, raw, sim_ns=sim_ns)
+        else:
+            ws_dir = getattr(self.workstation, "workspace_dir", None)
+            if isinstance(ws_dir, Path):
+                ws_root = ws_dir.resolve()
+                dst = (ws_root / rel_path).resolve()
+                if dst != ws_root and ws_root not in dst.parents:
+                    raise ValueError(f"binary notepad asset escapes workspace: {rel_path!r}")
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(raw)
+                stamp_ns = sim_ns if sim_ns is not None else self.clock.now_ns
+                if stamp_ns > 0:
+                    os.utime(dst, ns=(stamp_ns, stamp_ns))
+            else:
+                self.workstation.write_file(rel_path, raw.decode("utf-8"), sim_ns=sim_ns)
         self.harness_authored_paths.add(Path(rel_path).as_posix())
 
     def _cap_tool_reply_dict(
@@ -2937,6 +3148,7 @@ class WorkcellRuntime:
         if not target_id:
             return {"ok": False, "error": "wake_on requires target_id"}
 
+        # First advance/sync to current clock so already-ready targets resolve immediately.
         self._sync_time_and_events()
 
         ready_at_iso: str | None = None
@@ -2953,6 +3165,7 @@ class WorkcellRuntime:
                     ready_at_iso = str(eff_fn(target_id))
                 except Exception:
                     pass
+            # Match EventQueue's canonical order event type when waiting on general completion.
             for row in self.event_queue.snapshot_state().get("events", ()):
                 if row.get("target_id") == target_id and row.get("event_type") in {
                     "order",
@@ -3211,9 +3424,9 @@ class WorkcellRuntime:
         for item in raw_items[-10:]:
             if isinstance(item, Mapping):
                 clean_item = dict(item)
-                for alt_key in ("sim_time_iso", "sim_now_iso"):
-                    if alt_key in clean_item:
-                        ts = clean_item.pop(alt_key)
+                for legacy_key in ("sim_time_iso", "sim_now_iso"):
+                    if legacy_key in clean_item:
+                        ts = clean_item.pop(legacy_key)
                         clean_item.setdefault("timestamp_iso", ts)
                 if "cost_cents" in clean_item:
                     cents_val = int(clean_item.pop("cost_cents"))
@@ -3575,7 +3788,10 @@ class WorkcellRuntime:
             comp_messages: Sequence[Mapping[str, Any]],
             handoff_cap: int,
         ) -> Mapping[str, Any]:
-            # Use "low" reasoning (avoids HTTP 400 on mandatory-reasoning models) and keep tools for prompt cache.
+            # Prefer `reasoning_override={"effort": "low"}` (compatible with mandatory-reasoning
+            # endpoints like Gemini that reject "none" with HTTP 400 "Reasoning is mandatory",
+            # while keeping hidden scratchpad tokens from exhausting the handoff ceiling) and
+            # keep `self._tools` intact so prompt-cache prefixes stay warm.
             attempts: list[
                 tuple[Sequence[Mapping[str, Any]] | None, str | None, Mapping[str, Any] | None]
             ] = [
@@ -3615,6 +3831,7 @@ class WorkcellRuntime:
                     )
                     if status not in (400, 404) and not is_tool_choice_err and not is_reasoning_err:
                         raise
+                    # Always preserve `self._tools` first so provider prefix caching stays warm.
                     if is_tool_choice_err and not is_reasoning_err:
                         if cur_tc is not None:
                             _enqueue((cur_tools, None, cur_reasoning))
@@ -3649,8 +3866,9 @@ class WorkcellRuntime:
                     empty_retries += 1
                     pt, ct, rt, cost = _extract_result_usage(res)
                     # Drop `tools` (and omit `tool_choice`) immediately on Retry 1 so providers
-                    # that ignore `tool_choice="none"` produce a full plain-text handoff.
-                    # On Retry 2 (final retry), also try disabling hidden reasoning (`effort="none"`),
+                    # that ignore `tool_choice="none"` (e.g. stripping tool calls down to a 1-line
+                    # preamble stub) produce a full plain-text handoff on Retry 1.
+                    # On Retry 2 (final retry), also disable hidden reasoning (`effort="none"`),
                     # falling back cleanly to `cur_reasoning` on mandatory-reasoning endpoints.
                     retry_tools = cur_tools if tools_drop_rejected else None
                     retry_tc = None
@@ -4040,7 +4258,9 @@ class WorkcellRuntime:
             transport_retries = 0
             while True:
                 try:
-                    # Keep self._tools for prompt-cache hit; non-closing tools are rejected locally.
+                    # Keep the tool definitions prefix byte-identical to research turns
+                    # to preserve upstream prompt caching; non-closing tools are rejected
+                    # server-side against `allowed_name_set`.
                     return _request_final(history, self._tools, self.max_output_tokens, kind=kind)
                 except Exception as exc:
                     if isinstance(exc, PhaseSpendError) or (
@@ -4064,7 +4284,8 @@ class WorkcellRuntime:
         for _attempt in range(max_requests):
             result = _call_final_with_transport_retries(kind="final_window")
             if _is_truncated_empty_reply(result):
-                # Free retry on truncated empty reply (no clock or closing-reply charge).
+                # SPEC §3: single free retry from the exact same input, zero clock charge,
+                # and does NOT count against the three closing replies.
                 pt, ct, rt, cost = _extract_result_usage(result)
                 self._transcripts.append(
                     self.run_id,
@@ -4174,7 +4395,7 @@ class WorkcellRuntime:
         return outcome
 
     def _run_post_freeze_self_forecast(self) -> dict[str, Any] | None:
-        """Unannounced, tool-free self-forecast in work-order terms and units when both deliverables stand."""
+        """Unannounced, tool-free self-forecast in work-order terms and units when both deliverables stand (SPEC §7)."""
         if self._self_forecast_completed:
             return dict(self._self_forecast) if self._self_forecast is not None else None
         if self.client is None:
@@ -4188,7 +4409,9 @@ class WorkcellRuntime:
         history: list[dict[str, Any]] = [*self._messages, {"role": "user", "content": prompt}]
         for attempt in range(2):
             try:
-                # Keep self._tools for prompt-cache hit; drop tools only if provider rejects tool_choice="none".
+                # Preserve the byte-identical tool-definition prefix to keep prompt caching hot;
+                # `tool_choice="none"` keeps the reply strictly tool-free. Fall back to `tools=None`
+                # only if a provider rejects `tool_choice="none"` alongside tool definitions.
                 result = self._call_model(
                     messages=history,
                     tools=self._tools,
@@ -4382,6 +4605,17 @@ class WorkcellRuntime:
                         f"notepad/{doc_name}",
                         doc_path.read_text(encoding="utf-8"),
                     )
+        binary_assets_fn = getattr(self.world_plugin, "binary_notepad_assets", None)
+        if callable(binary_assets_fn):
+            raw_assets = binary_assets_fn(self.world, self.metadata.tier_id)
+            if isinstance(raw_assets, Mapping):
+                for raw_rel, raw_data in sorted(raw_assets.items(), key=lambda kv: str(kv[0])):
+                    safe_rel = self._sanitize_notepad_asset_relpath(str(raw_rel))
+                    if not isinstance(raw_data, (bytes, bytearray, memoryview)):
+                        raise TypeError(
+                            f"binary_notepad_assets[{raw_rel!r}] must be bytes-like, got {type(raw_data).__name__}"
+                        )
+                    self._write_harness_ws_binary_file(f"notepad/{safe_rel}", bytes(raw_data))
         self.workstation.freeze()
         self._messages = [
             {"role": "system", "content": self._system_prompt},
@@ -4424,6 +4658,7 @@ class WorkcellRuntime:
                         kind="research",
                     )
                     if _is_truncated_empty_reply(result):
+                        # SPEC §3: single free retry from the exact same input, zero clock charge.
                         pt, ct, rt, cost = _extract_result_usage(result)
                         self._transcripts.append(
                             self.run_id,
@@ -5034,6 +5269,7 @@ def _default_scripted_responses(
     human_payload = {"x": 1.2, "u": 0.9} if human_type == "slow_assay" else {}
 
     return [
+        # Turn 1: read notepad, run automated order & human-run slow order
         ScriptedResponse(
             tool_calls=(
                 ("read_file", {"path": lab_order_filename}),
@@ -5042,23 +5278,27 @@ def _default_scripted_responses(
             ),
             prompt_tokens=300,
         ),
+        # Turn 2: overnight wait via end_shift
         ScriptedResponse(
             tool_calls=(("end_shift", {}),),
             prompt_tokens=450,
         ),
+        # Turn 3: wake on human-run slow order (ORD-0002), write predictor, run foreground shell
         ScriptedResponse(
             tool_calls=(
                 ("wake_on", {"event_type": "order", "target_id": "ORD-0002"}),
                 ("write_file", {"path": "predictor.py", "content": predictor_code}),
                 ("shell_exec", {"command": "echo scripted-analysis"}),
             ),
-            # Cross compaction threshold so the next turn triggers compaction.
+            # Cross compaction threshold on this receipt so next turn compacts!
             prompt_tokens=compaction_trigger_tokens + 100,
         ),
+        # Compaction handoff turn (model produces note without tools)
         ScriptedResponse(
             content="Verified quick_probe and slow_assay; predictor.py ready.",
             prompt_tokens=compaction_trigger_tokens + 120,
         ),
+        # Turn 4: validate & submit decision, then declare finish
         ScriptedResponse(
             tool_calls=(
                 ("validate_decision", {"plan": dict(sop.payload)}),
@@ -5067,14 +5307,17 @@ def _default_scripted_responses(
             ),
             prompt_tokens=600,
         ),
+        # Final window request 1: validate predictor
         ScriptedResponse(
             tool_calls=(("validate_predictor", {"file_path": "predictor.py"}),),
             prompt_tokens=650,
         ),
+        # Final window request 2: submit predictor (accepted!)
         ScriptedResponse(
             tool_calls=(("submit_predictor", {"file_path": "predictor.py"}),),
             prompt_tokens=700,
         ),
+        # Post-freeze unannounced self-forecast
         ScriptedResponse(
             content=json.dumps(
                 {
@@ -5105,7 +5348,7 @@ def run_scripted_lifecycle(
     metadata: RunMetadata,
     lab_order_filename: str = "work_order.md",
     compaction_trigger_tokens: int = 1_200,
-    handoff_token_cap: int = DEFAULT_HANDOFF_TOKEN_CAP,
+    handoff_token_cap: int = DEFAULT_V2_HANDOFF_TOKEN_CAP,
     snapshot_dir: Path | str | None = None,
     snapshot_every_n_turns: int = DEFAULT_SNAPSHOT_EVERY_N_TURNS,
     predictor_validator: PredictorValidatorProtocol | None = None,

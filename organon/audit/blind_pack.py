@@ -447,7 +447,7 @@ def _copy_safe_workspace(
     for root, dirs, files in os.walk(src_workspace):
         root_path = Path(root)
         rel_root = root_path.relative_to(src_workspace)
-        # Skip harness-authored checkpoint_snapshots so score snapshots cannot leak.
+        # Skip harness-authored checkpoint_snapshots so legacy v0.1 score snapshots cannot leak.
         if "checkpoint_snapshots" in dirs:
             dirs.remove("checkpoint_snapshots")
         target_dir = dst_workspace / rel_root

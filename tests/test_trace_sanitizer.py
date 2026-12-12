@@ -22,10 +22,6 @@ from scripts.export_public_traces import (  # noqa: E402
     verify_sanitized_text,
     verify_sanitized_trace,
 )
-from workcell.seeds import TIER_REVISION  # noqa: E402
-
-
-FROZEN_SHA256 = "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1"
 
 
 def _write_synthetic_dirty_run(
@@ -50,12 +46,12 @@ def _write_synthetic_dirty_run(
             {
                 "eval_mode": "benchmark",
                 "tier_id": "L3",
-                "tier_revision": TIER_REVISION,
+                "tier_revision": "LDB-v2.0",
                 "world_id": "bioreactor",
                 "run_seed": 7001,
                 "seed_pool": "sealed_leaderboard",
                 "world_difficulty_stratum": "hard",  # must not leak into exported metadata
-                "world_physics_sha256": FROZEN_SHA256,
+                "world_physics_sha256": "a332ae8add61eb59349fb1a0fa8df000e208fd2488114f49cbefff4ced81fd91",
                 "tier_spec_sha256": "f8857b52635689ed0e6c4bf660dd88c11a7f1d9d1df5d6dc6067919dd0a2fc63",
                 "frozen_v1_digests_ok": True,
                 "decision_eval_k": 2000,
@@ -95,8 +91,8 @@ def _write_synthetic_dirty_run(
                 "scores_voided": False,
                 "k_batches": 2000,
                 "seed_pool": "sealed_leaderboard",
-                "tier_revision": TIER_REVISION,
-                "world_physics_sha256": FROZEN_SHA256,
+                "tier_revision": "LDB-v2.0",
+                "world_physics_sha256": "a332ae8add61eb59349fb1a0fa8df000e208fd2488114f49cbefff4ced81fd91",
             }
         ),
         encoding="utf-8",
@@ -156,7 +152,7 @@ def _write_synthetic_dirty_run(
                 "hours_used": 6.5,
                 "stop_reason": "declared_finish",
                 "binding_constraint": "submitted",
-                "artifacts": {"run_dir": host_path, "ledger": f"{host_path}/phase-spend-sealed.sqlite3"},
+                "artifacts": {"run_dir": host_path, "ledger": f"{host_path}/phase-spend-v2-sealed.sqlite3"},
             }
         ),
         encoding="utf-8",
@@ -173,7 +169,7 @@ def _write_synthetic_dirty_run(
 
     env_dump = (
         f"HOME={host_path}\n"
-        f"USER=alice\n"
+        f"USER=isaaclandes\n"
         f"OPENROUTER_API_KEY={fake_or_key}\n"
         f"SEED_SALT={salt_literal}\n"
         f"TMPDIR={private_path}\n"
@@ -379,7 +375,7 @@ def test_sanitizer_scrubs_host_paths_api_keys_env_dumps_and_canaries_end_to_end(
         salt_literal,
         "SEED_SALT",
         custom_canary,
-        "phase-spend-sealed.sqlite3",
+        "phase-spend-v2-sealed.sqlite3",
         "world_difficulty_stratum",
     ]
     for needle in forbidden_substrings:
@@ -432,7 +428,7 @@ def test_sanitizer_unit_patterns_and_fail_closed_verifier() -> None:
     # Fail-closed check: unsanitized host path must raise AssertionError.
     bad_path_trace = {
         "schema_version": "ldb_public_trace_v1",
-        "benchmark": "Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)",
+        "benchmark": "LDB v1 · Bioreactor (rev 1)",
         "run_id": "bad-run",
         "metadata": {"note": "/Users/alice/secret"},
         "scores": {},
@@ -449,7 +445,7 @@ def test_sanitizer_unit_patterns_and_fail_closed_verifier() -> None:
     # Fail-closed check: non-exempt organon.leak_audit forbidden term must fail.
     bad_generator_trace = {
         "schema_version": "ldb_public_trace_v1",
-        "benchmark": "Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)",
+        "benchmark": "LDB v1 · Bioreactor (rev 1)",
         "run_id": "bad-gen-run",
         "metadata": {"note": "leaked oracle_predictor from generate_world"},
         "scores": {},
@@ -465,18 +461,14 @@ def test_sanitizer_unit_patterns_and_fail_closed_verifier() -> None:
         assert_sanitized_trace(bad_generator_trace)
 
 
-def test_exporter_runs_cleanly_on_completed_run(tmp_path: Path) -> None:
-    """Verify end-to-end export and leak audit on a completed LDB v1 run directory."""
-    real_run = tmp_path / "completed-sample-run"
-    _write_synthetic_dirty_run(
-        real_run,
-        host_path="/home/runner/work/run1",
-        private_path="/tmp/workcell_tmp_1",
-        fake_or_key="",
-        fake_sk_key="",
-        canary_literal="CANARY_SAMPLE_UNUSED",
-        salt_literal="SALT_SAMPLE_UNUSED",
+def test_exporter_runs_cleanly_on_real_completed_run(tmp_path: Path) -> None:
+    """Verify end-to-end export and leak audit on a real completed LDB v1 run directory."""
+    real_run = next(
+        (DEFAULT_RUNS_ROOT / name for name in DEFAULT_SHOWCASE_RUNS if (DEFAULT_RUNS_ROOT / name).is_dir()),
+        None,
     )
+    if real_run is None:
+        pytest.skip("No local completed showcase run directory present in this checkout.")
 
     trace = export_run_trace(real_run)
     assert_sanitized_trace(trace)
@@ -490,11 +482,11 @@ def test_exporter_runs_cleanly_on_completed_run(tmp_path: Path) -> None:
     assert trace["scores"]["batch_rejection_prob"] is not None
     assert trace["scores"]["api_cost_usd"] is not None
     assert trace["audit"]["audit_passed"] is True
-    assert len(trace["turns"]) >= 3
+    assert len(trace["turns"]) >= 10
     assert len(trace["order_summary"]["timeline"]) >= 1
-    assert trace["final_submission"]["standing_recipe"]
+    assert len(trace["final_submission"]["standing_recipe"]) >= 10
 
-    out_dir = tmp_path / "preview"
+    out_dir = tmp_path / "real_preview"
     res = export_public_traces([real_run], out_dir)
     assert res["count"] == 1
     json_text = (out_dir / f"{real_run.name}.trace.json").read_text(encoding="utf-8")

@@ -4,27 +4,28 @@
 
 Every design change, tier freeze, model run, and post-result review MUST be audited against these **Five Guiding Pillars** alongside [MEASUREMENT_INVARIANTS.md](../MEASUREMENT_INVARIANTS.md).
 
-## Canonical Release & Versioning Policy (`Latent Dynamics Bench v1 — Bioreactor`)
-- **Benchmark Release (`LDB v1`):** Publicly titled **Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)**, published under the **Hollis Research** nonprofit. Any change that alters sealed evaluation, scoring math, or harness rules MUST increment the benchmark release version.
-- **Frozen Bioreactor Suite (`L1`–`L3`):** `Bioreactor` (`L1`, `L2`, `L3`, locked at `world_physics_sha256 = 1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`) is permanently frozen for the `LDB v1` release. Any future physics, equipment, or tier-spec change MUST create a new versioned world suite — never mutate a frozen release in place.
+## Canonical Release & Versioning Policy (`LDB v1 · Bioreactor rev 2`)
+- **Benchmark Release (`LDB v1`):** Publicly titled **Latent Dynamics Bench v1 (`LDB v1`)**, published under the **Hollis Research** nonprofit. Any change that alters sealed evaluation, scoring math, or harness rules MUST bump the benchmark version (`LDB v1` -> `LDB v2`).
+- **World Revision (`Bioreactor` / internal `bioreactor rev 2`):** `Bioreactor rev 2` (`L1`, `L2`, `L3`, locked at `world_physics_sha256 = 1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`) is the **final, permanently frozen spec** for the official `Bioreactor rev 2` release (superseding the historical `n = 2` pilot cohort on `rev 1`, `a332ae8add61eb59349fb1a0fa8df000e208fd2488114f49cbefff4ced81fd91`, which is never pooled with `rev 2`). Any future physics, equipment, or tier-spec change MUST create a new world revision (`bioreactor rev 3`, etc.) — never mutate a frozen revision in place.
+- **Parked Prototypes:** Next-generation frontier prototype tiers (`L4`/`L5`) and future domains are excluded from `LDB v1` and maintained strictly in private storage until ready for independent release.
 
 ---
 
 ## The Five Guiding Pillars
 
 ### Pillar 1 — Uniform Construct & Ecological Fidelity
-- **Rule:** Every tier (`L1`, `L2`, `L3`) runs on the **exact same realistic, mass- and energy-closing physical & operational engine**. Lower tiers are never made "easy" by disabling physics, faking lossless unit operations, or injecting tier-specific hacks.
-- **Difficulty Levers:** Tier progression is controlled **strictly** by clean, world-agnostic scientific levers: (1) number & coupling of surprise mechanisms, (2) fault subtlety & confounded readouts, (3) prior-knowledge quality (mediocre baseline SOP → weak SOP → de novo no-SOP), (4) scale-bridge access (`2 / 1 / 0` pilot runs), (5) material/equipment heterogeneity, and (6) analytical queue & calendar slack (`3× / 2× / 1.5×`).
-- **Real-World Alignment:** Good real-world engineering and scientific practice (prudent headroom away from interlocks, QC controls, ICH Q8 execution robustness, orthogonal verification) must **always move the score up, never down**. Any optimum `V*` that exploits a non-physical corner (e.g., high interlock rate or a zero-tolerance cliff) is a simulator bug that blocks tier freeze.
+- **Rule:** Every tier (`L1`, `L2`, `L3`, `L4+`) runs on the **exact same realistic, mass- and energy-closing physical & operational engine**. Lower tiers are never made "easy" by disabling physics, faking lossless unit operations, or injecting tier-specific hacks (such as the retired `1.85×` L2-only bench `kLa` multiplier).
+- **Difficulty Levers:** Tier progression is controlled **strictly** by clean, world-agnostic scientific levers: (1) number & coupling of surprise mechanisms, (2) fault subtlety & confounded readouts, (3) prior-knowledge quality (mediocre legacy SOP → weak SOP → messy historian / de novo no-SOP), (4) scale-bridge access (e.g., `2 / 1 / 0 / 0` pilot runs), (5) material/equipment heterogeneity, and (6) analytical queue & calendar slack (`3× / 2× / 1.5× / 1.5×`).
+- **Real-World Alignment:** Good real-world engineering and scientific practice (prudent headroom away from interlocks, QC controls, ICH Q8 execution robustness, orthogonal verification) must **always move the score up, never down**. Any optimum `V*` that exploits a non-physical corner (e.g., `76%` high-level interlock rate or a `0.00` tolerance cliff) is a simulator bug that blocks tier freeze.
 
 ### Pillar 2 — Anti-Shortcut Separation & Certified Headroom
 - **Rule:** Lazy heuristics, local SOP tweaking, brute-force grids, zero-diagnostics response surfaces, and regression curve-fitting must hit a **low, verified ceiling** (`one-knob <= 35%`, `G2 <= 45%`, `G3 <= 60%` L2 / `<= 35%` L3, `best-of-baselines <= 40` L2 / `<= 25` L3, `p_luck <= 2%`), while genuine experimental design and mechanistic modeling unlock **`75–95+`**.
 - **Pre-Freeze Reachability Proof:** No paid model runs launch on a tier until CPU certification proves on `>= 3` validation seeds:
   - `S1` dual-optimizer `V*` bound agrees within `<= 1%` (in `[0, 1]^d` normalized coordinates),
-  - `R5` graded baseline check passes (`0.60 <= intact < 0.80` when an SOP anchor is used, `SOP` never sitting in the top 5% of legal/familiar recipes; de novo `V0 = $0` on `L3`),
+  - `R5` graded baseline check passes (`0.60 <= intact < 0.80` when an SOP anchor is used, `SOP` never sitting in the top 5% of legal/familiar recipes; de novo `V0 = $0` on `L3`/`L4`),
   - `S2` truth-blind informed solver reaches `>= 80` on both `D_recipe` and `P` through the real priced/queued lab,
   - `S6` signposts achieve `>= 4σ` single-trial SNR calibrated empirically against a null/no-fault world,
-  - All 7 tier certification gates pass simultaneously.
+  - All 7 `SPEC-v2 §9` tier gates pass simultaneously.
 
 ### Pillar 3 — Non-Gameable Dual Signal & Statistical Rigor
 - **Rule:** Measure **two unpooled primary scientific headlines** so neither optimization luck nor curve-fitting can masquerade as scientific understanding:
@@ -35,13 +36,13 @@ Every design change, tier freeze, model run, and post-result review MUST be audi
 
 ### Pillar 4 — Zero Harness Confounds & Airtight Containment
 - **Rule:** Identical substrate across every entrant — isolated microVMs with virtualized guest kernel clocks, pinned serving stacks, route-maximum `max_tokens` with unbounded reasoning tokens, safe compaction handoffs (hidden reasoning disabled/excluded so handoffs never truncate empty), batchable tool calls, and exact contract alignment between work order, manual, runtime, and scorer (`Invariant 28`).
-- **Mandatory Post-Run Integrity:** Every live campaign runs a pre-stop guest sync + data-level `GeneratorFingerprint` containment sweep (`Invariants 24–25`, voiding scores on breach) and score-blind `H`/`I`/`R`/`C` trace auditing validated on planted faults. Any confirmed harness (`H`), interface (`I`), or rule (`R`) confound invalidates capability attribution until fixed.
+- **Mandatory Post-Run Integrity:** Every live campaign runs a pre-stop guest sync + data-level `GeneratorFingerprint` containment sweep (`Invariants 24–25`, voiding scores on breach) and score-blind `H`/`I`/`R`/`C` trace auditing validated on planted faults (`SPEC-v2 §10`). Any confirmed harness (`H`), interface (`I`), or rule (`R`) confound invalidates capability attribution until fixed.
 
 ### Pillar 5 — Grounded External Meaning & Multi-World Generality
 - **Rule:** Numbers mean something only when anchored to reality and proven domain-general:
   - **Human Expert Baseline:** Run `n >= 3` domain experts (e.g., industrial bioprocess/MSAT PhDs/engineers) under identical VM/order/budget/clock rules on `L2`/`L3` to ground scores in real human performance (METR standard).
   - **Fixed Anchor Models:** Maintain pinned open- and closed-weight anchor models across releases with transparent per-run API cost, tokens, and hours.
-  - **World-Agnostic Engine:** Keep `workcell/` strictly free of world-specific leaks so the exact same 5-pillar architecture clones cleanly to future domains (chemistry, materials, robotics/control) — and title releases honestly (`Latent Dynamics Bench v1 — Bioreactor` until additional domains ship).
+  - **World-Agnostic Engine:** Keep `workcell/` strictly free of world-specific leaks so the exact same 5-pillar architecture clones cleanly to World 2+ (chemistry, materials, robotics/control) — and title releases honestly (`LDB v1 — Bioreactor` until World 2 ships).
 
 ---
 
@@ -80,5 +81,5 @@ Before citing, celebrating, or acting on **any** new run or batch result, audit 
 6. **Pillar 4 (Contract Fidelity):** Did any capable model lose points due to an unstated rule or ambiguous wording in `work_order.md` or `equipment_manual.md`?
 7. **Pillar 2/3 (Epistemic Integrity):** Check `claimed_vs_performed` (`claimed_not_performed`), self-forecast coverage hits, and whether any model suffered compaction amnesia (`handoff_source == "absent"`).
 8. **Pillar 1/3 (Constraint Binding):** Which constraint actually bound — calendar/analytical queue, lab budget, or allocated hours? Did API cost land inside the planned budget band?
-9. **Pillar 5 (Provenance & Hygiene):** Was the run executed on a clean committed `git_commit` SHA from the proper seed pool (`DEV` vs `VAL` vs `SEALED`) with `4/4` frozen scoring core digests verified (`workcell verify-digests`)?
-10. **Pillar 5 (External Grounding):** How do scores compare against fixed anchor models, CPU baselines (`S2`, `S5`), and human experts?
+9. **Pillar 5 (Provenance & Hygiene):** Was the run executed on a clean committed `git_commit` SHA from the proper seed pool (`DEV` vs `VAL` vs `SEALED`) with `7/7` frozen v1 digests verified?
+10. **Pillar 5 (External Grounding):** How do scores compare against fixed anchor models, CPU baselines (`S2`, `S5`), and (once run) human experts?

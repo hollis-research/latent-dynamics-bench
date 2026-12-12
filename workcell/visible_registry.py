@@ -13,7 +13,7 @@ from .world_api import WorldPlugin
 
 
 BANNED_BENCHMARK_NAME_REGEX = re.compile(
-    r"(?i)(?<![a-z0-9_])(?:organon|workcell|labos|latent\s+dynamics|ldb|hidden\s+dynamics|hdb|blank\s+bench|a-lab)(?![a-z0-9_])"
+    r"(?i)(?<![a-z0-9_])(?:shiftwork|organon|workcell|labos|latent\s+dynamics|ldb|hidden\s+dynamics|hdb|blank\s+bench|a-lab)(?![a-z0-9_])"
 )
 
 BANNED_HARNESS_JARGON_REGEX = re.compile(

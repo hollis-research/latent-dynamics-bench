@@ -1,8 +1,8 @@
-# Human Time-Horizon Elicitation Kit (`Latent Dynamics Bench v1 — Bioreactor`)
+# Human Time-Horizon Elicitation Kit (`LDB v1 · Bioreactor`, rev 2)
 
-Coordinator guide for grounding **Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)** in empirical human expert time horizons following the **METR Time Horizon** methodology (`research/HUMAN-TIME-HORIZON-PROTOCOL.md`).
+Coordinator guide for grounding **Latent Dynamics Bench v1 (`LDB v1 · Bioreactor`, rev 2, Levels 1–3)** in empirical human expert time horizons following the **METR Time Horizon** methodology (`research/HUMAN-TIME-HORIZON-PROTOCOL.md`).
 
-> **Scope & Seed Hygiene (Strict):** This kit covers **Levels 1–3** of frozen `Bioreactor` (`world_physics_sha256 = 1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`). All materials reflect **public `DEV_SEEDS` (`1001–1010`) visible artifacts only** (`work_order.md`, `equipment_manual.md`, `sdk_reference.md`). **Never** share hidden simulator equations, parameter draws, `VAL_SEEDS` (`3001–3020`), `SEALED_LEADERBOARD_SEEDS` (`7001–7010`), or AI model scores with participants prior to collecting Round 1 estimates.
+> **Scope & Seed Hygiene (Strict):** This kit covers **Levels 1–3** of frozen `Bioreactor rev 2` (`world_physics_sha256 = 1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`). All materials reflect **public `DEV_SEEDS` (`1001–1010`) visible artifacts only** (`work_order.md`, `equipment_manual.md`, `sdk_reference.md`). **Never** share hidden simulator equations, parameter draws, `VAL_SEEDS` (`3001–3020`), `SEALED_LEADERBOARD_SEEDS` (`7001–7010`), or AI model scores with participants prior to collecting Round 1 estimates.
 
 ---
 

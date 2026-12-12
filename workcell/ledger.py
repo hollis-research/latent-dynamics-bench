@@ -1,4 +1,19 @@
-"""In-world resource ledger (integer-cent budget, hours, compute core-hours, request cap; separate from API USD spend)."""
+"""In-world project resource ledger (lab dollars, hours, compute, and request backstop).
+
+This module tracks strictly **in-world project resources** for an experimental
+campaign:
+- Lab money budget in exact integer cents (``to_cents`` / ``cents_to_dollars_str``),
+  charged upfront when an order starts and never refunded on failed, aborted, or
+  unfinished runs.
+- Agent working hours allocation via ``SimulatedClock``.
+- Background compute core-hours allocation.
+- The 2x model request allowance safety backstop.
+
+API / inference USD spend is **completely separate** from in-world lab dollars:
+our own API/inference USD spend stays in ``organon.labos.phase_spend`` and
+``organon.labos.spend_review`` (``o010-shiftwork``, pause-only $15/run,
+$100/phase) and is NEVER mixed with in-world lab dollars tracked here.
+"""
 
 from __future__ import annotations
 
@@ -211,7 +226,11 @@ class ProjectLedger:
         sim_time_iso: str,
         metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Charge an order upfront on start (non-refundable on failure/abort)."""
+        """Charge an order upfront when it starts; never refunded on failure or abort.
+
+        Raises ``InsufficientFundsError`` before mutating any state if ``cost_cents``
+        exceeds ``budget_remaining_cents``.
+        """
         if not isinstance(order_id, str) or not order_id.strip():
             raise ValueError("order_id must be a non-empty string")
         if not isinstance(description, str) or not description.strip():
@@ -252,7 +271,11 @@ class ProjectLedger:
         core_hours: float,
         sim_time_iso: str,
     ) -> dict[str, Any]:
-        """Deduct background job core-hours or raise ComputeBudgetError before mutating."""
+        """Deduct background job core-hours from ``compute_core_hours_allocated``.
+
+        Raises ``ComputeBudgetError`` before mutating state if the allocation is
+        exhausted or insufficient for ``core_hours``.
+        """
         if not isinstance(job_id, str) or not job_id.strip():
             raise ValueError("job_id must be a non-empty string")
         hours = _require_finite_non_negative_float(core_hours, field_name="core_hours")

@@ -552,6 +552,8 @@ def test_exec_sleep_charged_seconds_no_double_rounding_and_shift_remaining(tmp_p
     )
     assert float((ctr.clock_dir / "shift_remaining").read_text(encoding="utf-8").strip()) == pytest.approx(3600.0)
 
+    # Simulate sleep_hook.c appending 12.0s to sleep_charged during a fast (<1s) command:
+    # total = ~0.05s wall + 12.0s sleep = ~12.05s -> ceil(12.05 / 60) = 1 minute (never 2).
     sleep_file = ctr.clock_dir / "sleep_charged"
     res = ctr.exec(f"python3 -c \"open({str(sleep_file)!r}, 'a').write('12.0\\n')\"")
     assert res.exit_code == 0
@@ -574,7 +576,7 @@ def test_idle_detector_child_cpu_activity_and_stdout_trickle_timeout(tmp_path: P
             lab_order_text="Order\n",
         )
 
-        # Active child CPU burns longer than idle_timeout_seconds -> must not time out.
+        # Child python process burns CPU longer than idle_timeout_seconds -> must NOT time out.
         busy_cmd = (
             "python3 -c \""
             "import time; t_end = time.monotonic() + 0.55; x = 0\n"
@@ -585,7 +587,7 @@ def test_idle_detector_child_cpu_activity_and_stdout_trickle_timeout(tmp_path: P
         assert busy_res.timed_out_idle is False, f"{kind} falsely timed out active child"
         assert busy_res.exit_code == 0
 
-        # Zero-CPU stdout trickle must not reset idle timer.
+        # Continuous zero-CPU stdout trickle must NOT starve the idle timeout.
         trickle_cmd = (
             "python3 -c \""
             "import sys, time\n"
@@ -645,13 +647,14 @@ def test_vm_frozen_step_clock_defers_agent_http_fwd_and_fresh_restore(tmp_path: 
     )
     vm.write_file("notes.txt", "saved before freeze\n")
 
+    # Exec spill uses workspace-relative path and combines wall + sleep without double-rounding.
     exec_res = vm.exec("big_output")
     assert exec_res.spilled_output_path == ".tool_output/exec_0001_stdout.txt"
     assert len(vm.read_file(exec_res.spilled_output_path)) == 20_000
     assert exec_res.sleep_charged_seconds == pytest.approx(10.0)
-    assert exec_res.charged_minutes == 1
+    assert exec_res.charged_minutes == 1  # ceil((5 + 10) / 60) == 1
 
-    # Defer agent RPCs while QMP-frozen; thaw() flushes them.
+    # While frozen, step_clock must NOT invoke virtio agent; thaw() pushes clock_settime.
     vm.freeze()
     count_before_step = len(agent_msgs)
     vm.step_clock(
@@ -670,6 +673,7 @@ def test_vm_frozen_step_clock_defers_agent_http_fwd_and_fresh_restore(tmp_path: 
     snap_meta = vm.snapshot(snap_dir)
     vm.stop()
 
+    # Restore onto a brand-new fresh QEMUWorkstationBackend (without calling start() first).
     fresh_qmp_cmds: list[dict[str, Any]] = []
     fresh_agent_msgs: list[dict[str, Any]] = []
 
@@ -758,6 +762,7 @@ def test_vm_darwin_hvf_flags_hmp_errors_frozen_file_ops_and_spill_sync(tmp_path:
         lab_order_text="Order\n",
     )
 
+    # Spilled exec output is synced into the guest workspace so subsequent guest commands can read it.
     res = vm.exec("emit_big")
     assert res.spilled_output_path == ".tool_output/exec_0001_stdout.txt"
     assert any(
@@ -765,6 +770,7 @@ def test_vm_darwin_hvf_flags_hmp_errors_frozen_file_ops_and_spill_sync(tmp_path:
         for m in agent_msgs
     )
 
+    # While frozen, write_file / edit_file / delete_file / set_shift_remaining must NOT call guest agent.
     vm.write_file("ephemeral.txt", "temp\n")
     vm.freeze()
     frozen_count = len(agent_msgs)
@@ -781,7 +787,7 @@ def test_vm_darwin_hvf_flags_hmp_errors_frozen_file_ops_and_spill_sync(tmp_path:
     assert any(m.get("op") == "write_file" and m.get("path") == "deferred.txt" and m.get("content") == "v2\n" for m in replayed)
     assert any(m.get("op") == "delete_file" and m.get("path") == "ephemeral.txt" for m in replayed)
 
-    # HMP errors returned inside {"return": "..."} must raise RuntimeError.
+    # QMP HMP savevm/loadvm errors inside {"return": "..."} must raise RuntimeError instead of succeeding silently.
     fail_hmp["savevm"] = True
     with pytest.raises(RuntimeError, match="savevm"):
         vm.qmp_client.savevm("bad_snap")
@@ -884,6 +890,7 @@ def test_live_vm_workstation_end_to_end_clock_st_mtime_freeze_snapshot_http(tmp_
             lab_order_text="# Live VM Order\n",
         )
 
+        # 1. Full clock red-team audit inside isolated guest kernel (ZERO libfaketime, ZERO st_mtime leak).
         vm.write_file("probe.py", build_clock_redteam_script())
         probe_res = vm.exec("python3 probe.py")
         assert probe_res.exit_code == 0, probe_res.stderr
@@ -898,6 +905,7 @@ def test_live_vm_workstation_end_to_end_clock_st_mtime_freeze_snapshot_http(tmp_
         assert report["env_banned_hits"] == []
         assert report["monotonic_elapsed"] >= 0.0
 
+        # 2. Same-command file write st_mtime check + SLIRP guestfwd multi-request HTTP check.
         http_res = vm.exec(
             "python3 -c 'import os, time, aldervale\n"
             "open(\"t.txt\", \"w\").write(\"hi\")\n"
@@ -912,6 +920,7 @@ def test_live_vm_workstation_end_to_end_clock_st_mtime_freeze_snapshot_http(tmp_
         assert abs(t_val - expected_start_epoch) < 10.0
         assert abs(m_val - expected_start_epoch) < 10.0
 
+        # 3. Step clock +7200s (+2h) and verify guest kernel wall clock + new file st_mtime + /proc/uptime.
         vm.step_clock(step_iso, uptime_seconds=7200.0)
         step_res = vm.exec(
             "date -Iseconds && cat /proc/uptime && "
@@ -926,11 +935,13 @@ def test_live_vm_workstation_end_to_end_clock_st_mtime_freeze_snapshot_http(tmp_
         assert abs(t2_val - expected_step_epoch) < 10.0
         assert abs(m2_val - expected_step_epoch) < 10.0
 
+        # 4. Sleep virtualization via libwait_guard.so inside VM.
         sleep_res = vm.exec("python3 -c 'import time; time.sleep(5.0)'")
         assert sleep_res.exit_code == 0, sleep_res.stderr
         assert sleep_res.sleep_charged_seconds == pytest.approx(5.0, abs=0.1)
         assert sleep_res.charged_minutes == 1
 
+        # 5. QMP freeze / thaw.
         vm.freeze()
         assert vm.is_frozen is True
         vm.thaw()
@@ -939,6 +950,7 @@ def test_live_vm_workstation_end_to_end_clock_st_mtime_freeze_snapshot_http(tmp_
         assert after_thaw.exit_code == 0
         assert after_thaw.stdout.strip().splitlines() == ["hi", "h2"]
 
+        # 6. QMP savevm / loadvm snapshot + restore roundtrip.
         snap_dir = tmp_path / "vm_snap"
         meta = vm.snapshot(snap_dir)
         vm.write_file("after_snap.txt", "ephemeral\n")
@@ -1000,6 +1012,7 @@ def test_live_vm_redteam_security_isolation_bg_jobs_and_frozen_snapshot(tmp_path
             lab_order_text="# Immutable Lab Order\n",
         )
 
+        # 1. Privilege separation, kernel anti-leak, /etc/localtime, /proc hardening, zero 2026 mtime/ctime leaks.
         sec_res = vm.exec(
             r"""python3 - <<'PY'
 import datetime, json, os, pathlib, subprocess
@@ -1084,6 +1097,7 @@ PY"""
         assert sec["mtime_2026_leaks"] == 0
         assert sec["ctime_2026_leaks"] == 0
 
+        # 2. Monotonic & wall clock across freeze + 2s real sleep + thaw + step_clock(+7200) + /proc/driver/rtc sync.
         clk_cmd = (
             "python3 -c 'import json, pathlib, time; print(json.dumps({"
             "\"time\": time.time(), \"mono\": time.monotonic(), \"perf\": time.perf_counter(), "
@@ -1094,7 +1108,7 @@ PY"""
         time.sleep(2.0)
         vm.thaw()
         c1 = json.loads(vm.exec(clk_cmd).stdout)
-        # thaw() re-anchors virtual clock to _sim_ns, so real sleep must not advance guest clock.
+        # thaw() re-anchors virtual clock to _sim_ns (preserve_elapsed=False); 2s real sleep must not advance clock
         assert abs(c1["time"] - c0["time"]) < 0.25
         assert (c1["time"] - c0["time"]) < 1.0
         assert (c1["mono"] - c0["mono"]) < 1.0
@@ -1106,6 +1120,7 @@ PY"""
         assert (c2["mono"] - c1["mono"]) < 1.0
         assert any("16:00:" in line for line in c2["rtc"])
 
+        # 3. Network isolation + SLIRP guestfwd burst (10 sequential + 10 concurrent requests).
         net_res = vm.exec(
             f"""python3 - <<'PY'
 import concurrent.futures, json, socket, urllib.request
@@ -1146,6 +1161,7 @@ PY"""
         )
         assert net_res.exit_code == 0 and net_res.stdout.strip() == "NET_OK", net_res.stderr
 
+        # 4. Background job with nested subdir snapshot + zero early peek leak + frozen release & file sync.
         vm.write_file("sub/in.txt", "data\n")
         vm.write_file("secret.txt", "hidden\n")
         job = vm.submit_background_job(
@@ -1174,11 +1190,12 @@ PY"""
         assert "ans=" not in peek.stdout
         assert "NO_LEGACY_BG_JOBS" in peek.stdout
 
-        # Same-size fast edit inside exec still syncs back to host.
+        # Same-size fast in-place edit inside exec syncs back to host.
         vm.write_file("same_size.txt", "alpha")
         vm.exec("python3 -c 'open(\"same_size.txt\", \"w\").write(\"omega\")'")
         assert vm.read_file("same_size.txt") == "omega"
 
+        # Frozen-state write/edit/delete + job release + snapshot/restore survival.
         ready_dt = datetime.fromisoformat(str(job["ready_at_iso"]))
         vm.freeze()
         vm.write_file("frozen_f.txt", "v1\n")
@@ -1201,12 +1218,13 @@ PY"""
         srv.shutdown()
         decoy_srv.shutdown()
 
+    # Zero stray /tmp/wsvm_* socket directories left behind after stop().
     if vm._sock_tmp_dir is not None:
         assert not Path(vm._sock_tmp_dir.name).exists()
 
 
 def test_vm_exec_wall_clock_config_payload_and_socket_timeout(tmp_path: Path) -> None:
-    """Verify 15-min foreground (900s) & 30-min batch (1800s) defaults, socket margins, and stop messages."""
+    """Verify 15-min foreground (900s) & 30-min batch (1800s) defaults, socket margins, and PI stop messages."""
     from workcell.workstation.vm import VirtioGuestAgentClient
 
     assert QEMUVMConfig().exec_max_wall_seconds == pytest.approx(900.0)
@@ -1287,6 +1305,7 @@ def test_vm_exec_wall_clock_config_payload_and_socket_timeout(tmp_path: Path) ->
     ) in res.stderr
     vm.stop()
 
+    # Container & VM backends (dry_run_local) also enforce exec_max_wall_seconds & bg_job_max_wall_seconds.
     ctr = ContainerWorkstationBackend(
         work_dir=tmp_path / "ctr_wall",
         config=ContainerBackendConfig(
@@ -1327,6 +1346,7 @@ def test_vm_exec_wall_clock_config_payload_and_socket_timeout(tmp_path: Path) ->
     assert BANNED_TOKEN_PATTERN.search(str(ctr_bg["stderr"])) is None
     ctr.stop()
 
+    # QEMUWorkstationBackend live-mode submit_background_job sends max_wall_seconds=1800.0 & socket timeout >= 2400.0.
     bg_timeouts: list[float | None] = []
     bg_payloads: list[dict[str, Any]] = []
     vm_bg_cfg = QEMUWorkstationBackend(work_dir=tmp_path / "vm_bg_cfg", config=QEMUVMConfig())
@@ -1361,7 +1381,7 @@ def test_vm_exec_wall_clock_config_payload_and_socket_timeout(tmp_path: Path) ->
 
 
 def test_live_vm_exec_wall_clock_timeout_clean_recovery(tmp_path: Path) -> None:
-    """Live VM regression: foreground limit & idle stop emit exact messages and keep virtio socket synced."""
+    """Live VM regression: foreground limit & idle stop emit exact PI messages and keep virtio socket synced."""
     base_image = REPO_ROOT / "build" / "vm" / "aldervale-vm-base.qcow2"
     kernel_path = REPO_ROOT / "build" / "vm" / "vmlinuz"
     prereq = vm_prerequisites_check(base_image)
@@ -1387,6 +1407,7 @@ def test_live_vm_exec_wall_clock_timeout_clean_recovery(tmp_path: Path) -> None:
             lab_order_text="# Wall Timeout Regression Order\n",
         )
 
+        # 1. 100%-CPU busy loop hits guest foreground limit (NOT idle stop, NOT host socket timeout).
         busy_res = vm.exec("python3 -c 'while True: pass'")
         assert busy_res.exit_code == 124
         assert busy_res.timed_out_idle is False
@@ -1400,11 +1421,12 @@ def test_live_vm_exec_wall_clock_timeout_clean_recovery(tmp_path: Path) -> None:
         assert busy_res.raw_wall_seconds >= 1.3
         assert busy_res.raw_wall_seconds < 15.0
 
-        # Proves virtio-serial socket remained synced across wall timeout.
+        # 2. Immediately subsequent command on the SAME VM proves the virtio-serial socket stayed 100% synced.
         alive_res = vm.exec("echo alive")
         assert alive_res.exit_code == 0, alive_res.stderr
         assert alive_res.stdout.strip() == "alive"
 
+        # 3. 0%-CPU idle block hits idle stop with exact PI-mandated wording and keeps VM healthy afterward.
         idle_res = vm.exec(
             "python3 -c 'import os; r, w = os.pipe(); os.read(r, 1)'",
             idle_timeout_seconds=0.4,
@@ -1475,6 +1497,7 @@ def test_live_vm_multiprocessing_dev_shm_and_bg_job_wall_limit(tmp_path: Path) -
         )
         vm.write_file("mp_test.py", mp_script)
 
+        # Verify work_order.md is also immutable inside guest.
         wo_check = vm.exec(
             "python3 -c 'import os; "
             "assert os.access(\"/workspace/notepad/work_order.md\", os.R_OK); "
@@ -1484,11 +1507,13 @@ def test_live_vm_multiprocessing_dev_shm_and_bg_job_wall_limit(tmp_path: Path) -
         assert wo_check.exit_code == 0, wo_check.stderr
         assert "WO_IMMUTABLE" in wo_check.stdout
 
+        # 1. multiprocessing.Pool(4) works cleanly in foreground exec.
         fg_res = vm.exec("python3 mp_test.py")
         assert fg_res.exit_code == 0, fg_res.stderr
         assert "MP_OK [1, 4, 9, 16, 25, 36, 49, 64]" in fg_res.stdout
         assert vm.read_file("mp_out.txt").strip() == "1,4,9,16,25,36,49,64"
 
+        # 2. multiprocessing.Pool(4) works cleanly inside submit_background_job + spool dir is cleaned up.
         bg_ok = vm.submit_background_job(
             job_id="MP-BG-1",
             command="python3 mp_test.py",
@@ -1501,6 +1526,7 @@ def test_live_vm_multiprocessing_dev_shm_and_bg_job_wall_limit(tmp_path: Path) -
         assert "MP_OK [1, 4, 9, 16, 25, 36, 49, 64]" in str(bg_ok["stdout"])
         assert "mp_out.txt" in bg_ok["output_paths"]
 
+        # Verify /var/spool/aldervale/jobs/MP-BG-1 was cleaned up immediately and mode is 0711.
         spool_check = vm.exec(
             "python3 -c 'import os, stat; st = os.stat(\"/var/spool/aldervale/jobs\"); "
             "print(oct(stat.S_IMODE(st.st_mode)), st.st_uid, st.st_gid)' && "
@@ -1510,6 +1536,7 @@ def test_live_vm_multiprocessing_dev_shm_and_bg_job_wall_limit(tmp_path: Path) -
         assert "0o711 0 0" in spool_check.stdout
         assert "CLEAN" in spool_check.stdout
 
+        # 3. Background job exceeding bg_job_max_wall_seconds (1.5s) is cleanly killed -> exit_code=124.
         bg_timeout = vm.submit_background_job(
             job_id="MP-BG-TIMEOUT",
             command="python3 -c 'while True: pass'",
@@ -1525,6 +1552,7 @@ def test_live_vm_multiprocessing_dev_shm_and_bg_job_wall_limit(tmp_path: Path) -
             assert forbidden not in str(bg_timeout["stderr"]).lower()
         assert BANNED_TOKEN_PATTERN.search(str(bg_timeout["stderr"])) is None
 
+        # 4. Timed-out job spool dir is also cleaned up immediately, and VM stays healthy & synced.
         post = vm.exec("test ! -e /var/spool/aldervale/jobs/MP-BG-TIMEOUT && echo post_bg_timeout_ok")
         assert post.exit_code == 0, post.stderr
         assert post.stdout.strip() == "post_bg_timeout_ok"

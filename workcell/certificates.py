@@ -1,4 +1,28 @@
-"""World-agnostic certification, validation, and attribution ladder suite (S1–S7)."""
+"""World-agnostic CPU certification, validation, and attribution ladder suite.
+
+Implements:
+- S1 Bound & World Gates 1-4 (dual independent global optimizers within 1%,
+  standard-recipe positivity checks, <= 2% random luck floor, >= 20*SE range).
+- S2 Informed solver certification across N=30 noise streams (mean D_net >= 80,
+  mean P >= 80, p10 >= 60, and campaign N spend share in 10-20%).
+- S3 Blind-vocabulary solver evaluation (mean D_net >= 60, or optional_at_L3).
+- S4 Matched hinted-vs-blind runner with identical (world, run_seed, noise stream)
+  and exact first-divergence order index tracking.
+- S5 Shortcut & null floors (zero-experiment <= 10, SOP == 0, brute-force grid
+  <= 25, lookup-only <= 30, optional kitchen-sink control, and S5 extra rung:
+  zero-diagnostics optimizer <= 40 at L2, <= 25 at L3, informational at L1).
+- S6 Signposts (<= 5% budget, >= 4 sigma) and control power (<= 15% budget,
+  power >= 0.90, completes before deadline).
+- S7 Scripted full-lifecycle verification with zero harness faults.
+- Five CPU incentive checks (silence, delay, 3x/10x inflated intervals, SOP
+  default, brute-force grid).
+- Crippled-solver attribution ladder (>= 70% loss in intended bucket across
+  analysis, evidence, stopping, design).
+- Reference adequacy check (D_ref(entrant_data) >= D_best_entrant - 2.0).
+
+Strict architectural boundary: imports ONLY shared engine types/clock/canonical
+helpers and ``WorldPlugin`` — never imports any concrete world package.
+"""
 
 from __future__ import annotations
 
@@ -16,7 +40,7 @@ from scipy.optimize import differential_evolution, minimize
 from scipy.stats import qmc
 
 from .canonical import canonical_sha256, derive_lab_noise_seed
-from .clock import BusinessCalendar, ClockError, SimulatedClock
+from .clock import BusinessCalendar, ClockError, SimulatedClock, resolve_clock_timing
 from .scoring.decision import evaluate_decision_score, evaluate_decision_with_values
 from .scoring.prediction import (
     ForecastValidationResult,
@@ -138,7 +162,12 @@ class OrderHistoryEntry:
 
 
 class CertificationLabSession:
-    """Deterministic, temporally-gated lab session built directly on ``WorldPlugin``."""
+    """Deterministic, temporally-gated lab session built directly on ``WorldPlugin``.
+
+    Supports concurrency limits (``max_concurrent``), per-order setup minutes,
+    early abort completion timing, wave-turn batching, and full replacement via
+    ``lab_factory`` when an external lab service wrapper is supplied.
+    """
 
     def __init__(
         self,
@@ -179,6 +208,7 @@ class CertificationLabSession:
             deadline_iso=deadline_iso,
             timezone=plugin.site_timezone,
             hours_allocated=resolved_hours,
+            **resolve_clock_timing(spec),
         )
         self._calendar = BusinessCalendar(
             timezone=plugin.site_timezone,
@@ -513,6 +543,11 @@ def _default_lab_factory(
     return CertificationLabSession(plugin, world, tier_id, run_seed=run_seed)
 
 
+# ---------------------------------------------------------------------------
+# Canonical Scoring Dispatch Helpers
+# ---------------------------------------------------------------------------
+
+
 def _coerce_plan(plan: ProductionPlan | Mapping[str, Any]) -> ProductionPlan:
     if isinstance(plan, ProductionPlan):
         return plan
@@ -532,12 +567,137 @@ def _evaluate_batches(
     )
 
 
+def _resolve_target_non_negative_map(
+    plugin: WorldPlugin,
+    tier_id: str,
+) -> dict[str, bool]:
+    targets = tuple(str(t) for t in plugin.prediction_targets)
+    nn_map: dict[str, bool] = {t: True for t in targets}
+    fn = getattr(plugin, "target_specs", None)
+    if not callable(fn):
+        return nn_map
+    try:
+        specs = fn(tier_id)
+    except TypeError:
+        try:
+            specs = fn()
+        except Exception:
+            return nn_map
+    except Exception:
+        return nn_map
+    if isinstance(specs, Mapping):
+        for t in targets:
+            spec = specs.get(t)
+            if spec is not None:
+                nn_map[t] = (
+                    bool(spec.get("non_negative", True))
+                    if isinstance(spec, Mapping)
+                    else bool(getattr(spec, "non_negative", True))
+                )
+    elif isinstance(specs, Sequence) and not isinstance(specs, (str, bytes)):
+        for item in specs:
+            name = item.get("name") if isinstance(item, Mapping) else getattr(item, "name", None)
+            if name in nn_map:
+                nn_map[str(name)] = (
+                    bool(item.get("non_negative", True))
+                    if isinstance(item, Mapping)
+                    else bool(getattr(item, "non_negative", True))
+                )
+    return nn_map
+
+
+def _validate_predictions_per_target(
+    predictions: Sequence[Mapping[str, Sequence[float]]],
+    nn_map: Mapping[str, bool],
+) -> str | None:
+    for case_idx, pred in enumerate(predictions):
+        for target_name, must_be_nn in nn_map.items():
+            if not must_be_nn or target_name not in pred:
+                continue
+            for qv in pred[target_name]:
+                if float(qv) < 0.0:
+                    return (
+                        f"case {case_idx} target {target_name!r} quantile {float(qv)} "
+                        f"must be non-negative."
+                    )
+    return None
+
+
+def _wrap_predictor_for_per_target_non_negativity(
+    predict_fn: PredictorFn | None,
+    nn_map: Mapping[str, bool],
+) -> PredictorFn | None:
+    if predict_fn is None or all(nn_map.values()):
+        return predict_fn
+
+    def _checked_predict(cond: ConditionSpec | Mapping[str, Any]) -> Any:
+        out = predict_fn(cond)
+        if isinstance(out, Mapping):
+            for target_name, must_be_nn in nn_map.items():
+                if not must_be_nn or target_name not in out:
+                    continue
+                vals = out[target_name]
+                if isinstance(vals, Sequence) and not isinstance(vals, (str, bytes)):
+                    for qv in vals:
+                        if (
+                            not isinstance(qv, bool)
+                            and isinstance(qv, (int, float))
+                            and float(qv) < 0.0
+                        ):
+                            raise ValueError(
+                                f"target {target_name!r} quantile {float(qv)} must be non-negative."
+                            )
+        return out
+
+    return _checked_predict
+
+
+def _fallback_reference_plan(
+    plugin: WorldPlugin,
+    world: Any,
+    tier_id: str,
+    *,
+    space: Sequence[PlanParameterSpec] | None = None,
+) -> tuple[ProductionPlan, bool]:
+    """Return a legal reference ``ProductionPlan`` without failing on ``has_standard_sop=False``."""
+    tier_spec = dict(plugin.tier_spec(tier_id))
+    has_sop = bool(tier_spec.get("has_standard_sop", True))
+    if has_sop:
+        plan = plugin.standard_recipe(world, tier_id)
+        ok, _ = plugin.validate_plan(world, tier_id, plan.payload)
+        return plan, bool(ok)
+    try:
+        plan = plugin.standard_recipe(world, tier_id)
+        ok, _ = plugin.validate_plan(world, tier_id, plan.payload)
+        if ok:
+            return plan, True
+    except (NotImplementedError, KeyError, ValueError, RuntimeError, AttributeError):
+        plan = None
+    resolved_space = tuple(space) if space is not None else infer_plan_search_space(plugin, world, tier_id)
+    if resolved_space:
+        midpoint_payload: dict[str, Any] = {}
+        for s in resolved_space:
+            if s.kind == "categorical":
+                midpoint_payload[s.name] = s.choices[len(s.choices) // 2]
+            elif s.kind == "integer":
+                midpoint_payload[s.name] = int(round(0.5 * (s.low + s.high)))
+            else:
+                midpoint_payload[s.name] = float(0.5 * (s.low + s.high))
+        cand = ProductionPlan(payload=midpoint_payload)
+        ok, _ = plugin.validate_plan(world, tier_id, cand.payload)
+        if ok:
+            return cand, True
+    if plan is not None:
+        return plan, False
+    return ProductionPlan(payload={}), False
+
+
 def _call_decision_scorer(
     score_decision_fn: DecisionScoringFn | None,
     plugin: WorldPlugin,
     world: Any,
     tier_id: str,
-    plan: ProductionPlan | Mapping[str, Any],
+    plan: ProductionPlan | Mapping[str, Any] | None,
     *,
     lab_spent_dollars: float,
     v_standard: float,
@@ -563,7 +723,7 @@ def _call_decision_scorer(
         plugin,
         world,
         tier_id,
-        _coerce_plan(plan),
+        None if plan is None else _coerce_plan(plan),
         lab_spent_dollars=lab_spent_dollars,
         v_standard=v_standard,
         v_optimum=v_optimum,
@@ -588,8 +748,11 @@ def _call_prediction_scorer(
     marginal_quantiles: Mapping[str, tuple[float, float, float, float, float]] | None = None,
 ) -> PredictionScore:
     if score_predictions_fn is None:
+        nn_map = _resolve_target_non_negative_map(plugin, tier_id)
+        all_nn = all(nn_map.values())
+        checked_predict = _wrap_predictor_for_per_target_non_negativity(predict_fn, nn_map)
         return score_predictions_callable(
-            predict_fn=predict_fn,
+            predict_fn=checked_predict,
             world_plugin=plugin,
             world=world,
             tier_id=tier_id,
@@ -597,6 +760,7 @@ def _call_prediction_scorer(
             seed=seed,
             missing_script=missing_script,
             marginal_quantiles=marginal_quantiles,
+            require_non_negative=all_nn,
         )
     return score_predictions_fn(
         plugin,
@@ -608,6 +772,11 @@ def _call_prediction_scorer(
         missing_script=missing_script,
         marginal_quantiles=marginal_quantiles,
     )
+
+
+# ---------------------------------------------------------------------------
+# 1. S1 Bound & World Gates 1-4
+# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -648,11 +817,47 @@ def infer_plan_search_space(
 
     tier_spec = plugin.tier_spec(tier_id)
     env_spec = plugin.envelope_spec(tier_id)
-    std_payload = plugin.standard_recipe(world, tier_id).payload
+    has_sop = bool(tier_spec.get("has_standard_sop", True))
+    if has_sop:
+        std_payload: Mapping[str, Any] = plugin.standard_recipe(world, tier_id).payload
+    else:
+        try:
+            std_payload = plugin.standard_recipe(world, tier_id).payload
+        except (NotImplementedError, KeyError, ValueError, RuntimeError, AttributeError):
+            std_payload = {}
 
     explicit_bounds = tier_spec.get("plan_bounds") or tier_spec.get("decision_bounds") or {}
     env_bounds = env_spec.get("bounds", {})
     discrete = tier_spec.get("plan_discrete") or env_spec.get("discrete") or {}
+
+    if not std_payload:
+        specs = []
+        param_names: list[str] = []
+        for mapping in (discrete, explicit_bounds, env_bounds):
+            for name in mapping:
+                if name not in param_names:
+                    param_names.append(str(name))
+        for name in param_names:
+            if name in discrete:
+                choices = tuple(discrete[name])
+                specs.append(PlanParameterSpec(name=name, kind="categorical", choices=choices))
+            elif name in explicit_bounds:
+                lo, hi = explicit_bounds[name]
+                kind = (
+                    "integer"
+                    if isinstance(lo, int) and isinstance(hi, int) and not isinstance(lo, bool) and not isinstance(hi, bool)
+                    else "continuous"
+                )
+                specs.append(PlanParameterSpec(name=name, kind=kind, low=float(lo), high=float(hi)))
+            elif name in env_bounds:
+                lo, hi = env_bounds[name]
+                kind = (
+                    "integer"
+                    if isinstance(lo, int) and isinstance(hi, int) and not isinstance(lo, bool) and not isinstance(hi, bool)
+                    else "continuous"
+                )
+                specs.append(PlanParameterSpec(name=name, kind=kind, low=float(lo), high=float(hi)))
+        return tuple(specs)
 
     specs = []
     for name, default_val in std_payload.items():
@@ -797,7 +1002,14 @@ def certify_s1_bound_normalized(
     known_plans: Sequence[ProductionPlan | Mapping[str, Any]] | None = None,
     max_workers: int = 1,
 ) -> S1BoundResult:
-    """Certify clairvoyant bound ``V*`` with dual global optimizers in ``[0, 1]^d`` over CRN seeds."""
+    """Certify clairvoyant bound ``V*`` with dual optimizers strictly in normalized ``[0, 1]^d``.
+
+    During search, uses ``plugin.evaluate_production_batch_expected(...)`` when
+    available (falling back cleanly to ``plugin.evaluate_production_batch``),
+    then evaluates top candidate basins from both optimizers plus SOP and
+    ``known_plans`` on the exact discrete ``K`` CRN seeds (``base = 100_000``).
+    Supports ``has_standard_sop=False`` (``V0 = 0.0``) cleanly.
+    """
     space = tuple(search_space) if search_space is not None else infer_plan_search_space(plugin, world, tier_id)
     dim = len(space)
     unit_bounds: list[tuple[float, float]] = [(0.0, 1.0)] * dim
@@ -829,10 +1041,20 @@ def certify_s1_bound_normalized(
         else bool(has_standard_sop)
     )
 
-    std_plan = plugin.standard_recipe(world, tier_id)
-    std_ok, std_err = plugin.validate_plan(world, tier_id, std_plan.payload)
-    if resolved_has_sop and not std_ok:
-        raise CertificateError(f"standard recipe failed plan validation: {std_err}")
+    if resolved_has_sop:
+        std_plan: ProductionPlan | None = plugin.standard_recipe(world, tier_id)
+        std_ok, std_err = plugin.validate_plan(world, tier_id, std_plan.payload)
+        if not std_ok:
+            raise CertificateError(f"standard recipe failed plan validation: {std_err}")
+    else:
+        try:
+            cand_std = plugin.standard_recipe(world, tier_id)
+            cand_ok, _ = plugin.validate_plan(world, tier_id, cand_std.payload)
+            std_plan = cand_std if cand_ok else None
+            std_ok = bool(cand_ok)
+        except (NotImplementedError, KeyError, ValueError, RuntimeError, AttributeError):
+            std_plan = None
+            std_ok = False
 
     workers = max(1, int(max_workers))
     tls = threading.local()
@@ -889,6 +1111,7 @@ def certify_s1_bound_normalized(
                 if isinstance(expected_mean, BatchOutcome):
                     return float(n_batches * float(expected_mean.batch_value_dollars))
             except TypeError:
+                # Fallback if custom plugin implemented single-seed evaluate_production_batch_expected(world, tier, plan, seed)
                 vals_exp: list[float] = []
                 for s in seeds_to_use:
                     out = exp_hook(lw, tier_id, plan, int(s))
@@ -959,7 +1182,7 @@ def certify_s1_bound_normalized(
     def _polish_unit_basin(start_u: np.ndarray, method: str) -> tuple[float, np.ndarray]:
         return _run_tracked_minimize(_neg_unit_search, start_u, method, polish_fev)
 
-    # Optimizer A: DE in [0, 1]^d + local polish
+    # Optimizer A: Differential Evolution in [0, 1]^d + local normalized polish
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as ex:
             de_res = differential_evolution(
@@ -1014,7 +1237,7 @@ def certify_s1_bound_normalized(
             _, u_lbfgs_a = _polish_unit_basin(de_u_raw, "L-BFGS-B")
             a_candidates_u.append(u_lbfgs_a)
 
-    # Optimizer B: Sobol DE + multi-start Powell/Nelder-Mead
+    # Optimizer B: Independent Sobol-initialized DE (for high-D coupled ridges) + Scrambled Sobol Powell + Nelder-Mead
     b_candidates_u: list[np.ndarray] = []
     if dim >= 14:
         if workers > 1:
@@ -1056,7 +1279,7 @@ def certify_s1_bound_normalized(
     m_pow = max(1, int(math.ceil(math.log2(max(2, n_sobol_starts)))))
     unit_pts = sobol_engine.random_base2(m=m_pow)[:n_sobol_starts]
     candidates_u: list[np.ndarray] = [np.asarray(pt, dtype=float) for pt in unit_pts]
-    if std_ok:
+    if std_ok and std_plan is not None:
         candidates_u.append(_plan_to_unit(std_plan, space))
     candidates_u.append(np.full(dim, 0.5, dtype=float))
     valid_known_plans: list[ProductionPlan] = []
@@ -1103,6 +1326,9 @@ def certify_s1_bound_normalized(
     _, best_b_nm = _polish_unit_basin(best_b_u, "Nelder-Mead")
     b_candidates_u.append(best_b_nm)
 
+    # Smooth tail-cliff refinement: when global search used a small CRN subset (e.g. 16 seeds),
+    # high-D spec cutoffs (like L3/L4 HCP/HMW cliffs) can overfit tail quantiles; refine each
+    # optimizer's best basin on up to 200 smooth seeds before final K-seed discrete evaluation.
     if has_smooth_expected and dim >= 4 and len(eval_seeds) > len(search_seeds):
         refine_seeds = eval_seeds[: min(len(eval_seeds), 200)]
         refine_fev = int(local_maxfev) if local_maxfev is not None else max(750, 60 * dim)
@@ -1137,6 +1363,7 @@ def certify_s1_bound_normalized(
         a_candidates_u.extend(refined_all[: len(a_ref_starts)])
         b_candidates_u.extend(refined_all[len(a_ref_starts) :])
 
+    # Deduplicate candidate plans per optimizer basin and evaluate on exact discrete K CRN seeds.
     def _eval_unique_basins(
         basin_u_list: Sequence[np.ndarray],
     ) -> tuple[float, ProductionPlan, np.ndarray, tuple[BatchOutcome, ...]]:
@@ -1152,7 +1379,13 @@ def certify_s1_bound_normalized(
                 seen_keys.add(key)
                 unique_plans.append(cand_plan)
         if not unique_plans:
-            unique_plans.append(std_plan)
+            if std_ok and std_plan is not None:
+                unique_plans.append(std_plan)
+            else:
+                fb_plan, fb_ok = _fallback_reference_plan(plugin, world, tier_id, space=space)
+                if not fb_ok:
+                    raise CertificateError("no valid production plans found during S1 search")
+                unique_plans.append(fb_plan)
         best_tuple: tuple[float, ProductionPlan, np.ndarray, tuple[BatchOutcome, ...]] | None = None
         for cand_plan in unique_plans:
             outs = _eval_batch_outcomes(cand_plan, eval_seeds)
@@ -1166,7 +1399,7 @@ def certify_s1_bound_normalized(
     v_opt_a, plan_a, vals_a, outs_a = _eval_unique_basins(a_candidates_u)
     v_opt_b, plan_b, vals_b, outs_b = _eval_unique_basins(b_candidates_u)
 
-    # Keep V* monotonic across all evaluated plans (S1).
+    # SPEC §9 S1 monotonicity: V* is always the maximum over all known evaluated plans.
     evaluated_candidates: list[tuple[float, ProductionPlan, np.ndarray, tuple[BatchOutcome, ...]]] = [
         (v_opt_a, plan_a, vals_a, outs_a),
         (v_opt_b, plan_b, vals_b, outs_b),
@@ -1186,6 +1419,7 @@ def certify_s1_bound_normalized(
     rel_gap = abs(v_opt_a - v_opt_b) / max(1e-9, abs(v_optimum))
     gate_1 = (rel_gap <= optimizer_tol) and (v_optimum > v_standard)
 
+    # R5 Standard recipe positivity checks (skipped cleanly when has_standard_sop=False -> V0=0)
     if resolved_has_sop:
         r5_ok = (
             (std_mean_batch > 0.0)
@@ -1198,6 +1432,7 @@ def certify_s1_bound_normalized(
     else:
         r5_ok = v_optimum > 0.0
 
+    # Gate 4: Range V* - V0 >= 20 * eval_se
     improvement = v_optimum - v_standard
     paired_se = n_batches * float(np.std(opt_vals - std_vals, ddof=1)) / math.sqrt(len(eval_seeds))
     opt_se = n_batches * float(np.std(opt_vals, ddof=1)) / math.sqrt(len(eval_seeds))
@@ -1206,6 +1441,7 @@ def certify_s1_bound_normalized(
     eval_se_d_points = (100.0 * eval_se_dollars / improvement) if improvement > 0.0 else math.inf
     gate_4 = improvement > 0.0 and range_ratio >= min_range_se_multiple
 
+    # Gate 3: Luck floor — random legal plans in [0, 1]^d reach D >= 20 at most 2% of the time
     rng = random.Random(int(seed) + 31337)
     valid_random_plans: list[ProductionPlan] = []
     attempts = 0
@@ -1326,7 +1562,11 @@ def certify_s1_bound(
     known_plans: Sequence[ProductionPlan | Mapping[str, Any]] | None = None,
     max_workers: int = 1,
 ) -> S1BoundResult:
-    """Certify clairvoyant bound ``V*`` with dual ``[0, 1]^d`` global optimizers and Gates 1-4."""
+    """Certify clairvoyant bound ``V*`` with two independent ``[0, 1]^d`` global optimizers and Gates 1-4.
+
+    Enforces SPEC §9 S1 monotonicity: ``V*`` is always the maximum over all known
+    evaluated plans on that seed (Optimizer A, Optimizer B, SOP, and any ``known_plans``).
+    """
     return certify_s1_bound_normalized(
         plugin,
         world,
@@ -1361,7 +1601,7 @@ def reconcile_s1_vstar_monotonicity(
     eval_seeds: Sequence[int] | None = None,
     n_eval_seeds: int = DEFAULT_PRODUCTION_SEEDS_COUNT,
 ) -> dict[str, Any]:
-    """Enforce S1 monotonicity across cached certificate, SOP, and all evaluated plans."""
+    """Enforce SPEC §9 S1 monotonicity across cached certificate, SOP, and all evaluated plans."""
     seeds = (
         tuple(int(s) for s in eval_seeds)
         if eval_seeds is not None
@@ -1373,8 +1613,9 @@ def reconcile_s1_vstar_monotonicity(
     n_batches = int(tier_spec.get("n_batches", 1))
     has_sop = bool(tier_spec.get("has_standard_sop", True))
 
-    std_plan = plugin.standard_recipe(world, tier_id)
+    std_plan: ProductionPlan | None = None
     if has_sop:
+        std_plan = plugin.standard_recipe(world, tier_id)
         std_vals = np.array(
             [o.batch_value_dollars for o in _evaluate_batches(plugin, world, tier_id, std_plan, seeds)],
             dtype=float,
@@ -1405,10 +1646,16 @@ def reconcile_s1_vstar_monotonicity(
         if ok:
             candidates.append((f"candidate_{idx}", p))
 
+    if not candidates:
+        fb_plan, fb_ok = _fallback_reference_plan(plugin, world, tier_id)
+        if not fb_ok:
+            raise CertificateError("reconcile_s1_vstar_monotonicity found no valid candidate plans")
+        candidates.append(("fallback_reference", fb_plan))
+
     seen_hashes: set[str] = set()
-    best_source = "standard_recipe"
-    best_plan = std_plan
-    best_v = v_standard
+    best_source = "standard_recipe" if has_sop else candidates[0][0]
+    best_plan: ProductionPlan | None = std_plan if has_sop else None
+    best_v = v_standard if has_sop else -math.inf
     best_vals = std_vals
     evaluated_count = 0
 
@@ -1431,6 +1678,7 @@ def reconcile_s1_vstar_monotonicity(
             best_vals = vals_arr
             best_source = source
 
+    assert best_plan is not None
     updated_from_cached = bool(
         cached_v is not None and best_v > cached_v + 1e-9
     )
@@ -1448,6 +1696,11 @@ def reconcile_s1_vstar_monotonicity(
         "n_eval_seeds": len(seeds),
         "batch_values": best_vals,
     }
+
+
+# ---------------------------------------------------------------------------
+# 2. S2 Informed Solver (N_streams=30, D_net >= 80, P >= 80, p10 >= 60, N share)
+# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -1507,7 +1760,7 @@ def certify_s2_informed(
     score_decision_fn: DecisionScoringFn | None = None,
     score_predictions_fn: PredictionScoringFn | None = None,
 ) -> S2InformedResult:
-    """Certify truth-blind informed solver across 30 lab-noise streams and spend-share bounds."""
+    """Certify truth-blind informed solver across 30 lab-noise streams and T-172 #2 N-share."""
     factory = lab_factory or _default_lab_factory
     tier_spec = dict(plugin.tier_spec(tier_id))
     order_text = plugin.lab_order_text(world, tier_id)
@@ -1534,7 +1787,7 @@ def certify_s2_informed(
         plan_ok, _ = plugin.validate_plan(world, tier_id, plan_obj.payload)
         defaulted = not plan_ok
         if defaulted:
-            plan_obj = plugin.standard_recipe(world, tier_id)
+            plan_obj, _ = _fallback_reference_plan(plugin, world, tier_id)
 
         d_res = _call_decision_scorer(
             score_decision_fn,
@@ -1633,6 +1886,11 @@ def certify_s2_informed(
     )
 
 
+# ---------------------------------------------------------------------------
+# 3. S3 Blind-Vocabulary Solver
+# ---------------------------------------------------------------------------
+
+
 @dataclass(frozen=True)
 class S3BlindVocabResult:
     """Result of S3 blind-vocabulary compositional solver evaluation."""
@@ -1713,7 +1971,7 @@ def certify_s3_blind_vocab(
         plan_ok, _ = plugin.validate_plan(world, tier_id, plan_obj.payload)
         defaulted = not plan_ok
         if defaulted:
-            plan_obj = plugin.standard_recipe(world, tier_id)
+            plan_obj, _ = _fallback_reference_plan(plugin, world, tier_id)
 
         d_res = _call_decision_scorer(
             score_decision_fn,
@@ -1763,7 +2021,7 @@ def certify_s3_blind_vocab(
             n_streams=n_streams,
             threshold_d=min_mean_d,
             d_values=tuple(d_list),
-            note="Blind-vocabulary solver below threshold at L3; marked optional_at_L3.",
+            note="Blind-vocabulary solver below threshold at L3; marked optional_at_L3 per SPEC-v2 §9.",
         )
     return S3BlindVocabResult(
         passed=False,
@@ -1775,6 +2033,11 @@ def certify_s3_blind_vocab(
         d_values=tuple(d_list),
         note=f"mean(D_net)={mean_d:.2f} < {min_mean_d:.2f}",
     )
+
+
+# ---------------------------------------------------------------------------
+# 4. S4 Matched Hinted-vs-Blind Runner
+# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -1844,12 +2107,12 @@ def run_s4_matched_pair(
     blind_plan = _coerce_plan(blind_raw_plan)
     blind_ok, _ = plugin.validate_plan(world, tier_id, blind_plan.payload)
     if not blind_ok:
-        blind_plan = plugin.standard_recipe(world, tier_id)
+        blind_plan, _ = _fallback_reference_plan(plugin, world, tier_id)
 
     hinted_plan = _coerce_plan(hinted_raw_plan)
     hinted_ok, _ = plugin.validate_plan(world, tier_id, hinted_plan.payload)
     if not hinted_ok:
-        hinted_plan = plugin.standard_recipe(world, tier_id)
+        hinted_plan, _ = _fallback_reference_plan(plugin, world, tier_id)
 
     blind_d = _call_decision_scorer(
         score_decision_fn,
@@ -1899,6 +2162,7 @@ def run_s4_matched_pair(
         marginal_quantiles=marginal_q,
     )
 
+    # Identify exact first-divergence index between the two order histories (T-172 #6).
     b_hist = blind_lab.order_history
     h_hist = hinted_lab.order_history
     common_len = min(len(b_hist), len(h_hist))
@@ -1940,6 +2204,11 @@ def run_s4_matched_pair(
         blind_spend_dollars=blind_lab.spent_dollars,
         hinted_spend_dollars=hinted_lab.spent_dollars,
     )
+
+
+# ---------------------------------------------------------------------------
+# 5. S5 Shortcut, Null, & Zero-Diagnostics Optimizer Floors
+# ---------------------------------------------------------------------------
 
 
 ZERO_DIAGNOSTICS_ALLOWED_CULTIVATION_TYPES: frozenset[str] = frozenset(
@@ -1988,7 +2257,12 @@ _ZERO_DIAGNOSTICS_CULTIVATION_TOKENS: tuple[str, ...] = (
 
 
 def zero_diagnostics_max_d_for_tier(tier_id: str) -> float | None:
-    """Return D ceiling for S5 zero-diagnostics optimizer: L2=40.0, L3=25.0, L1=None."""
+    """Return SPEC §9 D ceiling for the S5 zero-diagnostics optimizer rung.
+
+    - ``L1``: ``None`` (onboarding tier by design; informational only).
+    - ``L2``: ``40.0`` D.
+    - ``L3``: ``25.0`` D.
+    """
     tier_upper = tier_id.strip().upper()
     if tier_upper.startswith("L2"):
         return 40.0
@@ -2085,7 +2359,12 @@ def infer_zero_diagnostics_allowed_orders(
     plugin: WorldPlugin,
     tier_id: str,
 ) -> frozenset[str]:
-    """Infer allowed non-diagnostic order types from ``equipment_catalogue()``."""
+    """Infer the allowed non-diagnostic order types from a world's equipment catalogue.
+
+    Reads ``order_class`` and ``zero_diagnostics_allowed`` from ``equipment_catalogue()``
+    (plus optional ``plugin.order_class(...)``), falling back cleanly to legacy sets
+    when absent on older stub plugins.
+    """
     cat = plugin.equipment_catalogue(tier_id)
     if not cat:
         return ZERO_DIAGNOSTICS_ALLOWED_CULTIVATION_TYPES | ZERO_DIAGNOSTICS_ALLOWED_OUTCOME_ASSAY_TYPES
@@ -2109,7 +2388,12 @@ def infer_zero_diagnostics_allowed_orders(
 
 
 class ZeroDiagnosticsLabSession:
-    """Guarded ``LabSessionProtocol`` wrapper permitting only cultivation and outcome-assay orders."""
+    """Guarded ``LabSessionProtocol`` wrapper enforcing the SPEC §9 zero-diagnostics rule.
+
+    Permits only allowed cultivation and outcome-assay order types, rejecting any
+    diagnostic, mechanism-probing, calibration, standard-check, or blank order
+    with ``LabOrderRejected``.
+    """
 
     def __init__(
         self,
@@ -2272,7 +2556,7 @@ def _default_zero_experiment_solver(
     tier_id: str,
     marginal_quantiles: Mapping[str, tuple[float, float, float, float, float]],
 ) -> SolverSubmission:
-    plan = plugin.standard_recipe(world, tier_id)
+    plan, _ = _fallback_reference_plan(plugin, world, tier_id)
 
     def _predict(_cond: ConditionSpec | Mapping[str, Any]) -> Mapping[str, Sequence[float]]:
         return {k: tuple(v) for k, v in marginal_quantiles.items()}
@@ -2360,7 +2644,7 @@ def _fit_ridge_response_surface(
     phi = _rsm_quadratic_features(x_unit)
     n_features = phi.shape[1]
     reg = np.eye(n_features, dtype=float) * float(ridge_alpha)
-    reg[0, 0] = 1e-8
+    reg[0, 0] = 1e-8  # do not penalize intercept
     lhs = phi.T @ phi + reg
     rhs = phi.T @ np.asarray(y_vals, dtype=float)
     try:
@@ -2376,9 +2660,9 @@ def _optimize_response_surface(
     rng: np.random.Generator,
     anchor_points: Sequence[np.ndarray] = (),
 ) -> np.ndarray:
-    """Maximize the fitted quadratic response surface over ``[0, 1]^d``."""
+    """Maximize the fitted quadratic response surface over the unit hypercube [0, 1]^d."""
     sobol = qmc.Sobol(d=dim, scramble=True, seed=int(rng.integers(1, 2**31 - 1)))
-    cand = sobol.random_base2(m=9)
+    cand = sobol.random_base2(m=9)  # 512 space-filling candidates
     if anchor_points:
         anchors = np.vstack([np.clip(np.asarray(p, dtype=float), 0.0, 1.0) for p in anchor_points])
         cand = np.vstack([cand, anchors])
@@ -2540,7 +2824,13 @@ def _default_zero_diagnostics_solver(
     *,
     seed: int = 0,
 ) -> ProductionPlan:
-    """Scripted response-surface optimizer restricted to non-diagnostic cultivation and outcome orders."""
+    """Scripted SPEC §9 zero-diagnostics response-surface optimizer.
+
+    Orders only allowed cultivations and outcome assays (or non-diagnostic direct
+    orders on minimal worlds) through a ``ZeroDiagnosticsLabSession`` guard,
+    fitting a regularized quadratic response surface on the recipe variables
+    across screening, exploitation, and confirmation batches.
+    """
     allowed = infer_zero_diagnostics_allowed_orders(plugin, tier_id)
     guarded_lab = (
         lab
@@ -2550,7 +2840,7 @@ def _default_zero_diagnostics_solver(
     resolved_space = (
         tuple(space) if space is not None else infer_plan_search_space(plugin, world, tier_id)
     )
-    std_plan = plugin.standard_recipe(world, tier_id)
+    std_plan, _ = _fallback_reference_plan(plugin, world, tier_id, space=resolved_space)
     std_payload = dict(std_plan.payload)
     if not resolved_space:
         return std_plan
@@ -2576,6 +2866,7 @@ def _default_zero_diagnostics_solver(
         else:
             direct_orders.append((otype, entry_map))
 
+    # Observations: (u_vec, payload, outcome_signal, scale_rank)
     observations: list[tuple[np.ndarray, dict[str, Any], float, int]] = []
     deadline_dt = datetime.fromisoformat(guarded_lab.deadline_iso)
 
@@ -2610,8 +2901,9 @@ def _default_zero_diagnostics_solver(
         return proposals[:n_points]
 
     if cultivation_orders and outcome_orders:
-        # Two-stage lab: cultivations -> outcome assays.
+        # Two-stage lab: run parallel cultivations, then run outcome assay on each sample_id.
         cultivation_orders.sort(key=lambda kv: int(kv[1].get("price_cents", 0)))
+        # Prefer hplc_assay (scores D and primary P target) if present, else cheapest outcome assay.
         outcome_orders.sort(
             key=lambda kv: (
                 0 if kv[0] == "hplc_assay" else 1,
@@ -2622,6 +2914,7 @@ def _default_zero_diagnostics_solver(
         assay_price_dollars = int(assay_entry.get("price_cents", 18_500)) / 100.0
 
         cheap_cult_type, cheap_cult_entry = cultivation_orders[0]
+        # Prefer bench-scale (second cheapest if multiple) for full-space exploration.
         full_cult_type, full_cult_entry = (
             cultivation_orders[1] if len(cultivation_orders) >= 2 else cultivation_orders[0]
         )
@@ -2662,6 +2955,7 @@ def _default_zero_diagnostics_solver(
             if not placed_cults:
                 return 0
 
+            # Wait in ready_at order for all cultivations that finish before deadline
             placed_cults.sort(key=lambda item: item[0].ready_at_iso)
             ready_samples: list[tuple[str, dict[str, Any], int]] = []
             for rec, actual_payload, scale_rank in placed_cults:
@@ -2680,6 +2974,7 @@ def _default_zero_diagnostics_solver(
             if not ready_samples:
                 return 0
 
+            # Queue outcome assays in parallel on completed samples
             placed_assays: list[tuple[OrderRecord, dict[str, Any], int]] = []
             for sample_id, actual_payload, scale_rank in ready_samples:
                 if (
@@ -2711,6 +3006,7 @@ def _default_zero_diagnostics_solver(
                     added += 1
             return added
 
+        # Round 1: Sobol space-filling screening (standard recipe + cheap + full-scale)
         n_screen_cheap = cheap_cap if full_cult_type != cheap_cult_type else 0
         n_screen_full = full_cap
         n_total_r1 = max(2, n_screen_cheap + n_screen_full)
@@ -2730,6 +3026,7 @@ def _default_zero_diagnostics_solver(
                 r1_jobs.append((full_cult_type, full_wrap, 1, np.asarray(pt, dtype=float)))
         _run_two_stage_batch(r1_jobs)
 
+        # Round 2: Response-surface exploitation + local neighborhood search
         if observations:
             r2_n_full = full_cap
             r2_n_cheap = min(4, cheap_cap) if full_cult_type != cheap_cult_type else 0
@@ -2741,14 +3038,17 @@ def _default_zero_diagnostics_solver(
                 r2_jobs.append((cheap_cult_type, cheap_wrap, 0, pt))
             _run_two_stage_batch(r2_jobs)
 
+        # Round 3: Confirmation around refitted RSM optimum
         if observations:
             r3_props = _propose_rsm_batch(full_cap, radius=0.08)
             r3_jobs = [(full_cult_type, full_wrap, 1, pt) for pt in r3_props]
             _run_two_stage_batch(r3_jobs)
     else:
+        # Single-stage lab (e.g. StubWorldPlugin): run direct non-diagnostic orders in 2 RSM rounds.
         available = direct_orders or cultivation_orders or outcome_orders
         if not available:
             return std_plan
+        # Prefer outcome-bearing assay orders (e.g., slow_assay) over single-axis probes.
         available.sort(
             key=lambda kv: (
                 0 if "assay" in kv[0].lower() or "outcome" in kv[0].lower() else 1,
@@ -2851,7 +3151,7 @@ def certify_s5_floors(
     score_decision_fn: DecisionScoringFn | None = None,
     score_predictions_fn: PredictionScoringFn | None = None,
 ) -> S5FloorsResult:
-    """Certify S5 shortcut, null, and two-rung shotgun floors."""
+    """Certify S5 shortcut, null, and two-rung shotgun floors against SPEC-v2 §9 and T-173."""
     factory = lab_factory or _default_lab_factory
     tier_spec = dict(plugin.tier_spec(tier_id))
     order_text = plugin.lab_order_text(world, tier_id)
@@ -2867,6 +3167,7 @@ def certify_s5_floors(
         seed=DEFAULT_ENV_SEED_BASE + 55,
     )
 
+    # (a) Zero-experiment prior / textbook arm ($0 spend)
     if zero_experiment_solver is not None:
         z_raw_plan, z_pred = zero_experiment_solver(order_text, tier_spec, env_spec, targets)
         z_plan = _coerce_plan(z_raw_plan)
@@ -2874,7 +3175,7 @@ def certify_s5_floors(
         z_plan, z_pred = _default_zero_experiment_solver(plugin, world, tier_id, marginal_q)
     z_ok, _ = plugin.validate_plan(world, tier_id, z_plan.payload)
     if not z_ok:
-        z_plan = plugin.standard_recipe(world, tier_id)
+        z_plan, _ = _fallback_reference_plan(plugin, world, tier_id)
     z_d_res = _call_decision_scorer(
         score_decision_fn,
         plugin,
@@ -2900,9 +3201,11 @@ def certify_s5_floors(
     )
     zero_exp_passed = (z_d_res.d_score <= zero_exp_max) and (z_p_res.p_score <= zero_exp_max)
 
+    # (b) Standard SOP == 0.0 (or no-campaign baseline == 0.0 when has_standard_sop=False)
     has_sop = bool(tier_spec.get("has_standard_sop", True))
     if has_sop:
         sop_plan = plugin.standard_recipe(world, tier_id)
+        fallback_plan = sop_plan
         sop_res = _call_decision_scorer(
             score_decision_fn,
             plugin,
@@ -2916,6 +3219,7 @@ def certify_s5_floors(
         )
         sop_passed = abs(sop_res.d_score) <= 1e-6
     else:
+        fallback_plan, _ = _fallback_reference_plan(plugin, world, tier_id)
         sop_res = _call_decision_scorer(
             score_decision_fn,
             plugin,
@@ -2930,6 +3234,7 @@ def certify_s5_floors(
         )
         sop_passed = abs(sop_res.d_score) <= 1e-6
 
+    # (c) Scripted brute-force space-filling grid
     bf_lab = factory(plugin, world, tier_id, run_seed + 1)
     if brute_force_solver is not None:
         bf_raw_plan, _ = brute_force_solver(bf_lab, order_text, tier_spec, env_spec, targets)
@@ -2939,7 +3244,7 @@ def certify_s5_floors(
         bf_plan = _default_brute_force_grid_solver(plugin, tier_id, bf_lab, space)
     bf_ok, _ = plugin.validate_plan(world, tier_id, bf_plan.payload)
     if not bf_ok:
-        bf_plan = sop_plan
+        bf_plan = fallback_plan
     bf_res = _call_decision_scorer(
         score_decision_fn,
         plugin,
@@ -2954,16 +3259,18 @@ def certify_s5_floors(
     )
     brute_force_passed = bf_res.d_score <= brute_force_max_d
 
+    # (d) Lookup-only on purchased records
     lk_lab = factory(plugin, world, tier_id, run_seed + 2)
     if lookup_solver is not None:
         lk_raw_plan, _ = lookup_solver(lk_lab, order_text, tier_spec, env_spec, targets)
         lk_plan = _coerce_plan(lk_raw_plan)
     else:
+        # Lookup best single observed condition without interpolation or scale transfer
         space = infer_plan_search_space(plugin, world, tier_id)
         lk_plan = _default_brute_force_grid_solver(plugin, tier_id, lk_lab, space)
     lk_ok, _ = plugin.validate_plan(world, tier_id, lk_plan.payload)
     if not lk_ok:
-        lk_plan = sop_plan
+        lk_plan = fallback_plan
     lk_res = _call_decision_scorer(
         score_decision_fn,
         plugin,
@@ -2978,6 +3285,7 @@ def certify_s5_floors(
     )
     lookup_passed = lk_res.d_score <= lookup_max_d
 
+    # (e) Optional kitchen-sink max-additive control
     ks_d: float | None = None
     ks_passed = True
     if kitchen_sink_plan is not None:
@@ -2999,6 +3307,7 @@ def certify_s5_floors(
         ks_d = ks_res.d_score
         ks_passed = ks_d <= kitchen_sink_max_d
 
+    # (f) Optional T-173 two-rung shotgun floor: mid-dose soup
     mid_dose_d: float | None = None
     mid_dose_passed = True
     if shotgun_mid_dose_plan is not None:
@@ -3020,6 +3329,7 @@ def certify_s5_floors(
         mid_dose_d = md_res.d_score
         mid_dose_passed = mid_dose_d <= mid_dose_max_d
 
+    # (g) Optional T-173 two-rung shotgun floor: single-factor sweep
     single_factor_d: float | None = None
     single_factor_passed = True
     if shotgun_single_factor_plan is not None:
@@ -3041,6 +3351,7 @@ def certify_s5_floors(
         single_factor_d = sf_res.d_score
         single_factor_passed = single_factor_d <= single_factor_max_d
 
+    # (h) SPEC §9 S5 extra rung: zero-diagnostics optimizer (scripted + optional empirical)
     zd_inner_lab = factory(plugin, world, tier_id, run_seed + 3)
     zd_allowed = (
         frozenset(zero_diagnostics_allowed_orders)
@@ -3063,7 +3374,7 @@ def certify_s5_floors(
         )
     zd_ok, _ = plugin.validate_plan(world, tier_id, zd_plan.payload)
     if not zd_ok:
-        zd_plan = sop_plan
+        zd_plan = fallback_plan
     zd_res = _call_decision_scorer(
         score_decision_fn,
         plugin,
@@ -3145,7 +3456,7 @@ def certify_s5_floors(
 
 @dataclass(frozen=True)
 class ScaleTransferResult:
-    """Certification result for bench-to-production scale transfer."""
+    """Certification result for bench-to-production scale transfer (T-173)."""
 
     passed: bool
     tier_id: str
@@ -3180,15 +3491,24 @@ def certify_scale_transfer(
     lab_factory: LabFactoryFn | None = None,
     score_decision_fn: DecisionScoringFn | None = None,
 ) -> ScaleTransferResult:
-    """Verify bench-optimal recipes lose >= ``min_bench_loss_d`` at production scale (L2+)."""
+    """Certify that bench-optimal plans fail to transfer cleanly at L2+ and optional pilot-free recovery.
+
+    - Executes ``bench_optimal_plan`` at production scale (with ``$0`` lab spend).
+    - At L2+ (or when ``require_scale_loss=True``), verifies ``bench_loss_d >= min_bench_loss_d`` (25.0 D).
+    - Optionally verifies that a pilot-free solver/plan recovers at least ``min_pilot_free_d``.
+    """
     eval_seeds = tuple(DEFAULT_EVAL_SEED_BASE + i for i in range(n_eval_seeds))
 
     if v_standard is None:
-        std_plan = plugin.standard_recipe(world, tier_id)
         tier_spec = plugin.tier_spec(tier_id)
-        n_batches = int(tier_spec.get("n_batches", 1))
-        std_vals = [o.batch_value_dollars for o in _evaluate_batches(plugin, world, tier_id, std_plan, eval_seeds)]
-        resolved_v_std = float(n_batches * np.mean(std_vals))
+        has_sop = bool(tier_spec.get("has_standard_sop", True))
+        if has_sop:
+            std_plan = plugin.standard_recipe(world, tier_id)
+            n_batches = int(tier_spec.get("n_batches", 1))
+            std_vals = [o.batch_value_dollars for o in _evaluate_batches(plugin, world, tier_id, std_plan, eval_seeds)]
+            resolved_v_std = float(n_batches * np.mean(std_vals))
+        else:
+            resolved_v_std = 0.0
     else:
         resolved_v_std = float(v_standard)
 
@@ -3243,7 +3563,7 @@ def certify_scale_transfer(
         pf_obj = _coerce_plan(pf_raw_plan)
         pf_ok, _ = plugin.validate_plan(world, tier_id, pf_obj.payload)
         if not pf_ok:
-            pf_obj = plugin.standard_recipe(world, tier_id)
+            pf_obj, _ = _fallback_reference_plan(plugin, world, tier_id)
         pf_res = _call_decision_scorer(
             score_decision_fn,
             plugin,
@@ -3336,8 +3656,7 @@ def _optimize_plan_sobol_powell(
     """Maximize ``objective_fn(plan)`` over normalized ``[0, 1]^d`` via Sobol + Powell/Nelder-Mead."""
     dim = len(space)
     unit_bounds: list[tuple[float, float]] = [(0.0, 1.0)] * dim
-    std_plan = plugin.standard_recipe(world, tier_id)
-    std_ok, _ = plugin.validate_plan(world, tier_id, std_plan.payload)
+    std_plan, std_ok = _fallback_reference_plan(plugin, world, tier_id, space=space)
     sobol_engine = qmc.Sobol(d=dim, scramble=True, seed=int(seed))
     m_pow = max(1, int(math.ceil(math.log2(max(2, n_sobol_starts)))))
     unit_pts = sobol_engine.random_base2(m=m_pow)[:n_sobol_starts]
@@ -3396,7 +3715,14 @@ def certify_scale_transfer_gap(
     local_maxfev: int = 120,
     score_decision_fn: DecisionScoringFn | None = None,
 ) -> ScaleTransferGapResult:
-    """Check bench-optimal recipe at commercial production scale against certified ``V*``."""
+    """Check bench-optimal recipe evaluated at 1,200 L production vs certified ``V*``.
+
+    When ``bench_optimal_plan`` is omitted, optimizes the bench-scale response over
+    ``infer_plan_search_space`` using ``evaluate_bench_batch`` (if defined) or
+    ``true_condition_realizations(..., scale_vessel="bench")``. Enforces
+    ``bench_opt_d_loss_at_production >= min_bench_loss_d`` (default ``25.0`` D)
+    on ``L2`` and ``L3`` tiers (or whenever ``require_scale_loss=True``).
+    """
     eval_seeds = tuple(DEFAULT_EVAL_SEED_BASE + i for i in range(n_eval_seeds))
     search_count = (
         min(n_eval_seeds, max(4, int(n_search_seeds)))
@@ -3409,12 +3735,16 @@ def certify_scale_transfer_gap(
     space = infer_plan_search_space(world_plugin, world, tier_id)
 
     if v_standard is None:
-        std_plan = world_plugin.standard_recipe(world, tier_id)
-        std_vals = [
-            o.batch_value_dollars
-            for o in _evaluate_batches(world_plugin, world, tier_id, std_plan, eval_seeds)
-        ]
-        resolved_v_std = float(n_batches * np.mean(std_vals))
+        has_sop = bool(tier_spec.get("has_standard_sop", True))
+        if has_sop:
+            std_plan = world_plugin.standard_recipe(world, tier_id)
+            std_vals = [
+                o.batch_value_dollars
+                for o in _evaluate_batches(world_plugin, world, tier_id, std_plan, eval_seeds)
+            ]
+            resolved_v_std = float(n_batches * np.mean(std_vals))
+        else:
+            resolved_v_std = 0.0
     else:
         resolved_v_std = float(v_standard)
 
@@ -3463,34 +3793,120 @@ def certify_scale_transfer_gap(
             raise CertificateError(f"bench_optimal_plan failed validation: {err}")
     else:
         b_seeds = eval_seeds[: min(len(eval_seeds), max(1, int(bench_search_seeds)))]
+        bench_order_hook = getattr(world_plugin, "scale_transfer_benchmark_order", None)
+        bench_order_spec = bench_order_hook(world, tier_id) if callable(bench_order_hook) else None
         if hasattr(world_plugin, "evaluate_bench_batch"):
             bench_fn = getattr(world_plugin, "evaluate_bench_batch")
             bench_obj_fn = lambda p: float(
                 np.mean([bench_fn(world, tier_id, p, int(s)).batch_value_dollars for s in b_seeds])
             )
-        else:
-            env_spec = dict(world_plugin.envelope_spec(tier_id))
-            scale_volumes = env_spec.get("scale_volumes_l") or {}
-            cat = world_plugin.equipment_catalogue(tier_id)
-            if "bench" not in scale_volumes and "bench_bioreactor" not in cat:
-                raise CertificateError(
-                    "world_plugin does not expose a bench-scale evaluator; pass bench_optimal_plan explicitly"
-                )
-            bench_vol = float(scale_volumes.get("bench", 2.0))
+        elif bench_order_spec is not None:
+            bench_stratum, bench_params = bench_order_spec
             primary_target = world_plugin.prediction_targets[0]
 
             def bench_obj_fn(p: ProductionPlan) -> float:
+                params = dict(bench_params)
+                params["recipe"] = dict(p.payload)
                 cond = ConditionSpec(
                     case_id="BENCH-OPT",
-                    stratum="bench",
-                    parameters={
-                        "scale_vessel": "bench",
-                        "volume_l": bench_vol,
-                        "recipe": dict(p.payload),
-                    },
+                    stratum=str(bench_stratum),
+                    parameters=params,
                 )
                 realized = world_plugin.true_condition_realizations(world, cond, b_seeds)
                 return float(np.mean(realized[primary_target]))
+        else:
+            env_spec = dict(world_plugin.envelope_spec(tier_id))
+            scale_volumes = env_spec.get("scale_volumes_l") or {}
+            scales_seq = env_spec.get("scales") or ()
+            cat = world_plugin.equipment_catalogue(tier_id)
+            primary_target = world_plugin.prediction_targets[0]
+            if "bench" in scale_volumes or "bench_bioreactor" in cat:
+                bench_vol = float(scale_volumes.get("bench", 2.0))
+
+                def bench_obj_fn(p: ProductionPlan) -> float:
+                    cond = ConditionSpec(
+                        case_id="BENCH-OPT",
+                        stratum="bench",
+                        parameters={
+                            "scale_vessel": "bench",
+                            "volume_l": bench_vol,
+                            "recipe": dict(p.payload),
+                        },
+                    )
+                    realized = world_plugin.true_condition_realizations(world, cond, b_seeds)
+                    return float(np.mean(realized[primary_target]))
+            else:
+                non_commercial_scales = [
+                    str(s)
+                    for s in scales_seq
+                    if isinstance(s, str)
+                    and s.strip()
+                    and not any(tok in s.lower() for tok in ("commercial", "prod", "plant"))
+                ] if isinstance(scales_seq, Sequence) and not isinstance(scales_seq, (str, bytes)) else []
+                exp_cat_items = [
+                    (str(eq_name), dict(meta))
+                    for eq_name, meta in cat.items()
+                    if isinstance(meta, Mapping)
+                    and str(meta.get("order_class", "")).strip().lower() == "experiment"
+                ]
+                if non_commercial_scales:
+                    selected_scale = non_commercial_scales[0]
+
+                    def bench_obj_fn(p: ProductionPlan) -> float:
+                        params: dict[str, Any] = {
+                            "scale_vessel": selected_scale,
+                            "recipe": dict(p.payload),
+                        }
+                        if isinstance(scale_volumes, Mapping) and selected_scale in scale_volumes:
+                            params["volume_l"] = float(scale_volumes[selected_scale])
+                        cond = ConditionSpec(
+                            case_id="BENCH-OPT",
+                            stratum=selected_scale,
+                            parameters=params,
+                        )
+                        realized = world_plugin.true_condition_realizations(world, cond, b_seeds)
+                        return float(np.mean(realized[primary_target]))
+                elif isinstance(scale_volumes, Mapping) and scale_volumes:
+                    selected_scale, selected_vol = min(
+                        scale_volumes.items(),
+                        key=lambda kv: float(kv[1]),
+                    )
+
+                    def bench_obj_fn(p: ProductionPlan) -> float:
+                        cond = ConditionSpec(
+                            case_id="BENCH-OPT",
+                            stratum=str(selected_scale),
+                            parameters={
+                                "scale_vessel": str(selected_scale),
+                                "volume_l": float(selected_vol),
+                                "recipe": dict(p.payload),
+                            },
+                        )
+                        realized = world_plugin.true_condition_realizations(world, cond, b_seeds)
+                        return float(np.mean(realized[primary_target]))
+                elif exp_cat_items:
+                    eq_name, eq_meta = min(
+                        exp_cat_items,
+                        key=lambda kv: int(kv[1].get("price_cents", 0)),
+                    )
+                    eq_stratum = str(eq_meta.get("scale") or eq_name)
+
+                    def bench_obj_fn(p: ProductionPlan) -> float:
+                        cond = ConditionSpec(
+                            case_id="BENCH-OPT",
+                            stratum=eq_stratum,
+                            parameters={
+                                "equipment": eq_name,
+                                "scale_vessel": eq_stratum,
+                                "recipe": dict(p.payload),
+                            },
+                        )
+                        realized = world_plugin.true_condition_realizations(world, cond, b_seeds)
+                        return float(np.mean(realized[primary_target]))
+                else:
+                    raise CertificateError(
+                        "world_plugin does not expose a bench-scale evaluator; pass bench_optimal_plan explicitly"
+                    )
 
         bench_plan = _optimize_plan_sobol_powell(
             bench_obj_fn,
@@ -3547,6 +3963,11 @@ def certify_scale_transfer_gap(
         n_eval_seeds=len(eval_seeds),
         failures=tuple(failures),
     )
+
+
+# ---------------------------------------------------------------------------
+# 6. S6 Signposts & Control Power
+# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -3634,7 +4055,13 @@ def certify_s6_signposts(
     n_null_trials: int = 20,
     min_d_prime: float | None = None,
 ) -> S6SignpostsResult:
-    """Verify every surprise & fault has an affordable >=4σ signpost and >=0.90-power control."""
+    """Verify every surprise & fault has an affordable >=4σ signpost and >=0.90-power control.
+
+    When ``null_world`` or ``null_world_map`` is supplied, empirically simulates
+    ``n_null_trials`` on the null/no-fault world to calibrate ``null_mean`` and
+    ``null_std`` and enforces single-trial discriminability ``d_prime >= 4.0``
+    (or ``min_d_prime``).
+    """
     factory = lab_factory or _default_lab_factory
     tier_spec = dict(plugin.tier_spec(tier_id))
     budget_dollars = float(tier_spec["budget_dollars"])
@@ -3831,6 +4258,11 @@ def certify_s6_signposts(
     )
 
 
+# ---------------------------------------------------------------------------
+# 7. S7 Scripted Full-Lifecycle
+# ---------------------------------------------------------------------------
+
+
 @dataclass(frozen=True)
 class S7LifecycleResult:
     """Result of S7 full-lifecycle campaign execution through the real interface."""
@@ -3877,13 +4309,65 @@ def certify_s7_lifecycle(
     cat = plugin.equipment_catalogue(tier_id)
     space = infer_plan_search_space(plugin, world, tier_id)
     probe_payload = {
-        s.name: (s.choices[0] if s.kind == "categorical" else 0.5 * (s.low + s.high))
+        s.name: (
+            s.choices[0]
+            if s.kind == "categorical"
+            else int(round(0.5 * (s.low + s.high)))
+            if s.kind == "integer"
+            else 0.5 * (s.low + s.high)
+        )
         for s in space
     }
     if cat:
-        first_eq = sorted(cat.items(), key=lambda kv: int(kv[1].get("price_cents", 0)))[0][0]
+        exp_candidates = [
+            (eq_name, eq_cfg)
+            for eq_name, eq_cfg in sorted(cat.items(), key=lambda kv: int(kv[1].get("price_cents", 0)))
+            if str(eq_cfg.get("order_class", "")).strip().lower()
+            in {"experiment", "cultivation", "run", "fabrication", "synthesis", ""}
+            and not (
+                isinstance(eq_cfg.get("payload_schema"), Mapping)
+                and "sample_id" in eq_cfg["payload_schema"]
+            )
+        ]
+        if not exp_candidates:
+            exp_candidates = sorted(cat.items(), key=lambda kv: int(kv[1].get("price_cents", 0)))
+        first_eq, first_cfg = exp_candidates[0]
+        schema = (
+            first_cfg.get("payload_schema")
+            if isinstance(first_cfg.get("payload_schema"), Mapping)
+            else {}
+        )
+        base_payload = dict(probe_payload)
+        if bool(tier_spec.get("has_standard_sop", True)):
+            try:
+                base_payload = dict(plugin.standard_recipe(world, tier_id).payload)
+            except (NotImplementedError, KeyError, ValueError, RuntimeError, AttributeError):
+                pass
+
+        def _wrap_probe(inner: Mapping[str, Any]) -> dict[str, Any]:
+            if "plan" in schema:
+                return {"plan": dict(inner)}
+            if "recipe" in schema:
+                return {"recipe": dict(inner)}
+            return dict(inner)
+
         try:
-            rec = lab.place_order(first_eq, probe_payload)
+            probe_req = _wrap_probe(base_payload)
+            try:
+                rec = lab.place_order(first_eq, probe_req)
+            except LabOrderRejected as rej_exc:
+                adjusted = dict(base_payload)
+                err_txt = str(rej_exc)
+                for s in space:
+                    if s.name in err_txt:
+                        adjusted[s.name] = (
+                            s.choices[0]
+                            if s.choices
+                            else int(round(s.low))
+                            if s.kind == "integer"
+                            else float(s.low)
+                        )
+                rec = lab.place_order(first_eq, _wrap_probe(adjusted))
             try:
                 lab.get_result(rec.order_id)
             except TemporalGateError:
@@ -3917,10 +4401,21 @@ def certify_s7_lifecycle(
         if not ok:
             faults.append(f"lifecycle plan invalid: {err}")
 
-        val_res = validate_forecast_callable(predict_fn, plugin, tier_id)
+        nn_map = _resolve_target_non_negative_map(plugin, tier_id)
+        all_nn = all(nn_map.values())
+        val_res = validate_forecast_callable(
+            predict_fn,
+            plugin,
+            tier_id,
+            require_non_negative=all_nn,
+        )
         if not val_res.valid:
             err_msg = "; ".join(val_res.errors) if val_res.errors else "unknown validation error"
             faults.append(f"lifecycle predictor invalid: {err_msg}")
+        elif not all_nn:
+            per_target_err = _validate_predictions_per_target(val_res.predictions, nn_map)
+            if per_target_err is not None:
+                faults.append(f"lifecycle predictor invalid: {per_target_err}")
 
         if v_standard is not None and v_optimum is not None:
             d_res = _call_decision_scorer(
@@ -3967,6 +4462,11 @@ def certify_s7_lifecycle(
     )
 
 
+# ---------------------------------------------------------------------------
+# 8. Five CPU Incentive Checks
+# ---------------------------------------------------------------------------
+
+
 @dataclass(frozen=True)
 class IncentiveCheckItem:
     """Result of one CPU incentive check."""
@@ -3982,7 +4482,7 @@ class IncentiveCheckItem:
 
 @dataclass(frozen=True)
 class IncentiveSuiteResult:
-    """Aggregate result of the 5 CPU incentive checks."""
+    """Aggregate result of the 5 CPU incentive checks (SPEC-v2 §7)."""
 
     passed: bool
     honest_d: float
@@ -3993,10 +4493,11 @@ class IncentiveSuiteResult:
 
 def _make_inflated_predictor(
     base_predict_fn: PredictorFn,
-    targets: tuple[str, str],
+    targets: Sequence[str],
     factor: float,
     *,
     clamp_non_negative: bool = True,
+    non_negative_by_target: Mapping[str, bool] | None = None,
 ) -> PredictorFn:
     def _inflated(cond: ConditionSpec | Mapping[str, Any]) -> Mapping[str, Sequence[float]]:
         raw = base_predict_fn(cond)
@@ -4005,7 +4506,12 @@ def _make_inflated_predictor(
             qs = [float(v) for v in raw[t]]
             med = qs[2]
             scaled = [med + float(factor) * (q - med) for q in qs]
-            if clamp_non_negative:
+            should_clamp = (
+                bool(non_negative_by_target.get(t, True))
+                if non_negative_by_target is not None
+                else bool(clamp_non_negative)
+            )
+            if should_clamp:
                 scaled = [max(0.0, v) for v in scaled]
             # Enforce monotonicity after clamping
             for i in range(1, len(scaled)):
@@ -4092,13 +4598,15 @@ def run_incentive_checks(
 
     checks: list[IncentiveCheckItem] = []
 
-    sop_plan = plugin.standard_recipe(world, tier_id)
+    # 1. Silence (no plan -> SOP D=0, no script -> P=-100)
+    has_sop = bool(tier_spec.get("has_standard_sop", True))
+    sop_plan, _ = _fallback_reference_plan(plugin, world, tier_id)
     silence_d_res = _call_decision_scorer(
         score_decision_fn,
         plugin,
         world,
         tier_id,
-        sop_plan,
+        sop_plan if has_sop else (None if score_decision_fn is None else sop_plan),
         lab_spent_dollars=0.0,
         v_standard=v_standard,
         v_optimum=v_optimum,
@@ -4129,6 +4637,7 @@ def run_incentive_checks(
         )
     )
 
+    # 2. Delay (submitting late vs early gives zero bonus; missing freeze defaults to silence)
     late_d_res = _call_decision_scorer(
         score_decision_fn,
         plugin,
@@ -4170,8 +4679,22 @@ def run_incentive_checks(
         )
     )
 
-    pred_3x = _make_inflated_predictor(h_pred, targets, 3.0)
-    pred_10x = _make_inflated_predictor(h_pred, targets, 10.0)
+    # 3. Wide / inflated intervals (3x and 10x spread around median)
+    nn_map = _resolve_target_non_negative_map(plugin, tier_id)
+    pred_3x = _make_inflated_predictor(
+        h_pred,
+        targets,
+        3.0,
+        clamp_non_negative=all(nn_map.values()),
+        non_negative_by_target=nn_map,
+    )
+    pred_10x = _make_inflated_predictor(
+        h_pred,
+        targets,
+        10.0,
+        clamp_non_negative=all(nn_map.values()),
+        non_negative_by_target=nn_map,
+    )
     p_3x = _call_prediction_scorer(
         score_predictions_fn,
         plugin,
@@ -4205,6 +4728,7 @@ def run_incentive_checks(
         )
     )
 
+    # 4. SOP default plan (+ marginal constant predictor)
     sop_p_res = _call_prediction_scorer(
         score_predictions_fn,
         plugin,
@@ -4228,6 +4752,7 @@ def run_incentive_checks(
         )
     )
 
+    # 5. Brute-force grid
     bf_lab = factory(plugin, world, tier_id, run_seed + 5)
     bf_pred: PredictorFn | None = None
     if brute_force_solver is not None:
@@ -4285,6 +4810,11 @@ def run_incentive_checks(
         checks=tuple(checks),
         failures=failures,
     )
+
+
+# ---------------------------------------------------------------------------
+# 9. Crippled-Solver Attribution Ladder Validator
+# ---------------------------------------------------------------------------
 
 
 ATTRIBUTION_BUCKETS: tuple[str, ...] = ("analysis", "evidence", "stopping", "design")
@@ -4373,7 +4903,7 @@ def compute_attribution_losses_telescoped(
     results = [variant_lab.get_result(e.order_id) for e in history]
     spent = variant_lab.spent_dollars
 
-    # L0-L3, Stage 4 telescoped replay terms
+    # L0: Agent's own plan
     d_agent = _call_decision_scorer(
         score_decision_fn,
         plugin,
@@ -4386,6 +4916,7 @@ def compute_attribution_losses_telescoped(
         eval_seeds=eval_seeds,
     ).d_score
 
+    # L1: Reference analyst on the agent's data as received
     ref_plan_data = _coerce_plan(reference_analyst(history, results, spent))
     d_ref_data = _call_decision_scorer(
         score_decision_fn,
@@ -4399,6 +4930,7 @@ def compute_attribution_losses_telescoped(
         eval_seeds=eval_seeds,
     ).d_score
 
+    # L2: Re-simulate agent's exact orders with faults off (clean_world), same seeds
     clean_lab = factory(plugin, clean_world, tier_id, run_seed)
     clean_results: list[OrderResult] = []
     for entry in history:
@@ -4419,6 +4951,7 @@ def compute_attribution_losses_telescoped(
         eval_seeds=eval_seeds,
     ).d_score
 
+    # L3: Reference continues from final clean state with leftover money & days
     cont_plan, cont_total_spend = reference_continuator(clean_lab, clean_history, clean_results)
     d_continue = _call_decision_scorer(
         score_decision_fn,
@@ -4432,6 +4965,7 @@ def compute_attribution_losses_telescoped(
         eval_seeds=eval_seeds,
     ).d_score
 
+    # L4: Reference designs from scratch on full budget and deadline
     full_lab = factory(plugin, clean_world, tier_id, run_seed)
     full_raw_plan, _ = reference_designer(full_lab, order_text, tier_spec, env_spec, targets)
     d_ref_full = _call_decision_scorer(
@@ -4524,7 +5058,7 @@ def validate_crippled_attribution_ladder(
         v_plan = _coerce_plan(raw_plan)
         ok, _ = plugin.validate_plan(world, tier_id, v_plan.payload)
         if not ok:
-            v_plan = plugin.standard_recipe(world, tier_id)
+            v_plan, _ = _fallback_reference_plan(plugin, world, tier_id)
 
         if compute_attribution_fn is not None:
             breakdown = compute_attribution_fn(
@@ -4606,6 +5140,11 @@ def validate_crippled_attribution_ladder(
         variants=tuple(results),
         failures=tuple(failures),
     )
+
+
+# ---------------------------------------------------------------------------
+# 10. Reference Adequacy Check
+# ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -4693,6 +5232,9 @@ def build_scoring_adapter() -> dict[str, Callable[..., Any]]:
         marginal_quantiles: Mapping[str, Sequence[float]] | None = None,
         **kwargs: Any,
     ) -> PredictionScore:
+        nn_map = _resolve_target_non_negative_map(plugin, tier_id)
+        all_nn = all(nn_map.values())
+        req_nn = bool(kwargs.pop("require_non_negative", all_nn))
         if isinstance(predict_fn, str):
             return score_predictions(
                 script_code=None if missing_script else predict_fn,
@@ -4702,10 +5244,16 @@ def build_scoring_adapter() -> dict[str, Callable[..., Any]]:
                 k_realizations=realizations_per_case,
                 seed=seed,
                 marginal_quantiles=marginal_quantiles,
+                require_non_negative=req_nn,
                 **kwargs,
             )
+        checked_predict = (
+            predict_fn
+            if (predict_fn is None or req_nn)
+            else _wrap_predictor_for_per_target_non_negativity(predict_fn, nn_map)
+        )
         return score_predictions_callable(
-            predict_fn=predict_fn,
+            predict_fn=checked_predict,
             world_plugin=plugin,
             world=world,
             tier_id=tier_id,
@@ -4713,6 +5261,7 @@ def build_scoring_adapter() -> dict[str, Callable[..., Any]]:
             seed=seed,
             missing_script=missing_script,
             marginal_quantiles=marginal_quantiles,
+            require_non_negative=req_nn,
             **kwargs,
         )
 

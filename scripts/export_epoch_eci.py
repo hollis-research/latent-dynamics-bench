@@ -192,11 +192,16 @@ def _opt_bool(value: Any) -> bool | None:
 
 
 def _scan_run_dir_safety_filter_refusals(run_dir: Path) -> tuple[bool, int, int]:
-    """Inspect archived trace/message/receipt files and supervisor logs for upstream safety refusals.
+    """Inspect archived trace/message/receipt files and logs for upstream safety/policy refusals.
 
+    Each artifact source (transcripts, full messages, receipts) is scanned independently and
+    reconciled via ``max`` so identical turns logged across multiple files are never double-counted.
     Returns ``(transcript_safety_triggered, transcript_refusal_count, transport_403_count)``.
     """
-    trace_items: list[Any] = []
+    source_counts: list[int] = []
+    transcript_triggered = False
+
+    transcript_items: list[Any] = []
     for candidate in (
         run_dir / "harness" / "transcript.jsonl",
         *sorted((run_dir / "harness" / "transcripts").glob("*.jsonl")),
@@ -205,36 +210,43 @@ def _scan_run_dir_safety_filter_refusals(run_dir: Path) -> tuple[bool, int, int]
             try:
                 for line in candidate.read_text(encoding="utf-8", errors="replace").splitlines():
                     if line.strip():
-                        trace_items.append(json.loads(line))
+                        transcript_items.append(json.loads(line))
             except (OSError, ValueError):
                 pass
+    if transcript_items:
+        det = detect_safety_filter_refusals(transcript_items)
+        transcript_triggered = transcript_triggered or bool(det["safety_filter_triggered"])
+        source_counts.append(int(det["safety_filter_refusal_count"]))
+
     full_msgs = run_dir / "full_messages_trace.json"
     if full_msgs.is_file():
         try:
             loaded = json.loads(full_msgs.read_text(encoding="utf-8", errors="replace"))
-            if isinstance(loaded, list):
-                trace_items.extend(loaded)
+            if isinstance(loaded, list) and loaded:
+                det = detect_safety_filter_refusals(loaded)
+                transcript_triggered = transcript_triggered or bool(det["safety_filter_triggered"])
+                source_counts.append(int(det["safety_filter_refusal_count"]))
         except (OSError, ValueError):
             pass
+
     receipts_path = run_dir / "per_request_receipts.json"
     if receipts_path.is_file():
         try:
             loaded_rec = json.loads(receipts_path.read_text(encoding="utf-8", errors="replace"))
-            if isinstance(loaded_rec, list):
-                for rec in loaded_rec:
-                    if isinstance(rec, Mapping):
-                        trace_items.append({"event": "usage", "payload": dict(rec)})
+            if isinstance(loaded_rec, list) and loaded_rec:
+                rec_items = [{"event": "usage", "payload": dict(rec)} for rec in loaded_rec if isinstance(rec, Mapping)]
+                if rec_items:
+                    det = detect_safety_filter_refusals(rec_items)
+                    transcript_triggered = transcript_triggered or bool(det["safety_filter_triggered"])
+                    source_counts.append(int(det["safety_filter_refusal_count"]))
         except (OSError, ValueError):
             pass
-    transcript_triggered = False
-    transcript_count = 0
-    if trace_items:
-        detected = detect_safety_filter_refusals(trace_items)
-        transcript_triggered = bool(detected["safety_filter_triggered"])
-        transcript_count = int(detected["safety_filter_refusal_count"])
 
-    transport_info = detect_transport_safety_filter_errors(run_dir / "supervisor_child.log")
-    transport_count = int(transport_info["transport_safety_filter_count"])
+    transcript_count = max(source_counts) if source_counts else 0
+    sup_log = run_dir / "supervisor_child.log"
+    stream_log = run_dir / "harness" / "live_stream.jsonl"
+    transport_log = sup_log if sup_log.is_file() else (stream_log if stream_log.is_file() else sup_log)
+    transport_count = int(detect_transport_safety_filter_errors(transport_log)["transport_safety_filter_count"])
     return transcript_triggered, transcript_count, transport_count
 
 
@@ -875,7 +887,14 @@ def build_epoch_eci_export(
         "eci_normalization": "seed_clustered_then_clipped_0_1: min(1.0, max(0.0, seed_clustered_native_score) / 100.0); D_recipe and P are never pooled",
         "ci_method": "normal_1.96_se_seed_clustered",
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "source_dirs": [str(Path(d).expanduser().resolve()) for d in runs_dirs],
+        "source_dirs": [
+            (
+                Path(d).expanduser().resolve().relative_to(REPO_ROOT).as_posix()
+                if Path(d).expanduser().resolve().is_relative_to(REPO_ROOT)
+                else Path(d).expanduser().name
+            )
+            for d in runs_dirs
+        ],
         "summary": {
             "total_run_dirs_scanned": len(candidate_dirs),
             "completed_runs_included": len(records),

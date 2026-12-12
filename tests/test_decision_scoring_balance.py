@@ -1,4 +1,4 @@
-"""Targeted unit tests for balanced D_recipe vs D_net scoring."""
+"""Targeted unit tests for balanced D_recipe vs D_net scoring (SPEC-v2 §7)."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from tests.workcell.stub_world import StubWorldPlugin
 
 def test_campaign_score_backward_compat_and_as_dict() -> None:
     """Existing positional/keyword CampaignScore construction keeps working with safe defaults."""
-    baseline = CampaignScore(
+    legacy = CampaignScore(
         d_score=21.5,
         gross_d_descriptor=29.2,
         v_plan=205_000.0,
@@ -30,20 +30,20 @@ def test_campaign_score_backward_compat_and_as_dict() -> None:
         lab_spent_dollars=28_000.0,
         n_batches=4,
     )
-    assert baseline.d_score == pytest.approx(21.5)
-    assert baseline.gross_d_descriptor == pytest.approx(29.2)
-    assert baseline.eval_se == pytest.approx(0.74)
-    assert baseline.defaulted_to_sop is False
-    assert baseline.p_luck is None
-    assert baseline.intervention_count is None
-    assert baseline.d_recipe_score == pytest.approx(0.0)
-    assert baseline.d_recipe_eval_se == pytest.approx(0.0)
-    assert baseline.v_plan_gross == pytest.approx(0.0)
-    assert baseline.d_net_score == pytest.approx(0.0)
-    assert baseline.lab_spend_drag_d == pytest.approx(0.0)
-    assert baseline.rd_roi_multiple is None
+    assert legacy.d_score == pytest.approx(21.5)
+    assert legacy.gross_d_descriptor == pytest.approx(29.2)
+    assert legacy.eval_se == pytest.approx(0.74)
+    assert legacy.defaulted_to_sop is False
+    assert legacy.p_luck is None
+    assert legacy.intervention_count is None
+    assert legacy.d_recipe_score == pytest.approx(0.0)
+    assert legacy.d_recipe_eval_se == pytest.approx(0.0)
+    assert legacy.v_plan_gross == pytest.approx(0.0)
+    assert legacy.d_net_score == pytest.approx(0.0)
+    assert legacy.lab_spend_drag_d == pytest.approx(0.0)
+    assert legacy.rd_roi_multiple is None
 
-    exported = baseline.as_dict()
+    exported = legacy.as_dict()
     expected_keys = {
         "d_score",
         "gross_d_descriptor",

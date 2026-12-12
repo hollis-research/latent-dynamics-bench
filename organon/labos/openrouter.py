@@ -1,4 +1,38 @@
-"""OpenRouter client for hosted campaigns with prompt-cache breakpoint placement and spend guards."""
+"""OpenRouter client for ORGANON campaigns, with aggressive cost controls.
+
+The class is a drop-in replacement for :class:`~organon.labos.lmstudio.LMStudioClient`:
+it exposes ``discover_models``, ``first_chat_model``, ``context_length`` and
+``chat`` with identical signatures and returns the same result dataclasses, so
+``run_model_campaign`` and ``AgentRuntime`` need no provider-specific branches.
+
+Four independent layers reduce spend, cheapest first:
+
+1. **Local response cache** (``cache_dir``). A repeated request replays from disk
+   at zero dollars while still charging the harness credit meter from the stored
+   usage counters, so accounting is unchanged. Note that entrants now run at
+   lab-recommended sampling rather than temperature 0, so a replay reproduces one
+   sampled trajectory rather than re-deriving it; within a campaign this layer
+   rarely fires anyway, because an append-only transcript makes every request
+   unique. Layer 4 is what actually pays for itself here.
+2. **In-flight deduplication.** Concurrent identical requests — common when
+   sibling subagents share a freshly reinjected charter — collapse to one
+   upstream call.
+3. **OpenRouter response caching** (``X-OpenRouter-Cache``). Identical requests
+   from the same API key return billed-at-zero for up to 24 hours.
+4. **Provider prompt caching.** Cache breakpoints are placed on the longest
+   stable message prefix for providers that require explicit ones, and sticky
+   session routing keeps a conversation on the endpoint holding its cache.
+   Cache reads bill at 0.1x-0.5x of input, which dominates savings on the long
+   append-only transcripts ORGANON produces. Measured on DeepSeek V4 Flash with
+   the full tool schema attached: 0% cached on the cold turn, 54% on the second,
+   99.4% by the third, for a 3.9x drop in per-turn cost. The cache warms over the
+   first two or three turns, so a short run pays close to list price and a long
+   campaign pays close to the cache-read rate.
+
+Nothing here changes agent-visible text. Cache breakpoints are transport
+annotations on unmodified message content, so the measured substrate stays
+identical across entrants (see ``MEASUREMENT_INVARIANTS.md``).
+"""
 
 from __future__ import annotations
 
@@ -42,7 +76,10 @@ from .lmstudio import (
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 API_KEY_ENVIRONMENT_VARIABLE = "OPENROUTER_API_KEY"
 
-# Fixed campaign context ceiling so all entrants operate under a consistent context budget.
+# The LM Studio suite pins a 60,000-token campaign ceiling so every entrant is
+# compared on the same context budget. Hosted models advertise up to 2M tokens;
+# without the same cap a single entrant could spend orders of magnitude more
+# money for reasons unrelated to research skill.
 DEFAULT_CONTEXT_CAP = 128_000
 PRE_GENERATION_THROTTLE = "provider rejected HTTP 429 before generation"
 PRE_GENERATION_TRANSIENT_402 = "router rejected transient HTTP 402 before generation"
@@ -100,6 +137,11 @@ class OpenRouterSpendLimitExceeded(OpenRouterError):
     """Raised before a request that would exceed the configured dollar ceiling."""
 
 
+# --------------------------------------------------------------------------- #
+# Models
+# --------------------------------------------------------------------------- #
+
+
 def _price_per_million(pricing: Mapping[str, Any], key: str) -> float | None:
     raw = pricing.get(key)
     if isinstance(raw, bool) or not isinstance(raw, (str, int, float)):
@@ -127,7 +169,8 @@ class OpenRouterModel(LMStudioModel):
 
     @property
     def is_free(self) -> bool:
-        # Unpriced entries (e.g. auto-router) are unknown cost, never free.
+        # Unpriced entries such as the auto-router are unknown, not free.
+        # Reporting them as free would recommend a model of unbounded cost.
         if (
             self.prompt_usd_per_million is None
             or self.completion_usd_per_million is None
@@ -272,14 +315,23 @@ def _positive_int(value: Any) -> int | None:
     return value
 
 
+# --------------------------------------------------------------------------- #
+# Prompt-cache policy
+# --------------------------------------------------------------------------- #
+
+# Providers that cache automatically. Adding breakpoints for them is at best a
+# no-op and at worst a rejected parameter, so they are left alone.
 IMPLICIT_CACHE_FAMILIES = frozenset(
     {"deepseek", "x-ai", "groq", "moonshotai", "z-ai", "inflection", "perplexity"}
 )
 
+# Providers whose caches are only populated at explicit breakpoints.
 ANTHROPIC_STYLE_FAMILIES = frozenset({"anthropic", "qwen", "google"})
 OPENAI_STYLE_FAMILIES = frozenset({"openai"})
 
-# Withhold breakpoints below provider minimums to avoid silent misses or extra write fees.
+# Minimum cacheable prefix length. Marking a shorter prefix is silently ignored
+# upstream, and on some providers still costs a cache-write multiplier, so the
+# breakpoint is withheld until the prefix is provably large enough.
 _MINIMUM_CACHEABLE_TOKENS: tuple[tuple[tuple[str, ...], int], ...] = (
     (("haiku-3.5", "haiku-3-5"), 2_048),
     (("sonnet", "opus-4", "opus-4.1"), 1_024),
@@ -289,6 +341,7 @@ _MINIMUM_CACHEABLE_TOKENS: tuple[tuple[tuple[str, ...], int], ...] = (
 )
 _DEFAULT_MINIMUM_CACHEABLE_TOKENS = 1_024
 
+# Anthropic accepts at most four cache breakpoints per request.
 _MAX_BREAKPOINTS = 4
 
 
@@ -315,7 +368,13 @@ class CachePolicy:
 
     @property
     def effective_anchor_ttl_seconds(self) -> float:
-        """Assumed upstream cache lifetime in seconds."""
+        """How long a written breakpoint is assumed to stay warm upstream.
+
+        Defaults to the provider's own cache lifetime, so the client never
+        re-marks a prefix that has already expired and would silently cost a
+        fresh cache write.
+        """
+
         if self.anchor_ttl_seconds is not None:
             return self.anchor_ttl_seconds
         return 3_600.0 if self.ttl == "1h" else 300.0
@@ -339,7 +398,9 @@ def minimum_cacheable_tokens(model_id: str, policy: CachePolicy) -> int:
 
 
 def _estimate_tokens(text: str) -> int:
-    # Approximate (~4 bytes/token) for cache-threshold checks only; credit charges use returned usage.
+    # Four bytes per token is the conventional English approximation. It is used
+    # only to decide whether a prefix clears a provider minimum; every credit
+    # charge still comes from the returned usage counters.
     return len(text.encode("utf-8")) // 4
 
 
@@ -377,7 +438,12 @@ def _is_markable(message: Mapping[str, Any]) -> bool:
 
 
 class _AnchorRegistry:
-    """Prefix hashes already written to a provider cache."""
+    """Prefix hashes already written to a provider cache.
+
+    Keyed by the hash of the serialized message prefix rather than by any agent
+    or session identity, so two agents that share a reinjected charter are
+    recognised as sharing a cached prefix — which upstream they genuinely do.
+    """
 
     def __init__(self, *, capacity: int, ttl_seconds: float, clock=time.monotonic):
         self._entries: "OrderedDict[str, float]" = OrderedDict()
@@ -435,7 +501,11 @@ def _leading_system_block_end(messages: Sequence[Mapping[str, Any]]) -> int | No
 def _mark_message(
     message: Mapping[str, Any], marker_key: str, marker_value: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """Attach a cache marker to a message's final text block verbatim."""
+    """Attach a cache marker to a message's final text block.
+
+    A plain string body is promoted to a single-element content array. The text
+    is copied verbatim, so the tokens the model sees are unchanged.
+    """
 
     updated = dict(message)
     content = updated.get("content")
@@ -454,9 +524,20 @@ def _mark_message(
     return updated
 
 
+# --------------------------------------------------------------------------- #
+# Settings
+# --------------------------------------------------------------------------- #
+
+
 @dataclass(frozen=True)
 class OpenRouterSettings:
-    """Reproducible OpenRouter transport settings (hashed separately from LM Studio configs)."""
+    """Reproducible OpenRouter transport settings.
+
+    Deliberately separate from :class:`~organon.config.OrganonConfig` so that
+    adding a provider does not perturb ``config.digest`` and therefore does not
+    invalidate comparison with campaigns already recorded under LM Studio. The
+    settings are hashed independently and recorded in the run report.
+    """
 
     base_url: str = DEFAULT_BASE_URL
     default_model: str | None = None
@@ -478,8 +559,15 @@ class OpenRouterSettings:
     local_cache_dir: str | None = None
 
     sticky_sessions: bool = True
-    # Leave `seed` off by default: combined with require_parameters it filters out endpoints without seed support.
+    # Sending `seed` is not free: combined with require_parameters it removes
+    # every endpoint that does not implement it, which on V4 Flash is 22 of 27
+    # and includes DeepSeek's own. ORGANON runs at the sampling settings each
+    # lab recommends and has already forfeited bit-reproducibility, so the seed
+    # buys nothing it can spend an endpoint on. Enable it only for a campaign
+    # that is genuinely trying to reproduce a trajectory.
     sampling_seed: bool = False
+    # Apply the selected effort consistently to work, handoffs and the forecast.
+    # 'provider' leaves the reasoning decision to the endpoint on every call.
     reasoning_effort: str | None = None
     require_parameters: bool = True
     allow_fallbacks: bool = True
@@ -495,8 +583,10 @@ class OpenRouterSettings:
     phase_spend_policy: str | None = None
 
     app_url: str | None = None
-    app_title: str = "LDB benchmark"
+    app_title: str = "ORGANON benchmark"
 
+    # Enable streaming on the journaled phase path. This is the socket's
+    # inactivity bound. The ordinary request timeout still bounds the stream.
     stream_liveness_seconds: float | None = None
     stream_rate_limit_retries: int = 0
     prompt_based_reservation: bool = False
@@ -597,6 +687,11 @@ class OpenRouterSettings:
             self.canonical_dict(), sort_keys=True, separators=(",", ":")
         ).encode("utf-8")
         return sha256(payload).hexdigest()
+
+
+# --------------------------------------------------------------------------- #
+# Transport
+# --------------------------------------------------------------------------- #
 
 
 @dataclass(frozen=True)
@@ -1057,8 +1152,17 @@ def _default_transport(
     return HTTPResponse(status=status, body=decoded, headers=response_headers)
 
 
+# --------------------------------------------------------------------------- #
+# Local response cache
+# --------------------------------------------------------------------------- #
+
+
 class LocalResponseCache:
-    """Content-addressed on-disk cache keyed before cache annotation."""
+    """Content-addressed on-disk cache of complete chat responses.
+
+    The key is the canonical request payload, taken *before* cache annotation so
+    that changing breakpoint placement never invalidates a stored answer.
+    """
 
     def __init__(self, directory: Path | str) -> None:
         self.directory = Path(directory)
@@ -1131,9 +1235,14 @@ class _Pending:
         self.error: BaseException | None = None
 
 
+# --------------------------------------------------------------------------- #
+# Cost report
+# --------------------------------------------------------------------------- #
+
+
 @dataclass
 class CostReport:
-    """Running spend and cache-savings counters."""
+    """Running spend and savings, aggregated across every request."""
 
     requests: int = 0
     upstream_requests: int = 0
@@ -1145,7 +1254,7 @@ class CostReport:
     completion_tokens: int = 0
     cached_prompt_tokens: int = 0
     cache_write_tokens: int = 0
-    reasoning_tokens: int = 0
+    reasoning_tokens: int = 0  # Sum over requests with a known split.
     unattributed_completion_tokens: int = 0
     requests_without_reasoning_split: int = 0
     cost_usd: float = 0.0
@@ -1166,6 +1275,11 @@ class CostReport:
         data["total_tokens"] = billable
         data["cost_usd_without_caching"] = self.cost_usd + self.avoided_usd
         return data
+
+
+# --------------------------------------------------------------------------- #
+# Client
+# --------------------------------------------------------------------------- #
 
 
 class OpenRouterClient(TransportCeiling):
@@ -1250,7 +1364,7 @@ class OpenRouterClient(TransportCeiling):
         self.base_url = urlunsplit((parsed.scheme, parsed.netloc, path, "", "")).rstrip(
             "/"
         )
-        # Half-price Batch API lives under /api/beta rather than /api/v1.
+        # The half-price Batch API lives under /api/beta rather than /api/v1.
         batch_path = path[: -len("/v1")] + "/beta" if path.endswith("/v1") else path
         self.batch_base_url = urlunsplit(
             (parsed.scheme, parsed.netloc, batch_path, "", "")
@@ -1307,6 +1421,10 @@ class OpenRouterClient(TransportCeiling):
             capacity=self.cache_policy.anchor_capacity,
             ttl_seconds=self.cache_policy.effective_anchor_ttl_seconds,
         )
+
+    # ------------------------------------------------------------------ #
+    # HTTP plumbing
+    # ------------------------------------------------------------------ #
 
     def _headers(self, *, response_cache: bool) -> dict[str, str]:
         headers = {
@@ -2043,8 +2161,16 @@ class OpenRouterClient(TransportCeiling):
             retry_after=_retry_after_seconds(response.headers, response.body),
         )
 
+    # ------------------------------------------------------------------ #
+    # Batch API (half-price, asynchronous)
+    # ------------------------------------------------------------------ #
+
     def attach_batch_coordinator(self, coordinator: Any) -> None:
-        """Route chat turns through a shared batch barrier (for parallel seed sweeps)."""
+        """Route this client's chat turns through a shared batch barrier.
+
+        Set by a seed sweep, which is the only ORGANON shape that batches: a
+        campaign's own turns are sequential and cannot be submitted together.
+        """
 
         if coordinator is not None and self.phase_spend is not None:
             raise PhaseSpendError("use a synchronous sweep with the shared phase ledger")
@@ -2059,7 +2185,8 @@ class OpenRouterClient(TransportCeiling):
     ) -> Mapping[str, Any]:
         if not requests:
             raise ValueError("a batch needs at least one request")
-        # Build payload in required key order so `endpoint` precedes `requests` in JSON.
+        # `endpoint` must be serialized before `requests`; dict order is
+        # preserved by json.dumps, so build the body in the required order.
         payload: dict[str, Any] = {
             "endpoint": endpoint,
             "model": model,
@@ -2076,6 +2203,10 @@ class OpenRouterClient(TransportCeiling):
             "GET", f"{self.batch_base_url}/batches/{batch_id}"
         )
         return response.body
+
+    # ------------------------------------------------------------------ #
+    # Discovery
+    # ------------------------------------------------------------------ #
 
     @staticmethod
     def _parse_models(payload: Mapping[str, Any]) -> tuple[OpenRouterModel, ...]:
@@ -2100,6 +2231,8 @@ class OpenRouterClient(TransportCeiling):
                 if isinstance(input_modalities, list)
                 else []
             )
+            # A chat entrant must accept and emit text. Embedding and
+            # image-only endpoints cannot run a campaign.
             emits_text = "text" in output_modalities or not output_modalities
             accepts_text = "text" in input_modalities or not input_modalities
             chat_capable = emits_text and accepts_text
@@ -2178,7 +2311,12 @@ class OpenRouterClient(TransportCeiling):
     def first_chat_model(
         self, models: Sequence[LMStudioModel] | None = None
     ) -> OpenRouterModel:
-        """Return the configured default model; requires explicit model selection."""
+        """Return the configured default model.
+
+        OpenRouter lists hundreds of models, so there is no meaningful "first"
+        one. An entrant must be named explicitly, either through
+        ``settings.default_model`` or the ``--model`` flag.
+        """
 
         default = self.settings.default_model
         if not default:
@@ -2203,7 +2341,12 @@ class OpenRouterClient(TransportCeiling):
         return self._by_id.get(model_id)
 
     def context_length(self, model_id: str) -> int:
-        """Return the campaign context ceiling capped at ``settings.context_cap``."""
+        """Return the campaign context ceiling for a model.
+
+        Capped at ``settings.context_cap`` so every entrant is compared under
+        one compaction budget rather than one determined by how large a context
+        each vendor happens to sell.
+        """
 
         model = self.model_info(model_id)
         if model is not None:
@@ -2216,6 +2359,10 @@ class OpenRouterClient(TransportCeiling):
         return resolved
 
     get_context_length = context_length
+
+    # ------------------------------------------------------------------ #
+    # Cache annotation
+    # ------------------------------------------------------------------ #
 
     def _annotate_prompt_cache(
         self, payload: dict[str, Any], model: str
@@ -2244,7 +2391,10 @@ class OpenRouterClient(TransportCeiling):
         if not markable:
             return payload, []
 
-        # Tool definitions sit ahead of messages in the cached prefix and count toward the provider minimum.
+        # Tool definitions sit ahead of the messages in the cached prefix, so
+        # they count toward the provider minimum. In ORGANON they are both the
+        # largest and the most stable part of every request, which is what makes
+        # the charter breakpoint worth placing from the very first turn.
         cumulative: list[int] = []
         running = _estimate_tokens(
             json.dumps(payload.get("tools") or [], separators=(",", ":"), default=str)
@@ -2255,12 +2405,14 @@ class OpenRouterClient(TransportCeiling):
 
         anchors: list[int] = []
 
-        # 1. Leading system/charter block.
+        # 1. The immutable charter block. It is identical across every turn and
+        #    every agent, so it is the highest-value breakpoint in the run.
         system_end = _leading_system_block_end(messages)
         if system_end is not None and cumulative[system_end] >= minimum:
             anchors.append(system_end)
 
-        # 2. Deepest already-written prefix anchor (cache read).
+        # 2. The deepest prefix already written to a provider cache. Re-marking
+        #    it is a pure read: no new cache-write multiplier is incurred.
         last_stable = max((index for index in markable if index <= len(messages) - 2), default=None)
         known_anchor: int | None = None
         if last_stable is not None:
@@ -2273,7 +2425,9 @@ class OpenRouterClient(TransportCeiling):
         if known_anchor is not None and known_anchor not in anchors:
             anchors.append(known_anchor)
 
-        # 3. Rolling breakpoint once uncached delta clears the provider minimum.
+        # 3. A new rolling breakpoint, but only once enough uncached text has
+        #    accumulated to clear the provider minimum. Writing a breakpoint per
+        #    turn would pay the write multiplier on every small delta.
         if last_stable is not None and last_stable not in anchors:
             baseline = max(anchors, default=None)
             grown = cumulative[last_stable] - (
@@ -2327,6 +2481,8 @@ class OpenRouterClient(TransportCeiling):
         if not settings.allow_fallbacks or order:
             preferences["allow_fallbacks"] = settings.allow_fallbacks
         if settings.require_parameters:
+            # Without this a provider that silently drops `seed` or `tools` can
+            # be selected, which would break both determinism and tool calling.
             preferences["require_parameters"] = True
         max_price: dict[str, float] = {}
         if settings.max_price_prompt is not None:
@@ -2343,6 +2499,10 @@ class OpenRouterClient(TransportCeiling):
 
         seed_text = _message_text(messages[0]) if messages else ""
         return "organon-" + sha256(seed_text.encode("utf-8")).hexdigest()[:32]
+
+    # ------------------------------------------------------------------ #
+    # Spend accounting
+    # ------------------------------------------------------------------ #
 
     def _check_spend_limit(self) -> None:
         limit = self.settings.max_spend_usd
@@ -2414,7 +2574,11 @@ class OpenRouterClient(TransportCeiling):
             if origin == "upstream" and not response_cache_hit:
                 self.cost.cost_usd += usage.cost_usd
                 if batched:
+                    # Batch tokens bill at half the standard rate, so the
+                    # billed amount is also exactly the amount avoided.
                     self.cost.avoided_usd += usage.cost_usd
+                # A prompt-cache read is billed at a fraction of input price;
+                # attribute the difference between the two to savings.
                 info = self.model_info(model)
                 if info is not None and usage.cached_tokens:
                     prompt_rate = (info.prompt_usd_per_million or 0.0) / 1_000_000.0
@@ -2436,6 +2600,10 @@ class OpenRouterClient(TransportCeiling):
             report["phase_spend"] = self.phase_spend.report()
         return report
 
+    # ------------------------------------------------------------------ #
+    # Chat
+    # ------------------------------------------------------------------ #
+
     def count_rendered_prompt(self, payload: dict[str, Any]) -> int:
         from organon.prompt_count import count_rendered_prompt
         wire = self._chat_wire_payload(payload, payload["model"])
@@ -2444,6 +2612,7 @@ class OpenRouterClient(TransportCeiling):
     def _chat_wire_payload(self, payload, model):
         wire, _ = self._annotate_prompt_cache(dict(payload), model)
         if model in {"google/gemini-4-neon", "google/gemini-4-hydrogen", "google/gemini-4-carbon", "google/gemini-3.8-flash"}:
+            # Google's native sampler owns these values for Neon.
             for key in ("temperature", "top_p", "top_k"):
                 wire.pop(key, None)
         effort = self.settings.reasoning_effort
@@ -2452,7 +2621,9 @@ class OpenRouterClient(TransportCeiling):
                 raise ValueError(f"Unsupported campaign reasoning effort {effort!r}")
             wire.pop("reasoning_effort", None)
             existing_reasoning = wire.get("reasoning")
-            # Preserve explicit per-call overrides while normalizing compact handoff defaults.
+            # Preserve explicit per-call reasoning overrides (e.g. {"effort": "none"}
+            # or {"exclude": True} for compaction), while still normalizing the
+            # legacy v1 handoff override {"effort": "low", "max_tokens": 16384}.
             has_explicit_override = (
                 isinstance(existing_reasoning, Mapping)
                 and existing_reasoning != {"effort": "low", "max_tokens": 16384}
@@ -2487,6 +2658,9 @@ class OpenRouterClient(TransportCeiling):
     ) -> OpenRouterChatResult:
         if not model or not messages:
             raise ValueError("model and at least one message are required")
+        # Validate metering prerequisites before inference, matching the LM
+        # Studio client: a malformed caller must not spend real money on tokens
+        # that can never reach the ledger.
         if credit_meter is not None and (
             not isinstance(agent_id, str) or not agent_id
         ):
@@ -2520,7 +2694,13 @@ class OpenRouterClient(TransportCeiling):
                 raise ValueError("stream options are controlled by the OpenRouter settings")
             payload.update(extra)
 
-        # Digest includes `seed` before optional strip and precedes cache annotation.
+        # Hashed before annotation so breakpoint placement never invalidates a
+        # stored answer, and before routing so cache entries stay portable. The
+        # seed is part of the digest even when it is not sent: two turns the
+        # caller meant to sample differently must stay distinct requests here,
+        # whatever the transport is allowed to forward.
+        # Independent phase repeats must reach the provider even when their first
+        # prompt, tools, temperature and universe seed are identical.
         digest = os.urandom(16).hex() if self.phase_spend is not None else LocalResponseCache.digest_for(payload)
         if seed is not None and not self.settings.sampling_seed:
             payload.pop("seed", None)
@@ -2590,6 +2770,8 @@ class OpenRouterClient(TransportCeiling):
             self._check_spend_limit()
             request_payload = self._chat_wire_payload(payload, model)
             if self._batch is not None:
+                # Batched turns are answered asynchronously, so neither the
+                # response cache nor sticky session routing applies to them.
                 body = dict(self._batch.submit_request(request_payload))
                 body["_organon_batched"] = True
             else:
@@ -2685,6 +2867,10 @@ class OpenRouterClient(TransportCeiling):
             batched=bool(response.get("_organon_batched")),
         )
 
+    # ------------------------------------------------------------------ #
+    # Batching
+    # ------------------------------------------------------------------ #
+
     def chat_many(
         self,
         requests: Sequence[Mapping[str, Any]],
@@ -2692,7 +2878,13 @@ class OpenRouterClient(TransportCeiling):
         concurrency: int = 4,
         raise_on_error: bool = False,
     ) -> list[OpenRouterChatResult | BaseException]:
-        """Dispatch chat requests concurrently via thread pool."""
+        """Issue several chat requests concurrently.
+
+        OpenRouter has no discounted offline batch endpoint, so "batching" here
+        means bounded concurrent dispatch. Local caching and in-flight
+        deduplication still apply, so duplicate requests inside one batch cost
+        a single upstream call.
+        """
 
         if concurrency <= 0:
             raise ValueError("concurrency must be positive")
@@ -2721,7 +2913,29 @@ def _replace(settings: OpenRouterSettings, **changes: Any) -> OpenRouterSettings
     return OpenRouterSettings(**data)
 
 
-# Empirical tokens-per-credit multipliers for campaign USD cost estimation.
+# How many tokens a campaign actually moves per credit it spends.
+#
+# The estimator used to assume this was 1,000: charge one credit per thousand
+# tokens, so a 2,000-credit budget buys two million tokens.  That assumption is
+# wrong by one to two orders of magnitude, and v14 is where it was measured.
+# Only *billed* tokens are charged, every read tool was free, and every free
+# round trip re-sends the whole conversation prefix, so the tokens a provider
+# meters are dominated by traffic the credit meter never sees:
+#
+#     V4 Flash    8.89 M tokens / 1536 credits =  5,787 per credit
+#     V4 Pro     25.30 M tokens / 1533 credits = 16,504 per credit
+#     Qwen3.8-27B 0.95 M tokens /  535 credits =  1,770 per credit
+#
+# The expected case takes the middle of that range and the upper bound takes
+# the worst observed, so "worst case" is now something a campaign has actually
+# come in under rather than a figure the first paid run exceeded by 3.6x.
+# Neither is a guarantee: the guarantee is `--max-spend-usd`, which refuses
+# requests at a hard ceiling, and it is the only thing that should be trusted
+# to stop a runaway.
+# The spread is the point.  A single multiplier cannot fit a range this wide,
+# and pretending otherwise is how the old estimator came in 5.5x under on the
+# talkative arm while landing within 30% on the quiet one.  Callers should
+# quote the interval, not the midpoint.
 MIN_OBSERVED_TOKENS_PER_CREDIT = 1_800.0
 MEASURED_TOKENS_PER_CREDIT = 5_800.0
 WORST_OBSERVED_TOKENS_PER_CREDIT = 16_600.0
@@ -2736,7 +2950,12 @@ def estimate_campaign_cost_usd(
     cache_hit_rate: float = 0.0,
     tokens_per_credit: float = MEASURED_TOKENS_PER_CREDIT,
 ) -> float:
-    """Estimate campaign USD cost from a credit budget and throughput multiplier."""
+    """Estimate the dollar cost of one campaign from its credit budget.
+
+    The campaign charges for generated completions, including reasoning. Provider
+    charges also cover the input sent on each request. The default throughput
+    multipliers were measured on v14 under its visible-only credit policy.
+    """
 
     if credits <= 0 or token_price_per_1k <= 0:
         return 0.0

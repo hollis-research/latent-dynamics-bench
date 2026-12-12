@@ -238,13 +238,15 @@ class PhaseSpend:
                     "openai/gpt-6.1-terra",
                 }
                 if model in _GEMINI_TEXT_MODELS:
-                    # Text + client tools only; Gemini completion price already includes thinking tokens.
+                    # This route admits text messages and client-side function tools
+                    # only. Google's output price already includes thinking tokens.
                     if _decimal(prices.get("internal_reasoning", 0)) != _decimal(prices["completion"]):
                         raise PhaseSpendError("unverified Gemini thinking price")
                     for unused in ("image", "audio", "input_audio_cache", "web_search", "internal_reasoning"):
                         prices.pop(unused, None)
                 if model in _WEB_SEARCH_TEXT_MODELS:
-                    # Server web search is never admitted on this priced route.
+                    # Only client-side function tools and text are admitted below.
+                    # Server web search cannot be enabled on this priced path.
                     prices.pop("web_search", None)
                 ep_prompt, ep_completion = _bounded_rates(prices)
                 ep_tiers: list[tuple[int, tuple[Decimal, Decimal]]] = []

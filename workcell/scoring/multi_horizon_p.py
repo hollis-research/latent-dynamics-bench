@@ -1,4 +1,9 @@
-"""Hardened multi-horizon prediction subprocess runner and scorer."""
+"""Hardened LDB-v3.0 multi-horizon prediction subprocess runner and scorer.
+
+Lives outside ``_SCORING_CORE_FILES`` so frozen ``LDB-v2.0`` ``world_physics_sha256``
+hashes remain byte-identical while ``LDB-v3.0`` predictors execute under hardened
+batch isolation (``req_path`` unlinked and ``sys.argv`` stripped before ``exec()``).
+"""
 
 from __future__ import annotations
 
@@ -458,7 +463,7 @@ def validate_forecast_script_v3(
     require_non_negative: bool = True,
     sealed_case_count: int | None = None,
 ) -> ForecastValidationResult:
-    """Validate a ``predict(condition)`` script in the hardened subprocess."""
+    """Validate an ``LDB-v3.0`` ``predict(condition)`` script in the hardened subprocess."""
     if not isinstance(script_code, str) or not script_code.strip():
         return ForecastValidationResult(
             valid=False,

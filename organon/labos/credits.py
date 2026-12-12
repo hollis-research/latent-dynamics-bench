@@ -1,4 +1,10 @@
-"""Exact Decimal campaign credit accounting."""
+"""Exact campaign credit accounting.
+
+Credits are represented as :class:`~decimal.Decimal` values from end to end.
+This is deliberately stricter than normal application accounting: a benchmark
+result must not change because two concurrent agents happened to accumulate
+binary floating-point error in a different order.
+"""
 
 from __future__ import annotations
 
@@ -38,14 +44,19 @@ def decimal_credit(value: Decimal | int | str) -> Decimal:
 
 @dataclass(frozen=True)
 class CreditPrices:
-    """Configurable exchange rates."""
+    """Configurable v0 exchange rates."""
 
     token_per_1k: Decimal = Decimal("1")
     experiment_run: Decimal = Decimal("20")
     instrument_build: Decimal = Decimal("50")
-    # Analysis calls do no laboratory work; charging a token-scale fee
-    # maintains a bounded link between round trips and the budget without
-    # deterring legitimate computation.
+    # Analysis calls do no laboratory work, so they were free.  Free turned out
+    # to mean unbounded: a campaign that spends its rounds on arithmetic burns
+    # wall-clock and provider dollars without moving the credit meter, which is
+    # the campaign's only termination condition.  v14 measured 546 analysis
+    # calls against 53 experiment runs on one arm, 485 rounds, and a bill 5.5x
+    # the estimate.  This is a token-scale trickle, not a deterrent: at 0.1 a
+    # 2000-credit campaign can still make twenty thousand of them.  What it
+    # restores is the link between round trips and the budget.
     analysis_call: Decimal = Decimal("0.1")
 
     def __post_init__(self) -> None:
@@ -114,7 +125,12 @@ class CreditReservation:
 
 
 class CreditMeter:
-    """Thread-safe exact single-ledger budget metering API completion tokens."""
+    """A thread-safe, exact, single-ledger campaign budget.
+
+    The meter never infers token usage from text. ``charge_usage`` accepts only
+    counters returned by an inference API. Prompt and total tokens remain in
+    telemetry, but only generated completion tokens consume campaign credits.
+    """
 
     def __init__(
         self,

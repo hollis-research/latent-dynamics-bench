@@ -33,7 +33,7 @@ from organon.containment import (
 from organon.leak_audit import audit_agent_visible
 
 from .canonical import canonical_sha256, canonicalize_value, derive_lab_noise_seed
-from .clock import BusinessCalendar, ClockError, SimulatedClock
+from .clock import BusinessCalendar, ClockError, SimulatedClock, resolve_clock_timing
 from .events import EventError, EventQueue, HookRegistry
 from .ledger import ProjectLedger
 from .types import (
@@ -51,7 +51,7 @@ from .world_api import WorldPlugin
 
 
 _BANNED_NAME_RE = re.compile(
-    r"(?i)(?<![a-z0-9_])(?:organon|workcell|labos|hidden\s+dynamics|blank\s+bench|a-lab)(?![a-z0-9_])"
+    r"(?i)(?<![a-z0-9_])(?:shiftwork|organon|workcell|labos|hidden\s+dynamics|blank\s+bench|a-lab)(?![a-z0-9_])"
 )
 
 # Generic scientific/engineering terms that are forbidden in *harness-authored*
@@ -208,9 +208,9 @@ class InMemoryLabLedger:
     @staticmethod
     def _sanitize_line_item(item: Mapping[str, Any], *, public: bool = False) -> dict[str, Any]:
         clean = dict(item)
-        for alt_key in ("sim_time_iso", "sim_now_iso"):
-            if alt_key in clean:
-                ts = clean.pop(alt_key)
+        for legacy_key in ("sim_time_iso", "sim_now_iso"):
+            if legacy_key in clean:
+                ts = clean.pop(legacy_key)
                 clean.setdefault("timestamp_iso", ts)
         if public:
             if "cost_cents" in clean:
@@ -379,9 +379,9 @@ class _LedgerAdapter:
             for item in data["line_items"]:
                 if isinstance(item, Mapping):
                     clean = dict(item)
-                    for alt_key in ("sim_time_iso", "sim_now_iso"):
-                        if alt_key in clean:
-                            ts = clean.pop(alt_key)
+                    for legacy_key in ("sim_time_iso", "sim_now_iso"):
+                        if legacy_key in clean:
+                            ts = clean.pop(legacy_key)
                             clean.setdefault("timestamp_iso", ts)
                     if "cost_cents" in clean:
                         cents_val = int(clean["cost_cents"])
@@ -575,6 +575,7 @@ class LabService:
                 deadline_iso=deadline_iso,
                 timezone=world_plugin.site_timezone,
                 hours_allocated=float(spec.get("hours_allocated", 40.0)),
+                **resolve_clock_timing(spec),
             )
         self._clock = clock
         self._event_queue = event_queue if event_queue is not None else EventQueue(run_seed=self._run_seed)
@@ -1587,6 +1588,37 @@ class LabService:
                 "submitted_at_iso": self._clock.now_iso,
             }
 
+    def _target_requires_non_negative(self, target_name: str) -> bool:
+        plugin = getattr(self, "_world_plugin", None)
+        if plugin is None:
+            return True
+        fn = getattr(plugin, "target_specs", None)
+        if not callable(fn):
+            return True
+        try:
+            specs = fn(getattr(self, "_tier_id", "L1"))
+        except TypeError:
+            try:
+                specs = fn()
+            except Exception:
+                return True
+        except Exception:
+            return True
+        if isinstance(specs, Mapping):
+            spec = specs.get(target_name)
+            if spec is not None:
+                if isinstance(spec, Mapping):
+                    return bool(spec.get("non_negative", True))
+                return bool(getattr(spec, "non_negative", True))
+        elif isinstance(specs, Sequence) and not isinstance(specs, (str, bytes)):
+            for item in specs:
+                item_name = item.get("name") if isinstance(item, Mapping) else getattr(item, "name", None)
+                if item_name == target_name:
+                    if isinstance(item, Mapping):
+                        return bool(item.get("non_negative", True))
+                    return bool(getattr(item, "non_negative", True))
+        return True
+
     def _validate_target_quantiles(self, target_name: str, values: Any, prefix: str = "") -> str | None:
         if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
             return f"{prefix}target {target_name!r} must be a 5-element sequence of quantiles {list(QUANTILE_LEVELS)}."
@@ -1595,12 +1627,13 @@ class LabService:
                 f"{prefix}target {target_name!r} expected {len(QUANTILE_LEVELS)} quantiles "
                 f"{list(QUANTILE_LEVELS)}, got {len(values)}."
             )
+        require_non_negative = self._target_requires_non_negative(target_name)
         parsed: list[float] = []
         for idx, val in enumerate(values):
             if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
                 return f"{prefix}target {target_name!r} quantile {QUANTILE_LEVELS[idx]:.2f} must be a finite number."
             fval = float(val)
-            if fval < 0.0:
+            if require_non_negative and fval < 0.0:
                 return f"{prefix}target {target_name!r} quantile {QUANTILE_LEVELS[idx]:.2f}={fval} must be non-negative."
             parsed.append(fval)
         for idx in range(len(parsed) - 1):

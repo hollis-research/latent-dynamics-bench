@@ -127,7 +127,22 @@ class CompactionResult:
 
 
 class CompactionPolicy:
-    """Token threshold policy over the declared working context ceiling."""
+    """Token threshold policy over the declared working context.
+
+    A backend may allocate a larger physical context than the caller requests,
+    so this is a ceiling and not a hint: every entrant compacts at the same
+    fraction of the same declared window, whatever its native context length,
+    and the window is recorded on the scorecard.
+
+    The ceiling is a difficulty axis, which is why it is declared rather than
+    inherited from whichever model happens to be running.  At 60,000 tokens it
+    was also the binding constraint on the benchmark rather than a formality:
+    V4 Flash, whose native window is 1,048,576, got 4-8 working turns between
+    compactions and used 5.7% of its own context to run a research program.
+    That is a measurement of the harness, not of the model.  Keep the wipe -
+    institutional memory is the thing this benchmark means to measure - but
+    stop lobotomizing entrants between wipes.
+    """
 
     def __init__(
         self,
@@ -144,7 +159,13 @@ class CompactionPolicy:
         self.trigger_fraction = fraction
 
     def context_limit(self, model_context_length: int | None) -> int:
-        """Effective working window capped by model native context length."""
+        """The window this campaign actually gets, and the reason for it.
+
+        A model with a smaller native context than the declared ceiling gets
+        its own window; nothing here can conjure context a backend does not
+        have.  Both numbers are reported so a short campaign is never read as
+        a short model.
+        """
 
         if model_context_length is None or model_context_length <= 0:
             return self.working_context_tokens
@@ -219,7 +240,11 @@ class CompactionManager:
         messages: Sequence[Mapping[str, Any]],
         agent_handoff: str | None,
     ) -> CompactionResult:
-        """Write an agent-produced handoff and return a wiped message list."""
+        """Write an agent-produced handoff and return a wiped message list.
+
+        The model call that produced ``agent_handoff`` belongs to the runtime.
+        This persistence primitive never summarizes or extracts transcript text.
+        """
 
         if agent_handoff is not None and (not isinstance(agent_handoff, str) or not agent_handoff.strip()):
             raise CharterError("agent_handoff must be non-empty text")

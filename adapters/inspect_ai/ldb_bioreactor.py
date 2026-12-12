@@ -1,4 +1,11 @@
-"""UK AISI Inspect AI task adapter for Latent Dynamics Bench v1 (Bioreactor)."""
+"""UK AISI Inspect AI task adapter for Latent Dynamics Bench v1 (LDB v1 · Bioreactor).
+
+Published by Hollis Research (Bioreactor rev 2, Levels L1–L3).
+
+Uses native ``inspect_ai`` decorators and types when ``inspect_ai`` is installed,
+and falls back to lightweight typed equivalents when ``inspect_ai`` is absent so
+unit tests and offline integrations run cleanly without extra dependencies.
+"""
 
 from __future__ import annotations
 
@@ -27,11 +34,15 @@ from workcell.seeds import (
     compute_world_physics_sha256,
 )
 
+# ---------------------------------------------------------------------------
+# Benchmark & world constants (LDB v1 · Bioreactor rev 2, Levels 1–3)
+# ---------------------------------------------------------------------------
+
 BENCHMARK_RELEASE: str = "LDB v1"
 BENCHMARK_WORLD_LABEL: str = "LDB v1 · Bioreactor"
 PUBLISHER: str = "Hollis Research"
 WORLD_ID: str = "bioreactor"
-WORLD_REVISION: int = 1
+WORLD_REVISION: int = 2
 SUPPORTED_TIERS: tuple[str, ...] = ("L1", "L2", "L3")
 SUPPORTED_BACKENDS: tuple[str, ...] = ("vm", "container")
 SUPPORTED_REASONING_EFFORTS: tuple[str, ...] = (
@@ -53,6 +64,10 @@ class SealedSeedAccessError(PermissionError, ValueError):
 class WorldPluginNotInstalledError(KeyError):
     """Raised when the required external world plugin (e.g., ``ldb-sealed-worlds``) is absent."""
 
+
+# ---------------------------------------------------------------------------
+# Optional inspect_ai imports with typed fallback stubs
+# ---------------------------------------------------------------------------
 
 try:  # pragma: no cover - exercised when inspect_ai is installed
     from inspect_ai import Task, task
@@ -203,6 +218,11 @@ except ImportError:
         return _wrap(func) if func is not None else _wrap
 
 
+# ---------------------------------------------------------------------------
+# Provenance & seed-pool helpers
+# ---------------------------------------------------------------------------
+
+
 def _load_bioreactor_world() -> Any:
     """Load the registered ``bioreactor`` world plugin or raise an actionable install error."""
     if WORLD_ID not in list_registered_worlds():
@@ -231,7 +251,7 @@ def _validate_tier(tier: str) -> str:
     normalized = str(tier).strip().upper()
     if normalized not in SUPPORTED_TIERS:
         raise ValueError(
-            f"Unsupported tier {tier!r} for {BENCHMARK_WORLD_LABEL}; "
+            f"Unsupported tier {tier!r} for {BENCHMARK_WORLD_LABEL} rev {WORLD_REVISION}; "
             f"expected one of {SUPPORTED_TIERS}"
         )
     return normalized
@@ -314,7 +334,11 @@ def resolve_task_seeds(
     allow_sealed: bool = False,
     seed_bank_hook: Callable[[str], Sequence[int]] | None = None,
 ) -> tuple[int, ...]:
-    """Resolve task seeds (defaults to public DEV seeds; sealed 7001–7010 requires opt-in)."""
+    """Resolve and validate task seeds, guarding ``SEALED_LEADERBOARD_SEEDS`` by default.
+
+    Public default (``seeds=None``, no hook) returns ``DEFAULT_DEV_SEEDS = (1003, 1006)``.
+    Any seed in ``SEALED_LEADERBOARD_SEEDS`` (7001–7010) requires ``allow_sealed=True``.
+    """
     validated_tier = _validate_tier(tier)
 
     if seeds is not None:
@@ -337,6 +361,11 @@ def resolve_task_seeds(
     return resolved
 
 
+# ---------------------------------------------------------------------------
+# Dataset construction
+# ---------------------------------------------------------------------------
+
+
 def build_bioreactor_dataset(
     tier: str = "L2",
     seeds: Sequence[int] | int | str | None = None,
@@ -346,7 +375,11 @@ def build_bioreactor_dataset(
     allow_sealed: bool = False,
     seed_bank_hook: Callable[[str], Sequence[int]] | None = None,
 ) -> MemoryDataset:
-    """Build an Inspect ``MemoryDataset`` of audited turn-one lab orders for ``(tier, seed)``."""
+    """Build an Inspect ``MemoryDataset`` of audited turn-one lab orders for ``(tier, seed)``.
+
+    Samples contain only audited model-visible work orders and public run metadata —
+    never hidden world parameters or sealed evaluation truth (Invariants 24–25).
+    """
     validated_tier = _validate_tier(tier)
     validated_backend = _validate_backend(backend)
     validated_effort = _validate_reasoning_effort(reasoning_effort)
@@ -405,6 +438,11 @@ def build_bioreactor_dataset(
         samples=samples,
         name=f"ldb-v1-{WORLD_ID}-{validated_tier.lower()}",
     )
+
+
+# ---------------------------------------------------------------------------
+# Solver delegating to the canonical LDB isolated harness
+# ---------------------------------------------------------------------------
 
 
 def _run_ldb_campaign_cli(
@@ -482,7 +520,13 @@ def ldb_bioreactor_solver(
     provider_pin: str | None = None,
     runner: Callable[..., Mapping[str, Any]] | None = None,
 ) -> Solver:
-    """Inspect solver running each ``(tier, seed)`` in the isolated harness (or reading offline ``run_dir``)."""
+    """Inspect solver executing each ``(tier, seed)`` on the canonical LDB isolated harness.
+
+    Preserves Pillar 4 substrate parity (QEMU microVM, virtualized guest clock,
+    ``GeneratorFingerprint`` containment sweep, and blind H/I/R/C trace audit).
+    Supports offline scoring if ``state.metadata["run_summary"]`` or
+    ``state.metadata["run_dir"]`` is pre-populated.
+    """
     validated_backend = _validate_backend(backend)
     validated_effort = _validate_reasoning_effort(reasoning_effort)
     resolved_output_root = (
@@ -492,7 +536,7 @@ def ldb_bioreactor_solver(
     )
 
     async def solve(state: TaskState, generate: Generate) -> TaskState:
-        del generate
+        del generate  # LDB executes its own multi-turn lab loop inside the isolated harness.
         meta = dict(getattr(state, "metadata", {}) or {})
         tier = _validate_tier(str(meta.get("tier", "L2")))
         seed = int(meta["seed"])
@@ -539,6 +583,11 @@ def ldb_bioreactor_solver(
     return solve
 
 
+# ---------------------------------------------------------------------------
+# Unpooled LDB scorer & metrics (Pillar 3 — never pool D_recipe and P)
+# ---------------------------------------------------------------------------
+
+
 def _finite_float(val: Any) -> float | None:
     if val is None or isinstance(val, bool):
         return None
@@ -567,7 +616,12 @@ def extract_ldb_score_payload(
     fallback_physics_sha256: str | None = None,
     fallback_tier_revision: str = TIER_REVISION,
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
-    """Extract unpooled score dict and metadata, voiding scores on containment failure."""
+    """Extract unpooled LDB scorer value dict, auxiliary metadata, and explanation.
+
+    Enforces Invariant 25: if ``containment_passed`` is ``False`` or
+    ``scores_voided`` is ``True``, ``D_recipe``, ``P``, and ``outer_p_norm``
+    are reported as ``None`` (voided).
+    """
     decision_eval = (
         run_summary.get("decision_eval")
         if isinstance(run_summary.get("decision_eval"), Mapping)
@@ -773,7 +827,12 @@ def audit_pass_rate() -> Metric:
     ]
 )
 def ldb_scorer() -> Scorer:
-    """Inspect scorer returning unpooled LDB v1 headlines and integrity flags."""
+    """Inspect scorer returning strictly unpooled LDB v1 headlines and integrity fields.
+
+    Returns ``Score.value`` containing:
+    ``D_recipe`` (0–100), ``P`` (0–100), ``outer_p_norm``, ``batch_rejection_prob``,
+    ``containment_passed``, ``audit_passed``, ``world_physics_sha256``, and ``tier_revision``.
+    """
 
     async def score(state: TaskState, target: Target) -> Score:
         del target
@@ -826,6 +885,11 @@ def ldb_scorer() -> Scorer:
     return score
 
 
+# ---------------------------------------------------------------------------
+# Primary Inspect AI @task entrypoint
+# ---------------------------------------------------------------------------
+
+
 @task
 def ldb_bioreactor(
     tier: str = "L2",
@@ -839,7 +903,20 @@ def ldb_bioreactor(
     provider_pin: str | None = None,
     runner: Callable[..., Mapping[str, Any]] | None = None,
 ) -> Task:
-    """Inspect AI task for Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)."""
+    """Create a UK AISI Inspect AI task for Latent Dynamics Bench v1 (Bioreactor rev 2).
+
+    Args:
+        tier: Difficulty level in ``{"L1", "L2", "L3"}``.
+        seeds: World seeds to evaluate. Defaults to public DEV seeds ``(1003, 1006)``.
+            Seeds in ``SEALED_LEADERBOARD_SEEDS`` (7001–7010) require ``allow_sealed=True``.
+        backend: Isolated workstation backend (``"vm"`` default for scored runs; ``"container"`` dev-only).
+        reasoning_effort: Target reasoning effort passed to the serving stack (default ``"high"``).
+        allow_sealed: Explicit opt-in required to evaluate sealed leaderboard seeds.
+        seed_bank_hook: Optional private callable ``(tier) -> Sequence[int]`` for sealed seed banks.
+        output_root: Directory where canonical LDB run artifacts are written.
+        provider_pin: Explicit upstream serving provider pin (Invariant 21).
+        runner: Optional callable overriding the CLI runner (for custom harnesses or tests).
+    """
     validated_tier = _validate_tier(tier)
     validated_backend = _validate_backend(backend)
     validated_effort = _validate_reasoning_effort(reasoning_effort)

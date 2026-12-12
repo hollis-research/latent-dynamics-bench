@@ -61,7 +61,16 @@ def derive_lab_noise_seed(
     replicate_index: int,
     sim_day: str,
 ) -> int:
-    """Derive a deterministic 64-bit noise seed from (run_seed, order_content, replicate_index, sim_day)."""
+    """Derive a deterministic 64-bit lab noise seed independent of placement minute.
+
+    Per SPEC-v2 §4(b) and T-172 ruling 6, noise depends ONLY on:
+    - ``run_seed``
+    - canonicalized ``order_content``
+    - ``replicate_index`` for that identical content (1-based)
+    - ``sim_day`` (YYYY-MM-DD in the site timezone)
+
+    Never depends on order placement minute, host wall time, or unrelated prior orders.
+    """
     if replicate_index < 1:
         raise ValueError("replicate_index must be >= 1")
     payload = {

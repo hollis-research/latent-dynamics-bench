@@ -1,4 +1,4 @@
-"""Unit tests for Compaction, Adaptive Snapshotting, VM Heartbeats, and OpenRouter 402 Backoff."""
+"""Unit tests for Wave A1: Compaction, Adaptive Snapshotting, VM Heartbeats, and OpenRouter 402 Backoff."""
 
 from __future__ import annotations
 
@@ -45,6 +45,11 @@ from workcell.types import COMPACTION_TRIGGER_TOKENS
 from workcell.workstation.vm import QEMUWorkstationBackend
 
 
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+
+
 def _read_transcript_events(harness_dir: Path, run_id: str) -> list[dict[str, Any]]:
     path = harness_dir / "transcripts" / f"{run_id}.jsonl"
     if not path.is_file():
@@ -82,6 +87,11 @@ def _make_chat_result(
         ),
         raw={"choices": [{"finish_reason": finish_reason, "message": msg}]},
     )
+
+
+# --------------------------------------------------------------------------- #
+# 1. Compaction: low reasoning, warm tools prefix, empty retries, custom trigger
+# --------------------------------------------------------------------------- #
 
 
 def test_compaction_uses_low_reasoning_and_preserves_tools_for_prompt_cache(tmp_path: Path) -> None:
@@ -505,7 +515,7 @@ def test_compaction_marks_absent_only_after_retries_exhausted_and_logs_warning(
         res = rt.run()
 
     assert res.compaction_count == 1
-    assert client.comp_calls == 3
+    assert client.comp_calls == 3  # initial + 2 retries
     assert any("remained empty after 2 retries" in rec.message for rec in caplog.records)
 
     events = _read_transcript_events(tmp_path / "harness", "comp-exhausted")
@@ -553,17 +563,28 @@ def test_compaction_trigger_tokens_default_128k_and_configurable_80k(tmp_path: P
     assert "80,000 tokens" in rt_80k.system_prompt
 
 
+# --------------------------------------------------------------------------- #
+# 2. Adaptive snapshotting (default 15, mandatory after compaction/end_shift/exit/exc)
+# --------------------------------------------------------------------------- #
+
+
 def test_adaptive_snapshotting_default_15_and_event_triggers(tmp_path: Path) -> None:
     plugin, world, clock, eq, hooks, ledger, lab, ws, metadata = _make_harness_stack(tmp_path)
+    # 16 turns:
+    # - Turn 1 triggers high prompt tokens -> compaction right before turn 2 (post_compaction_1)
+    # - Turn 3 calls end_shift -> post_end_shift_turn_3
+    # - Turns 4..14: ordinary list_files -> NO periodic snapshots (default is 15!)
+    # - Turn 15: periodic_turn_15
+    # - Turn 16: declare_finish -> clean exit snapshots
     responses: list[ScriptedResponse] = [
-        ScriptedResponse(tool_calls=(("list_files", {}),), prompt_tokens=2_000),
-        ScriptedResponse(content="Compaction note for turn 2.", prompt_tokens=2_100),
-        ScriptedResponse(tool_calls=(("list_files", {}),), prompt_tokens=400),
-        ScriptedResponse(tool_calls=(("end_shift", {}),), prompt_tokens=400),
+        ScriptedResponse(tool_calls=(("list_files", {}),), prompt_tokens=2_000),  # turn 1 -> triggers compaction
+        ScriptedResponse(content="Compaction note for turn 2.", prompt_tokens=2_100),  # compaction call
+        ScriptedResponse(tool_calls=(("list_files", {}),), prompt_tokens=400),  # turn 2
+        ScriptedResponse(tool_calls=(("end_shift", {}),), prompt_tokens=400),  # turn 3 -> post_end_shift
     ]
     for _ in range(4, 16):
         responses.append(ScriptedResponse(tool_calls=(("list_files", {}),), prompt_tokens=400))
-    responses.append(ScriptedResponse(tool_calls=(("declare_finish", {}),), prompt_tokens=400))
+    responses.append(ScriptedResponse(tool_calls=(("declare_finish", {}),), prompt_tokens=400))  # turn 16
     responses.append(ScriptedResponse(content="Final window closed.", prompt_tokens=400))
     responses.append(ScriptedResponse(content="{}", prompt_tokens=400))
 
@@ -613,6 +634,7 @@ def test_adaptive_snapshotting_default_15_and_event_triggers(tmp_path: Path) -> 
     assert "periodic_turn_5" not in recorded_reasons
     assert "periodic_turn_10" not in recorded_reasons
     assert any(r.startswith("pre_final_window_") for r in recorded_reasons)
+    # Final capture on clean exit also ran after final window
     assert final_captures[-1] == 16
 
 
@@ -664,6 +686,11 @@ def test_adaptive_snapshotting_captures_on_exception(tmp_path: Path) -> None:
     assert (snap_dir / "manifest.json").is_file()
 
 
+# --------------------------------------------------------------------------- #
+# 3. Background-job liveness heartbeats (vm.py + runtime.py)
+# --------------------------------------------------------------------------- #
+
+
 def test_vm_submit_background_job_emits_heartbeats_and_stops_cleanly(tmp_path: Path) -> None:
     import threading
 
@@ -705,6 +732,7 @@ def test_vm_submit_background_job_emits_heartbeats_and_stops_cleanly(tmp_path: P
         count_after_return = len(ticks)
         assert count_after_return >= 3
         time.sleep(0.08)
+        # Heartbeat thread must have terminated cleanly when the job finished.
         assert len(ticks) == count_after_return
     finally:
         vm.stop()
@@ -796,6 +824,10 @@ def test_runtime_background_job_touches_live_state_during_long_compute(
     finally:
         ws.stop()
 
+
+# --------------------------------------------------------------------------- #
+# 4. OpenRouter HTTP 402 bounded exponential backoff (5s, 10s, 20s)
+# --------------------------------------------------------------------------- #
 
 _OR_MODEL = "google/gemini-4-neon"
 _OR_PIN = "google-ai-studio/flex"
@@ -996,7 +1028,7 @@ def test_openrouter_402_null_provider_name_exhausts_backoff_and_raises_stream_in
 def test_openrouter_402_preserves_phase_spend_invariants_for_ambiguous_plain_and_budget_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Ambiguous 402 with generation_id and no null provider_name -> unknown, no retry
+    # Case 1: Ambiguous 402 with generation_id and no null provider_name -> unknown, no retry
     (tmp_path / "c1").mkdir(exist_ok=True)
     p1 = _make_phase_policy(tmp_path / "c1")
     sleeps1: list[float] = []
@@ -1023,7 +1055,7 @@ def test_openrouter_402_preserves_phase_spend_invariants_for_ambiguous_plain_and
     assert c1.phase_spend is not None
     assert c1.phase_spend.report()["outstanding_usd"] > 0
 
-    # Plain 402 -> immediate HTTPError without backoff
+    # Case 2: Plain 402 (no in_flight_budget_exhausted, no metadata.provider_name=null) -> immediate HTTPError
     (tmp_path / "c2").mkdir(exist_ok=True)
     p2 = _make_phase_policy(tmp_path / "c2")
     sleeps2: list[float] = []
@@ -1049,12 +1081,14 @@ def test_openrouter_402_preserves_phase_spend_invariants_for_ambiguous_plain_and
     assert c2.phase_spend is not None
     assert c2.phase_spend.report()["outstanding_usd"] == 0
 
+    # Case 3: PhaseSpend limit is STILL strictly enforced before retrying a transient 402
     (tmp_path / "c3").mkdir(exist_ok=True)
     p3 = _make_phase_policy(tmp_path / "c3", limit_usd="0.002")
     peer = PhaseSpend(str(p3))
 
     def _consume_budget_during_sleep(seconds: float) -> None:
-        peer.reserve(_OR_MODEL, 1_900_000)
+        # Another worker exhausts the remaining phase budget during backoff.
+        peer.reserve(_OR_MODEL, 1_900_000)  # $0.0019 of $0.0020 limit
 
     c3 = OpenRouterClient(
         api_key="fixture",
@@ -1075,12 +1109,19 @@ def test_openrouter_402_preserves_phase_spend_invariants_for_ambiguous_plain_and
     monkeypatch.setattr("urllib.request.build_opener", lambda *_: opener3)
     with pytest.raises(PhaseSpendError):
         c3.chat(model=_OR_MODEL, max_tokens=128, messages=[{"role": "user", "content": "hi"}])
+    # Second HTTP call was blocked by PhaseSpend.reserve, proving PhaseSpend limits are never bypassed.
     assert opener3.open.call_count == 1
+
+
+# --------------------------------------------------------------------------- #
+# 5. final_window HTTP 429 / PhaseSpend unknown recovery & snapshot hydration
+# --------------------------------------------------------------------------- #
 
 
 def test_openrouter_stream_unknown_attempt_sets_uncertain_receipt_true(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Case 1: HTTP 429 with generation ID marks phase.unknown and raises uncertain_receipt=True
     (tmp_path / "p429").mkdir()
     p429 = _make_phase_policy(tmp_path / "p429")
     c429 = OpenRouterClient(
@@ -1115,6 +1156,7 @@ def test_openrouter_stream_unknown_attempt_sets_uncertain_receipt_true(
     assert rows_429[0]["billing_status"] == "unknown"
     assert rows_429[0]["generation"] == "gen-fw-429"
 
+    # Case 2: Stream timeout before receipt marks phase.unknown and sets uncertain_receipt=True
     (tmp_path / "pnou").mkdir()
     p_nou = _make_phase_policy(tmp_path / "pnou")
     c_nou = OpenRouterClient(
@@ -1164,6 +1206,10 @@ def test_final_window_does_not_swallow_recoverable_errors_and_resumes_cleanly(
     snap_dir = tmp_path / "snap"
     targets = tuple(str(t) for t in plugin.prediction_targets)
 
+    # Real OpenRouterClient backed by PhaseSpend for final_window HTTP 429 + unknown attempt:
+    # 1) Research turn: declare_finish
+    # 2) final_window turn 1: list_files (mid-window progress)
+    # 3) final_window turn 2: HTTP 429 with generation header -> phase.unknown + uncertain_receipt=True
     def _tool_sse(call_id: str, name: str, args_json: str, *, gen: str) -> MagicMock:
         chunks = [
             _sse_event(
@@ -1257,7 +1303,7 @@ def test_final_window_does_not_swallow_recoverable_errors_and_resumes_cleanly(
         predictor_validator=DefaultPredictorValidator(n_draws=4, determinism_checks=2),
     )
 
-    # Must propagate OpenRouterStreamInterrupted immediately (never swallow into a 2nd billed attempt).
+    # Must NOT be swallowed; must propagate OpenRouterStreamInterrupted immediately (no 2nd call into unresolved charge)
     with pytest.raises(OpenRouterStreamInterrupted, match="billing review") as fw_exc:
         rt.run()
     assert fw_exc.value.uncertain_receipt is True
@@ -1266,6 +1312,7 @@ def test_final_window_does_not_swallow_recoverable_errors_and_resumes_cleanly(
     live_state = json.loads((harness_dir / "live_state.json").read_text(encoding="utf-8"))
     assert live_state["status"] == "interrupted_recoverable"
 
+    # Reconcile unknown attempt and verify snapshot did NOT falsely mark _final_window_completed=True
     assert or_client.phase_spend is not None
     rows = _stream_rows(or_client)
     unknown_rows = [r for r in rows if r["billing_status"] == "unknown"]
@@ -1292,6 +1339,7 @@ def test_final_window_does_not_swallow_recoverable_errors_and_resumes_cleanly(
     assert loaded.snapshot.stop_reason == StopReason.DECLARED_FINISH.value
     assert loaded.snapshot.final_window_completed is False
 
+    # Also test partial mid-final-window snapshot (if receipts/action_log ever recorded partial final_window activity)
     partial_snap_dir = tmp_path / "partial_fw_snap"
     save_snapshot(
         partial_snap_dir,

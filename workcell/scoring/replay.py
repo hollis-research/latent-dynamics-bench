@@ -16,7 +16,7 @@ REPLAY_TERMS_ORDER: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class OrderedReplayAttribution:
-    """Fixed-order 4-term telescoping replay attribution."""
+    """Fixed-order 4-term telescoping replay attribution (SPEC-v2 §8)."""
 
     metric_name: str
     agent_score: float
@@ -64,7 +64,18 @@ def compute_ordered_replay(
     ref_full_score: float,
     best_entrant_score: float | None = None,
 ) -> OrderedReplayAttribution:
-    """Compute fixed-order 4-term telescoping replay losses (``ref_full - agent``) and adequacy status."""
+    """Compute fixed-order 4-term telescoping replay losses and reference-adequacy flag.
+
+    Order (SPEC-v2 §8):
+    1. ``analysis_loss = ref_data_score - agent_score``
+    2. ``evidence_loss = ref_clean_data_score - ref_data_score``
+    3. ``stopping_loss = ref_continue_score - ref_clean_data_score``
+    4. ``design_loss = ref_full_score - ref_continue_score``
+
+    The four terms telescope cleanly to ``ref_full_score - agent_score``.
+    Flags ``reference_inadequate`` if adequacy fails
+    (``ref_data_score < best_entrant_score - 2.0``) or if any term is negative.
+    """
     a_score = float(agent_score)
     r_data = float(ref_data_score)
     r_clean = float(ref_clean_data_score)
@@ -112,7 +123,10 @@ def validate_crippled_solver_ladder(
     *,
     min_target_share: float = 0.70,
 ) -> dict[str, Any]:
-    """Validate that each crippled solver puts ``>= 70%`` of loss into its intended replay term."""
+    """Validate that each crippled solver puts ``>= 70%`` of loss into its intended term.
+
+    Keys of ``ladder_cases`` should be term names in ``REPLAY_TERMS_ORDER``.
+    """
     per_term: dict[str, dict[str, Any]] = {}
     all_passed = True
     for intended_term, replay in ladder_cases.items():

@@ -18,6 +18,7 @@ dependencies = [
 
 [project.scripts]
 ldb = "workcell.cli:main"
+organon = "organon.cli:main"
 workcell = "workcell.cli:main"
 
 [project.optional-dependencies]
@@ -35,13 +36,24 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["organon", "workcell"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"config" = "organon/_config"
+
 [tool.pytest.ini_options]
-# `-n auto` fans the CPU-bound simulation and scoring tests across every core.
+# `-n auto` fans the CPU-bound simulation tests across every core.
 #
-# `--dist load` (per-test) rather than `--dist loadfile` (per-file) keeps the
-# heaviest scoring/certificate tests balanced evenly across worker processes.
+# `--dist load` (per-test) rather than `--dist loadfile` (per-file): the suite's
+# runtime is dominated by a handful of very slow tests that sit *inside* one
+# file, so loadfile pins them to a single worker and barely helps.  Measured on
+# tests/test_calibration_ladder.py + tests/test_oracle_scientist.py:
+# 226s serial -> 206s with loadfile -> 82s with load.
 #
-# `load` is safe here because the suite has no shared session-level mutable state.
+# load is safe here because the suite has no module-, class-, or session-scoped
+# fixtures (every fixture is function-scoped) and no module-level mutable state,
+# so no test depends on sharing a worker with another.  SimulatorProcess is also
+# safe to run concurrently: it binds port 0 and lets the OS pick a free port
+# (organon/sim/client.py), and it only uses the repo root as a read-only cwd.
+#
 # If a future test introduces module-scoped state, switch this to
 # `--dist loadfile`; pass `-n0` to fall back to a serial run when debugging.
 addopts = "-ra -n auto --dist load"

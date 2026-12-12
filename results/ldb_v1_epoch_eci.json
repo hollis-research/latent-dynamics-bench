@@ -8,9 +8,9 @@
   "frozen_world_physics_sha256": "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1",
   "eci_normalization": "seed_clustered_then_clipped_0_1: min(1.0, max(0.0, seed_clustered_native_score) / 100.0); D_recipe and P are never pooled",
   "ci_method": "normal_1.96_se_seed_clustered",
-  "generated_at_utc": "2026-12-12T05:36:30.564174+00:00",
+  "generated_at_utc": "2026-12-12T16:25:31.311171+00:00",
   "source_dirs": [
-    "/Users/isaaclandes/Documents/SRC/HollisResearch/ldb-sealed-worlds/results/phase2/o010-shiftwork/ladder/runs_rev2"
+    "results/phase2/o010-shiftwork/ladder/runs_rev2"
   ],
   "summary": {
     "total_run_dirs_scanned": 112,

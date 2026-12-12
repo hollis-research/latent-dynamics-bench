@@ -36,7 +36,12 @@ def native_signature(
     *,
     allowed_endpoint_slugs: Collection[str] | None = None,
 ):
-    """Unwrap only the verified routing envelope for the native count API; fail closed otherwise."""
+    """Unwrap only the observed routing envelope for the native count API.
+
+    The inference payload retains the complete opaque OpenRouter value. The
+    signed bytes are neither decoded as text nor modified. Unknown envelopes
+    fail closed instead of guessing how to translate them.
+    """
     data = detail["data"]
     if "." not in data:
         return data

@@ -1,4 +1,9 @@
-"""Opt-in API spend reviews isolated outside the entrant filesystem."""
+"""Trusted, opt-in O-007 v1 spend reviews. Never part of entrant context.
+
+The ledger and artifact directory must remain outside the entrant filesystem.
+Only the operator command reads the private approval key; alert JSON is output,
+never authority. No approval is inferred from elapsed time or edited artifacts.
+"""
 
 from __future__ import annotations
 
@@ -17,30 +22,57 @@ from typing import Any
 from .phase_spend import PhaseSpendError, _connect_ledger, _decimal, _nanodollars
 
 
-DEFAULT_PROGRAM_ID = "ldb-v1"
-SPEND_REVIEW_PROGRAM_ID = "spend-review-v1"
-SUPPORTED_PROGRAM_IDS = frozenset({DEFAULT_PROGRAM_ID, SPEND_REVIEW_PROGRAM_ID})
-DEFAULT_PROGRAM_THRESHOLD_USD = "100"
-DEFAULT_DRAW_THRESHOLD_USD = "15"
+O007_PROGRAM_ID = "o007-v1"
+O009_PROGRAM_ID = "o009-ladder"
+O010_PROGRAM_ID = "o010-shiftwork"
+SUPPORTED_PROGRAM_IDS = frozenset({O007_PROGRAM_ID, O009_PROGRAM_ID, O010_PROGRAM_ID})
+O009_PROGRAM_THRESHOLD_USD = "100"
+O009_DRAW_THRESHOLD_USD = "12"
+O010_PROGRAM_THRESHOLD_USD = "100"
+O010_DRAW_THRESHOLD_USD = "15"
+LEGACY_COLLISION_TRIGGERS = ("o002_pause", "o002_stop_at_22")
 
 
-def default_ledger_path(base_dir: Path | str | None = None) -> Path:
-    """Return the isolated SQLite ledger path for API spend tracking."""
+def o009_ledger_path(base_dir: Path | str | None = None) -> Path:
+    """Return the isolated SQLite ledger path for O-009 ladder spend tracking."""
     root = (
         Path(base_dir).expanduser().resolve()
         if base_dir is not None
-        else Path(__file__).resolve().parents[2] / "results" / "ldb_v1"
+        else Path(__file__).resolve().parents[2] / "results" / "phase1" / "o009-ladder"
     )
     return root / "phase-spend.sqlite3"
 
 
-def default_spend_config(base_dir: Path | str | None = None) -> dict[str, Any]:
-    """Return isolated spend review defaults ($100 phase / $15 run, pause-only)."""
-    ledger = default_ledger_path(base_dir)
+def default_o009_spend_config(base_dir: Path | str | None = None) -> dict[str, Any]:
+    """Return isolated O-009 ladder spend review defaults ($100 phase / $12 draw)."""
+    ledger = o009_ledger_path(base_dir)
     return {
-        "program_id": DEFAULT_PROGRAM_ID,
-        "program_threshold_usd": DEFAULT_PROGRAM_THRESHOLD_USD,
-        "draw_threshold_usd": DEFAULT_DRAW_THRESHOLD_USD,
+        "program_id": O009_PROGRAM_ID,
+        "program_threshold_usd": O009_PROGRAM_THRESHOLD_USD,
+        "draw_threshold_usd": O009_DRAW_THRESHOLD_USD,
+        "ledger_path": str(ledger),
+        "artifact_dir": str(ledger.parent / "o009-ladder-spend-reviews"),
+        "cohort_attempt_ids": (),
+    }
+
+
+def o010_ledger_path(base_dir: Path | str | None = None) -> Path:
+    """Return the isolated SQLite ledger path for O-010 API spend tracking."""
+    root = (
+        Path(base_dir).expanduser().resolve()
+        if base_dir is not None
+        else Path(__file__).resolve().parents[2] / "results" / "o010"
+    )
+    return root / "phase-spend.sqlite3"
+
+
+def default_o010_spend_config(base_dir: Path | str | None = None) -> dict[str, Any]:
+    """Return isolated O-010 spend review defaults ($100 phase / $15 run, pause-only)."""
+    ledger = o010_ledger_path(base_dir)
+    return {
+        "program_id": O010_PROGRAM_ID,
+        "program_threshold_usd": O010_PROGRAM_THRESHOLD_USD,
+        "draw_threshold_usd": O010_DRAW_THRESHOLD_USD,
         "ledger_path": str(ledger),
         "artifact_dir": str(ledger.parent / "spend-reviews"),
         "cohort_attempt_ids": (),
@@ -48,6 +80,20 @@ def default_spend_config(base_dir: Path | str | None = None) -> dict[str, Any]:
 
 
 def _assert_program_db_isolated(db: sqlite3.Connection, program_id: str) -> None:
+    if program_id in {O009_PROGRAM_ID, O010_PROGRAM_ID}:
+        legacy_triggers = [
+            row[0]
+            for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger' "
+                "AND (name IN ('o002_pause', 'o002_stop_at_22') "
+                "OR name LIKE 'o002\\_%' ESCAPE '\\')"
+            ).fetchall()
+        ]
+        if legacy_triggers:
+            raise PhaseSpendError(
+                f"{program_id} cannot share a ledger with legacy o002 triggers: "
+                + ", ".join(sorted(legacy_triggers))
+            )
     has_programs = db.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='spend_review_programs'"
     ).fetchone()
@@ -64,18 +110,22 @@ def _assert_program_db_isolated(db: sqlite3.Connection, program_id: str) -> None
 
 class SpendReview:
     def __init__(self, phase, *, draw_id: str, draw_threshold_usd=None,
-                 cohort_attempt_ids=(), artifact_dir, program_id: str = SPEND_REVIEW_PROGRAM_ID,
+                 cohort_attempt_ids=(), artifact_dir, program_id: str = O007_PROGRAM_ID,
                  program_threshold_usd=None, snapshot=None, poll_seconds=1.0):
         if not draw_id or program_id not in SUPPORTED_PROGRAM_IDS:
             raise PhaseSpendError("spend review requires an explicit supported draw identity")
         if draw_threshold_usd is None:
-            if program_id == DEFAULT_PROGRAM_ID:
-                draw_threshold_usd = DEFAULT_DRAW_THRESHOLD_USD
+            if program_id == O009_PROGRAM_ID:
+                draw_threshold_usd = O009_DRAW_THRESHOLD_USD
+            elif program_id == O010_PROGRAM_ID:
+                draw_threshold_usd = O010_DRAW_THRESHOLD_USD
             else:
-                raise PhaseSpendError("spend review requires draw_threshold_usd")
+                raise PhaseSpendError("o007-v1 spend review requires draw_threshold_usd")
         if program_threshold_usd is None:
-            if program_id == DEFAULT_PROGRAM_ID:
-                program_threshold_usd = DEFAULT_PROGRAM_THRESHOLD_USD
+            if program_id == O009_PROGRAM_ID:
+                program_threshold_usd = O009_PROGRAM_THRESHOLD_USD
+            elif program_id == O010_PROGRAM_ID:
+                program_threshold_usd = O010_PROGRAM_THRESHOLD_USD
             else:
                 program_threshold_usd = "100"
         if cohort_attempt_ids is None:
@@ -206,6 +256,7 @@ class SpendReview:
                  "register_prediction", "read_predictions", "validate_predictor", "declare_complete",
                  "read_sensors", "read_csv", "read_file", "list_files", "write_file", "campaign_status",
                  "compute", "score_predictor", "submit_predictor",
+                 # Shiftwork / O-010 tool names
                  "shell_exec", "edit_file", "delete_file", "place_order", "poll_order", "list_orders",
                  "end_shift", "wake_at", "wake_on", "submit_background_job", "poll_background_jobs",
                  "ledger_statement", "validate_decision", "submit_decision", "declare_finish"}
@@ -223,7 +274,11 @@ class SpendReview:
         return result
 
     def request_program_review(self, db, *, projected_nanos):
-        """Record an uncharged pre-admission review event for a projected draw."""
+        """Request approval before admitting a projected draw; do not charge it.
+
+        The caller commits this event before raising a pre-admission refusal.
+        Actual exposure and the prospective total are separately recorded.
+        """
         if type(projected_nanos) is not int or projected_nanos < 0:
             raise PhaseSpendError("invalid program admission projection")
         threshold = db.execute("SELECT threshold FROM spend_review_programs WHERE program=?",
@@ -250,7 +305,7 @@ class SpendReview:
             db.row_factory = sqlite3.Row
             for review_id in review_ids:
                 row = dict(db.execute("SELECT * FROM spend_reviews WHERE id=?", (review_id,)).fetchone())
-                alert = {**row, "kind": "operator_spend_review", "recipients": ["Operator"],
+                alert = {**row, "kind": "operator_spend_review", "recipients": ["Lead Researcher", "PI"],
                          "paused_draw": self.draw_id, "threshold_usd": row["threshold"] / 1e9,
                          "spend_usd": row["used"] / 1e9, **snapshot}
                 if row.get("projected") is not None:

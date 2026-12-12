@@ -146,7 +146,7 @@ def test_sealed_160_stratum_outer_descriptor_and_se() -> None:
     assert missing_160.p_eval_se == pytest.approx(0.0)
 
 
-def test_sealed_surprise_stratum_compat() -> None:
+def test_sealed_legacy_surprise_stratum_backward_compat() -> None:
     plugin_outer = _SyntheticStratifiedPlugin(n_textbook=96, n_outer=64, outer_label="outer")
     plugin_surprise = _SyntheticStratifiedPlugin(n_textbook=96, n_outer=64, outer_label="surprise")
     world = plugin_outer.generate_world(seed=21, tier_id="stub-L1")

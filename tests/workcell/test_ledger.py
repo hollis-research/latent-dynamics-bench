@@ -22,7 +22,7 @@ from workcell.types import LedgerSnapshot
 
 
 BANNED_TOKENS_RE = re.compile(
-    r"(?i)(?<![a-z0-9_])(?:organon|workcell|labos|hidden\s+dynamics|blank\s+bench|a-lab)(?![a-z0-9_])"
+    r"(?i)(?<![a-z0-9_])(?:shiftwork|organon|workcell|labos|hidden\s+dynamics|blank\s+bench|a-lab)(?![a-z0-9_])"
 )
 
 
@@ -308,7 +308,7 @@ def test_snapshot_and_restore_round_trip_atomic() -> None:
     )
     clock.charge_agent_turn(used_tools=True)
     ledger.record_request()
-    ledger.charge_order("ORD-0001", "Media blank QC", 12_500, clock.now_iso, metadata={"lot": "LOT-04"})
+    ledger.charge_order("ORD-0001", "Media blank QC", 12_500, clock.now_iso, metadata={"lot": "L4"})
     ledger.charge_compute_core_hours("JOB-0001", 1.75, clock.now_iso)
 
     raw_json = json.dumps(ledger.snapshot_state())

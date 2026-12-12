@@ -1375,6 +1375,16 @@ class ContainerWorkstationBackend:
         if stamp_ns > 0:
             os.utime(resolved, ns=(stamp_ns, stamp_ns))
 
+    def write_binary_file(self, path: str, data: bytes, *, sim_ns: int | None = None) -> None:
+        resolved = self._resolve_path(path)
+        if self._is_protected_lab_order(resolved):
+            raise PermissionError(f"cannot overwrite protected order file: {self._lab_order_filename}")
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        resolved.write_bytes(bytes(data))
+        stamp_ns = sim_ns if sim_ns is not None else self._sim_ns
+        if stamp_ns > 0:
+            os.utime(resolved, ns=(stamp_ns, stamp_ns))
+
     def edit_file(self, path: str, target: str, replacement: str, *, sim_ns: int | None = None) -> None:
         resolved = self._resolve_path(path)
         if self._is_protected_lab_order(resolved):

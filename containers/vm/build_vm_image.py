@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Build an offline Linux ARM64 VM base image (qcow2 + kernel) from a workstation Docker image."""
+"""Build an offline Linux ARM64 VM base image (qcow2 + kernel) from a workstation Docker image.
+
+Usage:
+    uv run python containers/vm/build_vm_image.py \\
+        --docker-image aldervale-workstation:a8 \\
+        --output-dir build/vm
+"""
 
 from __future__ import annotations
 

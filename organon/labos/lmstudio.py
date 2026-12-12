@@ -183,7 +183,12 @@ def _default_transport(
 
 
 def _is_timeout(error: BaseException) -> bool:
-    """True for bare read timeouts or URLError-wrapped connect timeouts."""
+    """True when the request ran out of time rather than failing to connect.
+
+    ``socket.timeout`` is an alias of ``TimeoutError`` on 3.10+, and urllib
+    raises it bare on a read timeout but wrapped in ``URLError`` on a connect
+    timeout, so both shapes have to be unwrapped.
+    """
 
     seen: set[int] = set()
     current: BaseException | None = error
@@ -217,7 +222,26 @@ class TransportCeiling:
     def reachable_completion_tokens(
         self, context_tokens: int | None = None
     ) -> int | None:
-        """Max completion tokens deliverable within timeout after prefill, or None."""
+        """Longest response this transport can carry, or None if unmeasured.
+
+        A per-response token ceiling the transport cannot deliver inside
+        ``timeout`` is not a ceiling - it is a campaign kill, because the
+        socket closes mid-generation and the caller sees an unavailable
+        backend rather than a long answer.  Callers take the minimum of this
+        and their declared cap so an over-long response comes back truncated
+        and the campaign survives it.
+
+        The request's clock covers prefill *and* decode, and prefill is the
+        half that bites.  The first version of this sized the ceiling against
+        the decode rate alone, and seed 1702 failed a second time to prove it
+        wrong: prompt processing on that backend normally runs above 1,000
+        tok/s but collapses to ~99 tok/s on a cold cache, so two requests
+        spent 598 s and 640 s prefilling a ~62,000-token prompt and were cut
+        off having decoded 2,712 and 2,272 tokens - far short of a ceiling
+        computed as if the whole window were available for decoding.  The
+        worst-case prefill for a full-context prompt is therefore subtracted
+        before the decode budget is counted.
+        """
 
         if self.generation_tokens_per_second <= 0:
             return None
@@ -247,7 +271,12 @@ class TransportCeiling:
 
 
 class LMStudioClient(TransportCeiling):
-    """Discover models and call LM Studio's OpenAI-compatible chat endpoint."""
+    """Discover models and call the OpenAI-compatible chat endpoint.
+
+    Discovery prefers LM Studio's native ``/api/v1/models`` metadata, which
+    identifies embeddings, configured context lengths, and server parallelism.
+    It falls back through the legacy native endpoint to ``/v1/models``.
+    """
 
     RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
 
@@ -325,8 +354,12 @@ class LMStudioClient(TransportCeiling):
         attempts = self.max_retries if retries is None else retries
         request_timeout = self.timeout if timeout is None else timeout
         last_error: BaseException | None = None
-        # Read timeouts use a shorter retry budget than transient 5xx/connect faults
-        # because replaying the same runaway prompt repeats the timeout.
+        # A read timeout is not a transient fault on a single-tenant local
+        # server: nothing came back because the model is still generating, and
+        # replaying the identical prompt mostly buys the identical runaway.
+        # Seed 1702 spent four attempts x 900 s = one hour re-entering the same
+        # reasoning loop before the campaign died, so timeouts get their own,
+        # much shorter budget than connection faults and retryable 5xx.
         timeout_attempts = min(attempts, self.timeout_retries)
         timeouts_seen = 0
         used = 0
@@ -473,7 +506,10 @@ class LMStudioClient(TransportCeiling):
                 continue
             declared = str(raw.get("type") or raw.get("kind") or "").lower()
             embedding = declared in {"embedding", "embeddings"}
-            # OpenAI /models omits capability flags; native discovery takes precedence.
+            # The OpenAI list schema has no capability field. In LM Studio this
+            # endpoint primarily enumerates loaded inference models, so unknown
+            # entries are optimistically classified as chat-capable. Native
+            # metadata, when available, always takes precedence.
             chat_capable = not embedding
             models.append(
                 LMStudioModel(
@@ -545,7 +581,8 @@ class LMStudioClient(TransportCeiling):
                     or model.max_context_length
                     or self.fallback_context_length
                 )
-            # Chat calls may target a loaded_instances[].id alias instead of model.id.
+            # Native inventory uses the library key at the top level, while
+            # chat calls may address a custom loaded-instance identifier.
             instances = model.raw.get("loaded_instances")
             if isinstance(instances, list):
                 for instance in instances:
@@ -621,7 +658,8 @@ class LMStudioClient(TransportCeiling):
     ) -> ChatResult:
         if not model or not messages:
             raise ValueError("model and at least one message are required")
-        # Fail before inference so unmetered tokens cannot hit the ledger.
+        # Validate metering prerequisites before inference. A malformed caller
+        # must not consume local-model tokens that can never reach the ledger.
         if credit_meter is not None and (
             not isinstance(agent_id, str) or not agent_id
         ):

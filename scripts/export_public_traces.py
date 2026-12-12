@@ -1,5 +1,16 @@
 #!/usr/bin/env python3
-"""Export sanitized public traces and a static HTML viewer for LDB v1 (Bioreactor L1–L3)."""
+"""Export sanitized public showcase traces and a static HTML viewer for LDB v1.
+
+Target benchmark: Latent Dynamics Bench v1 (`LDB v1 · Bioreactor`, rev 1).
+
+Reads completed run directories (never touching `snapshot/manifest.json` or
+sealed generator internals), scrubs host paths, API keys, environment dumps,
+and internal canary/salt strings, verifies every exported JSON payload with
+`organon.leak_audit.audit_agent_visible` plus strict leak regexes, and emits:
+
+- `<output_dir>/<run_id>.trace.json` — compact sanitized trajectory artifact
+- `<output_dir>/index.html` — zero-dependency METR-style static trace viewer
+"""
 
 from __future__ import annotations
 
@@ -19,16 +30,25 @@ if str(REPO_ROOT) not in sys.path:
 
 from organon.leak_audit import audit_agent_visible
 from workcell.lab_service import _AGENT_AUTHORED_EXEMPT_LEAK_TERMS
-from workcell.seeds import TIER_REVISION
 
-BENCHMARK_LABEL = "Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)"
+BENCHMARK_LABEL = "LDB v1 · Bioreactor (rev 1)"
 SCHEMA_VERSION = "ldb_public_trace_v1"
 SANITIZER_VERSION = "1.0"
 
-DEFAULT_RUNS_ROOT = REPO_ROOT / "results" / "runs"
-DEFAULT_OUTPUT_DIR = REPO_ROOT / "results" / "public_traces"
+DEFAULT_RUNS_ROOT = REPO_ROOT / "results" / "phase2" / "o010-shiftwork" / "ladder" / "runs"
+DEFAULT_OUTPUT_DIR = REPO_ROOT / "results" / "phase2" / "o010-shiftwork" / "public_traces_preview"
 
-DEFAULT_SHOWCASE_RUNS: tuple[str, ...] = ()
+DEFAULT_SHOWCASE_RUNS: tuple[str, ...] = (
+    "o010-astra-6.2-l2-seed3001-vm",
+    "o010-astra-6.2-l3-seed7001-vm-rep1",
+    "o010-neon-l3-seed7002-vm-rep1",
+    "o010-sol-l3-seed7002-vm-rep1",
+    "o010-deepseek-l3-seed7001-vm-rep1",
+)
+
+# ---------------------------------------------------------------------------
+# Strict Sanitization Rules & Leak Verification
+# ---------------------------------------------------------------------------
 
 _HOST_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"file:///Users/[^\s'\"`,;)}\]>\\]+"),
@@ -129,6 +149,7 @@ _ENVIRON_DICT_RE = re.compile(
     r"[^{}]{0,8000}\}\s*\)?"
 )
 
+# Verification regexes that must NEVER match sanitized JSON or HTML outputs.
 _LEAK_VERIFICATION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("host_path_users", re.compile(r"(?<![A-Za-z0-9_])/(?:Users|private|Volumes)/[^\s'\"`,;)}\]>\\]+")),
     ("host_path_home", re.compile(r"(?<![A-Za-z0-9_])/home/(?!scientist(?:/|\b|$))[^\s'\"`,;)}\]>\\]+")),
@@ -209,6 +230,7 @@ def sanitize_text(
     redactions = 0
     result = text
 
+    # 1. Explicit caller-provided canary/salt/secret literals first (longest first).
     cleaned_secrets = sorted(
         {str(s) for s in extra_secrets if isinstance(s, str) and len(s) >= 4},
         key=len,
@@ -223,23 +245,27 @@ def sanitize_text(
             result, n = pat.subn("<REDACTED_CANARY>", result)
             redactions += n
 
-    # Scrub env dumps before line-level path/secret replacements.
+    # 2. Environment dumps (before line-level replacements).
     result, env_n = _scrub_env_dumps(result)
     redactions += env_n
 
+    # 3. Dynamic repo root path (handles non-/Users CI runners too).
     repo_str = str(REPO_ROOT)
     if repo_str and repo_str in result:
         redactions += result.count(repo_str)
         result = result.replace(repo_str, "<HOST_PATH>")
 
+    # 4. Host absolute paths.
     for pat in _HOST_PATH_PATTERNS:
         result, n = pat.subn("<HOST_PATH>", result)
         redactions += n
 
+    # 5. API keys and secret environment variables.
     for pat, repl in _API_KEY_PATTERNS:
         result, n = pat.subn(repl, result)
         redactions += n
 
+    # 6. Internal canary / salt tokens and spend ledger paths.
     for pat, repl in _CANARY_SALT_PATTERNS:
         result, n = pat.subn(repl, result)
         redactions += n
@@ -299,7 +325,14 @@ def verify_sanitized_text(
 
 
 def _split_harness_and_agent_fields(trace: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Split harness surfaces (strict zero leaks) from agent prose/code (exempt terms allowed)."""
+    """Separate harness/metadata/tool_result surfaces from agent-authored prose/code.
+
+    Matches `workcell/lab_service.py` trust-boundary semantics:
+    - Harness-authored / metadata / tool_result fields must have ZERO `audit_agent_visible` hits.
+    - Agent-authored fields (reasoning, commands, handoff, predictor code) must have ZERO
+      non-exempt `audit_agent_visible` hits (excluding ordinary scientific terms in
+      `_AGENT_AUTHORED_EXEMPT_LEAK_TERMS`, e.g., `rk4`, `ground truth`).
+    """
     harness_side: dict[str, Any] = {
         "schema_version": trace.get("schema_version"),
         "benchmark": trace.get("benchmark"),
@@ -351,7 +384,8 @@ def _split_harness_and_agent_fields(trace: Mapping[str, Any]) -> tuple[dict[str,
         for tc in turn.get("tool_calls") or []:
             if not isinstance(tc, Mapping):
                 continue
-            # read_file/shell_exec can echo agent workspace output; lab tools are harness-authored.
+            # Tool results from `read_file` / `shell_exec` can echo back the agent's own
+            # workspace files/stdout, whereas lab service tools are strictly harness-authored.
             tname = str(tc.get("tool_name") or "")
             if tname in ("shell_exec", "read_file"):
                 agent_side["turns_agent"].append(
@@ -407,6 +441,11 @@ def assert_sanitized_trace(
         raise AssertionError(
             f"Public trace leak check failed ({len(violations)} violation(s)):\n  - {joined}"
         )
+
+
+# ---------------------------------------------------------------------------
+# Run Directory Parsing & Trace Construction
+# ---------------------------------------------------------------------------
 
 
 def _read_json_optional(path: Path) -> dict[str, Any]:
@@ -497,6 +536,7 @@ def _load_compactions(run_dir: Path, run_id: str) -> list[dict[str, Any]]:
         except OSError:
             pass
 
+    # Attach latest handoff markdown excerpt to the last agent-authored compaction.
     if handoff_text and compactions:
         for comp in reversed(compactions):
             if comp.get("handoff_source") != "absent":
@@ -733,7 +773,7 @@ def _extract_predictor_code(
             code = str(last_submit_predictor_args["code"])
 
     if not code and file_path:
-        # Confine predictor lookup to ws/workspace.
+        # Resolve safely inside ws/workspace only (prevent path traversal).
         ws_root = (run_dir / "ws" / "workspace").resolve()
         candidate = (ws_root / Path(file_path).name).resolve()
         alt_candidate = (ws_root / file_path).resolve()
@@ -782,6 +822,7 @@ def export_run_trace(
         else {}
     )
 
+    # Parse live_stream.jsonl into turn buckets keyed by turn_index.
     turns_by_idx: dict[int, dict[str, Any]] = {}
     tool_calls_by_id: dict[str, dict[str, Any]] = {}
     stream_compactions: list[dict[str, Any]] = []
@@ -940,6 +981,7 @@ def export_run_trace(
                     }
                 )
 
+    # Finalize categories for any tool calls without a matching tool_result.
     ordered_turns: list[dict[str, Any]] = []
     for idx in sorted(turns_by_idx.keys()):
         t = turns_by_idx[idx]
@@ -971,7 +1013,10 @@ def export_run_trace(
             }
         )
 
+    # Merge compaction events (prefer transcript compactions if present, else stream compactions).
     compactions = _load_compactions(run_path, run_id) or stream_compactions
+
+    # Insert synthetic compaction boundary entries into `ordered_turns` in chronological order.
     if compactions:
         enriched_turns: list[dict[str, Any]] = []
         comp_queue = list(compactions)
@@ -1033,6 +1078,7 @@ def export_run_trace(
             )
         ordered_turns = enriched_turns
 
+    # Drop wall_time_iso from final turn rows to keep payload compact & clean.
     for t in ordered_turns:
         t.pop("wall_time_iso", None)
 
@@ -1071,7 +1117,7 @@ def export_run_trace(
                 run_manifest.get("tier_revision")
                 or decision_eval.get("tier_revision")
                 or run_summary.get("tier_revision")
-                or TIER_REVISION
+                or "LDB-v2.0"
             ),
             "world_id": str(run_manifest.get("world_id") or run_summary.get("world_id") or "bioreactor"),
             "seed": run_manifest.get("run_seed") if "run_seed" in run_manifest else run_summary.get("seed"),
@@ -1198,8 +1244,14 @@ def export_run_trace(
         "regex_leak_check_passed": True,
     }
 
+    # Fail closed if any leak or forbidden term survived sanitization.
     assert_sanitized_trace(sanitized, extra_secrets=extra_secrets)
     return sanitized
+
+
+# ---------------------------------------------------------------------------
+# Zero-Dependency Static METR-Style HTML Viewer
+# ---------------------------------------------------------------------------
 
 
 def _json_for_script_tag(obj: Any) -> str:
@@ -2305,6 +2357,11 @@ def render_static_viewer_html(traces: Sequence[Mapping[str, Any]]) -> str:
     return html
 
 
+# ---------------------------------------------------------------------------
+# Batch Export Entrypoint
+# ---------------------------------------------------------------------------
+
+
 def resolve_default_run_dirs(runs_root: Path = DEFAULT_RUNS_ROOT) -> list[Path]:
     """Return existing default showcase run directories."""
     resolved: list[Path] = []
@@ -2342,6 +2399,7 @@ def export_public_traces(
         run_id = trace["run_id"]
         trace_file = out_path / f"{run_id}.trace.json"
         serialized = json.dumps(trace, indent=2, ensure_ascii=False) + "\n"
+        # Re-verify exact serialized bytes before writing.
         text_violations = verify_sanitized_text(serialized, extra_secrets=extra_secrets)
         if text_violations:
             raise AssertionError(

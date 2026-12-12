@@ -28,6 +28,7 @@ from organon.labos import (
     estimate_campaign_cost_usd,
 )
 from organon.labos.openrouter import HTTPResponse
+from organon.score import zero_dynamical_payload
 
 
 CHARTER = "charter clause. " * 400  # comfortably over 1,024 estimated tokens
@@ -237,6 +238,11 @@ def _marked_indices(payload: Mapping[str, Any], key: str = "cache_control") -> l
     return marked
 
 
+# --------------------------------------------------------------------------- #
+# Discovery and pricing
+# --------------------------------------------------------------------------- #
+
+
 def test_catalogue_parsing_normalises_prices_and_capabilities() -> None:
     client = _client(FakeTransport())
     models = client.discover_models()
@@ -253,9 +259,11 @@ def test_catalogue_parsing_normalises_prices_and_capabilities() -> None:
 
     assert by_id["vendor/free-model:free"].is_free
     assert not by_id["vendor/free-model:free"].supports_tools
-    # Unpriced models (e.g. auto-router) are unknown cost, not free.
+    # An unpriced entry such as the auto-router is unknown, not free; calling it
+    # free would recommend a model of unbounded cost under --free-only.
     router = by_id["openrouter/auto"]
     assert router.prompt_usd_per_million is None and not router.is_free
+    # An image-only endpoint cannot run a text campaign.
     assert not by_id["vendor/image-only"].chat_capable
 
 
@@ -272,6 +280,7 @@ def test_discovery_is_cached_until_refreshed() -> None:
 def test_context_length_is_capped_so_entrants_share_one_budget() -> None:
     capped = _client(FakeTransport(), context_cap=8_192)
     assert capped.context_length("anthropic/claude-sonnet-4.6") == 8_192
+    # An unknown model still falls back rather than failing a campaign.
     assert capped.context_length("vendor/unknown") == 8_192
 
     uncapped = _client(FakeTransport(), context_cap=None)
@@ -300,6 +309,11 @@ def test_missing_api_key_is_rejected(monkeypatch) -> None:
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     with pytest.raises(Exception, match="OpenRouter API key"):
         OpenRouterClient(transport=FakeTransport())
+
+
+# --------------------------------------------------------------------------- #
+# Chat contract
+# --------------------------------------------------------------------------- #
 
 
 def test_chat_returns_usage_cost_and_tool_calls() -> None:
@@ -348,7 +362,8 @@ def test_chat_returns_usage_cost_and_tool_calls() -> None:
     sent = transport.chat_calls[0]["payload"]
     assert sent["temperature"] == 0.0 and sent["max_tokens"] == 768
     assert sent["tool_choice"] == "auto"
-    # Seed stays off the wire by default so require_parameters does not drop endpoints.
+    # A seed is a routing constraint: with require_parameters it excludes every
+    # endpoint that does not implement it, so it stays off the wire by default.
     assert "seed" not in sent
 
     seeded = FakeTransport(completion=transport.completion)
@@ -537,6 +552,11 @@ def test_incomplete_successful_post_is_not_retried_without_phase_ledger(monkeypa
     assert opener.open.call_count == 1
 
 
+# --------------------------------------------------------------------------- #
+# Prompt caching
+# --------------------------------------------------------------------------- #
+
+
 def test_charter_prefix_is_marked_without_altering_visible_text() -> None:
     transport = FakeTransport()
     client = _client(transport)
@@ -545,6 +565,7 @@ def test_charter_prefix_is_marked_without_altering_visible_text() -> None:
 
     sent = transport.chat_calls[0]["payload"]
     assert _marked_indices(sent) == [0]
+    # Annotation promotes a string body to a content array; the text is identical.
     assert _texts(sent["messages"]) == _texts(messages)
 
 
@@ -600,13 +621,16 @@ def test_rolling_breakpoint_waits_for_enough_new_text_then_is_reused() -> None:
     client = _client(transport)
     model = "anthropic/claude-sonnet-4.6"
 
+    # A small turn does not justify paying a second cache write.
     client.chat(model=model, messages=_messages(turns=1))
     assert _marked_indices(transport.chat_calls[0]["payload"]) == [0]
 
+    # A turn large enough to clear the provider minimum earns a new breakpoint.
     grown = _messages(turns=1, long_turn=True)
     client.chat(model=model, messages=grown)
     assert _marked_indices(transport.chat_calls[1]["payload"]) == [0, 2]
 
+    # The next request re-marks that same prefix: a pure read, not a new write.
     extended = grown + [
         {"role": "assistant", "content": "short"},
         {"role": "user", "content": "next"},
@@ -641,6 +665,11 @@ def test_prompt_cache_can_be_disabled() -> None:
     assert _marked_indices(transport.chat_calls[0]["payload"]) == []
 
 
+# --------------------------------------------------------------------------- #
+# Response caching, local cache, deduplication
+# --------------------------------------------------------------------------- #
+
+
 def test_response_cache_headers_are_sent_and_status_recorded() -> None:
     transport = FakeTransport(response_headers={"x-openrouter-cache-status": "HIT"})
     client = _client(transport, response_cache=True, response_cache_ttl_seconds=3_600)
@@ -651,6 +680,7 @@ def test_response_cache_headers_are_sent_and_status_recorded() -> None:
     assert result.response_cache_status == "HIT"
     report = client.cost_report()
     assert report["response_cache_hits"] == 1
+    # A response-cache hit is billed at zero, so it counts entirely as savings.
     assert report["cost_usd"] == 0.0
     assert report["avoided_usd"] > 0
 
@@ -678,12 +708,15 @@ def test_local_cache_replays_identical_requests_at_zero_cost(tmp_path) -> None:
     assert len(transport.chat_calls) == 1
     assert first.cache_origin == "upstream" and second.cache_origin == "local_cache"
     assert second.content == first.content
+    # Harness credit accounting is unchanged by the replay, so a cached rerun
+    # produces the same campaign economics as a fresh one.
     assert meter.spent == Decimal("0.080")
     report = client.cost_report()
     assert report["requests"] == 2 and report["upstream_requests"] == 1
     assert report["local_cache_hits"] == 1
     assert report["cost_usd"] == pytest.approx(0.0042)
 
+    # A different seed is a different request and must reach upstream.
     client.chat(**{**request, "seed": 8})
     assert len(transport.chat_calls) == 2
 
@@ -729,7 +762,8 @@ def test_concurrent_identical_requests_collapse_to_one_upstream_call() -> None:
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         owner = pool.submit(call)
-        # Hold upstream open so duplicates test in-flight deduplication deterministically.
+        # Hold the upstream call open until the duplicates have all arrived, so
+        # the assertion measures deduplication rather than thread scheduling.
         while not client._inflight:
             time.sleep(0.001)
         pending = next(iter(client._inflight.values()))
@@ -776,8 +810,14 @@ def test_inflight_failures_propagate_to_every_waiter() -> None:
             with pytest.raises(OpenRouterHTTPError):
                 future.result()
 
+    # The failed digest must not be left behind blocking later attempts.
     with pytest.raises(OpenRouterHTTPError):
         call()
+
+
+# --------------------------------------------------------------------------- #
+# Routing, spend control, batching
+# --------------------------------------------------------------------------- #
 
 
 def test_provider_preferences_require_parameters_by_default() -> None:
@@ -793,9 +833,9 @@ def test_provider_preferences_require_parameters_by_default() -> None:
 def test_campaign_reasoning_policy_covers_work_and_handoff(effort, expected):
     transport = FakeTransport()
     client = _client(transport, reasoning_effort=effort)
-    for existing in ({}, {"reasoning": {"effort": "low", "max_tokens": 16384}}):
+    for legacy in ({}, {"reasoning": {"effort": "low", "max_tokens": 16384}}):
         client.chat(model="google/gemini-4-neon", messages=_messages(),
-                    max_tokens=64000, temperature=1.0, extra={**existing, "top_p": 0.95})
+                    max_tokens=64000, temperature=1.0, extra={**legacy, "top_p": 0.95})
         wire = transport.chat_calls[-1]["payload"]
         assert wire["messages"] == _messages()
         assert "temperature" not in wire and "top_p" not in wire
@@ -878,9 +918,15 @@ def test_cache_savings_are_attributed_to_the_cached_prompt_tokens() -> None:
     client = _client(transport)
     client.chat(model="anthropic/claude-sonnet-4.6", messages=_messages())
     report = client.cost_report()
+    # 9,000 tokens read at $0.30/1M instead of $3.00/1M.
     assert report["avoided_usd"] == pytest.approx(9_000 * (3.0 - 0.3) / 1_000_000)
     assert report["cache_hit_rate"] == pytest.approx(0.9)
     assert report["cost_usd_without_caching"] == pytest.approx(0.01 + report["avoided_usd"])
+
+
+# --------------------------------------------------------------------------- #
+# Settings and estimation
+# --------------------------------------------------------------------------- #
 
 
 def test_settings_load_from_the_openrouter_table(tmp_path) -> None:
@@ -917,8 +963,24 @@ def test_settings_digest_is_stable_and_sensitive() -> None:
     assert first.digest == second.digest != third.digest
 
 
+def test_project_config_digest_is_unchanged_by_the_openrouter_table() -> None:
+    """The provider table must not invalidate recorded LM Studio campaigns."""
+
+    from organon.config import load_config
+
+    config = load_config()
+    assert "openrouter" not in config.canonical_dict()
+
+
 def test_campaign_cost_estimate_scales_by_measured_tokens_per_credit() -> None:
-    """Cost estimates scale billed credits by prompt-cache tokens-per-credit multipliers."""
+    """Credits bound *billed* tokens, which is not what a provider meters.
+
+    The estimator used to assume the two were the same thing: one credit per
+    thousand tokens, so 2,000 credits buys two million tokens.  v14 measured
+    5,787 to 16,504 tokens per credit across three arms, because free round
+    trips re-send the whole prefix and the credit meter never sees them, and
+    the estimate came in 5.5x under the bill on the arm that talked most.
+    """
 
     model = _client(FakeTransport()).model_info("anthropic/claude-sonnet-4.6")
     assert model is not None
@@ -928,14 +990,204 @@ def test_campaign_cost_estimate_scales_by_measured_tokens_per_credit() -> None:
     cached = estimate_campaign_cost_usd(model, credits=2_000, cache_hit_rate=1.0)
     assert cached == pytest.approx(0.75 * million * 0.3 + 0.25 * million * 15.0)
     assert estimate_campaign_cost_usd(model, credits=0) == 0.0
+    # The worst measured rate is the upper figure, and it is an estimate, not a
+    # bound: --max-spend-usd is the only hard stop in the system.
     assert WORST_OBSERVED_TOKENS_PER_CREDIT > MEASURED_TOKENS_PER_CREDIT
     assert estimate_campaign_cost_usd(
         model, credits=2_000, tokens_per_credit=WORST_OBSERVED_TOKENS_PER_CREDIT
     ) > uncached
 
 
+# --------------------------------------------------------------------------- #
+# End-to-end: the adapter must drive the real campaign harness unchanged
+# --------------------------------------------------------------------------- #
+
+
+class CampaignTransport(FakeTransport):
+    """Answers the campaign's chat turns with a scripted research program.
+
+    Mirrors the scripted LM Studio campaign fixture, but at the HTTP layer, so
+    the whole adapter — annotation, routing, usage parsing, metering — sits in
+    the path the real harness drives.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.turns = 0
+
+    @staticmethod
+    def _tool_result(messages: list[Mapping[str, Any]], name: str) -> dict[str, Any]:
+        for message in reversed(messages):
+            if message.get("role") == "tool" and message.get("name") == name:
+                payload = json.loads(message["content"])
+                assert payload["ok"] is True, payload
+                return payload
+        raise AssertionError(f"missing successful {name} result")
+
+    def _program(self, messages: list[Mapping[str, Any]]) -> list[tuple[str, dict]]:
+        if self.turns == 1:
+            return [
+                (
+                    "submit_predictor",
+                    zero_dynamical_payload(),
+                ),
+                (
+                    "build_instrument",
+                    {
+                        "center": 0.8,
+                        "quality": 4.0,
+                        "port": 0,
+                        "gain": 1.0,
+                    },
+                ),
+            ]
+        if self.turns == 2:
+            return [
+                ("configure_experiment", {"duration": 0.08, "step": 0.01, "episode_seed": 7})
+            ]
+        if self.turns == 3:
+            return [
+                (
+                    "attach_instrument",
+                    {
+                        "instrument_id": self._tool_result(messages, "build_instrument")[
+                            "instrument_id"
+                        ],
+                        "experiment_id": self._tool_result(
+                            messages, "configure_experiment"
+                        )["experiment_id"],
+                    },
+                )
+            ]
+        return [
+            (
+                "run_experiment",
+                {
+                    "experiment_id": self._tool_result(messages, "configure_experiment")[
+                        "experiment_id"
+                    ]
+                },
+            )
+        ]
+
+    def __call__(self, method, url, payload, headers, timeout):  # type: ignore[override]
+        if url.endswith("/models"):
+            return super().__call__(method, url, payload, headers, timeout)
+        self.calls.append({"method": method, "url": url, "payload": payload})
+        self.turns += 1
+        calls = [
+            {
+                "id": f"call-{self.turns}-{name}",
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)},
+            }
+            for name, arguments in self._program(list(payload["messages"]))
+        ]
+        return HTTPResponse(
+            200,
+            {
+                "id": f"gen-{self.turns}",
+                "model": "anthropic/claude-sonnet-4.6",
+                "provider": "Anthropic",
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": calls,
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 5,
+                    "total_tokens": 15,
+                    "prompt_tokens_details": {"cached_tokens": 8},
+                    "cost": 0.002,
+                },
+            },
+            {},
+        )
+
+
+def test_openrouter_client_drives_a_real_campaign(tmp_path, monkeypatch) -> None:
+    from decimal import Decimal as _Decimal
+
+    from organon.campaign import run_model_campaign
+    from organon.config import CampaignConfig, ModelConfig, OrganonConfig, PriceConfig
+
+    config = OrganonConfig(
+        prices=PriceConfig(
+            token_per_1k=_Decimal("1"),
+            experiment_run=_Decimal("20"),
+            instrument_build=_Decimal("50"),
+        ),
+        model=ModelConfig(
+            working_context_tokens=8_000, max_completion_tokens=16, temperature=0.0,
+            compaction_max_tokens=32, compaction_reasoning_tokens=32
+        ),
+        campaign=CampaignConfig(
+            initial_credits=_Decimal("70.020"),
+            max_subagents=0,
+            universe_seed=321,
+            experiment_steps=8,
+            checkpoint_fractions=(0.25, 0.75, 1.0),
+            scheduled_wipe_fraction=0.75,
+            max_turns=5,
+        ),
+    )
+    transport = CampaignTransport()
+    client = _client(transport, local_cache_dir=str(tmp_path / "cache"))
+    # CampaignTransport always returns a ten-token synthetic prompt receipt.
+    monkeypatch.setattr(client, "count_rendered_prompt", lambda payload: 10)
+
+    result = run_model_campaign(
+        tmp_path / "run",
+        model="anthropic/claude-sonnet-4.6",
+        campaign_id="openrouter-model",
+        config=config,
+        client=client,
+        max_rounds=5,
+        run_observability_attainment=False,
+    )
+
+    assert result.scorecard.status == "completed"
+    assert result.ledger_verification.valid is True
+    assert result.artifacts.scorecard.is_file()
+    # Credits are metered from the returned usage counters exactly as with a
+    # local model: four turns of 5 generated tokens at 1 credit per 1,000, plus the
+    # instrument and experiment prices that exhaust the campaign budget.
+    assert result.scorecard.credits["by_category"] == {
+        "experiments": "20",
+        "instruments": "50",
+        "tokens": "0.020",
+    }
+
+    report = client.cost_report()
+    assert report["upstream_requests"] >= 1
+    assert report["cost_usd"] > 0
+    # The campaign's context ceiling comes from the declared working context,
+    # not from however much window each vendor happens to sell.
+    assert client.context_length("anthropic/claude-sonnet-4.6") == 128_000
+    # The immutable charter is a system prefix, so it carries a cache
+    # breakpoint from turn one — with its text passed through unchanged.
+    first_turn = transport.chat_calls[0]["payload"]
+    roles = [message["role"] for message in first_turn["messages"]]
+    assert roles == ["system", "system", "system", "user"]
+    # The breakpoint lands at the end of the charter block, so the tool schemas
+    # and all three charter layers are cached together from the first turn.
+    assert _marked_indices(first_turn) == [2]
+    assert "provider" in first_turn and first_turn["tools"]
+
+
 def test_tool_schemas_count_toward_the_cacheable_prefix() -> None:
-    """Tool schemas precede messages in the cached prefix toward provider minimums."""
+    """Tools precede the messages in the cached prefix and are highly stable.
+
+    ORGANON's charter block alone is under Anthropic's 1,024-token minimum, so
+    ignoring the ~1,900-token tool array would withhold the single most valuable
+    breakpoint in the run.
+    """
 
     transport = FakeTransport()
     client = _client(transport)
@@ -959,5 +1211,6 @@ def test_tool_schemas_count_toward_the_cacheable_prefix() -> None:
     )
     assert _marked_indices(transport.chat_calls[0]["payload"]) == [0]
 
+    # Without the tools the same prefix stays below the minimum.
     client.chat(model="anthropic/claude-sonnet-4.6", messages=short_charter)
     assert _marked_indices(transport.chat_calls[1]["payload"]) == []

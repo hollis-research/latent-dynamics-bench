@@ -1,4 +1,4 @@
-# Human Expert Time-Horizon Questionnaire (`Latent Dynamics Bench v1 — Bioreactor`, Levels 1–3)
+# Human Expert Time-Horizon Questionnaire (`LDB v1 · Bioreactor`, rev 2)
 
 **Estimated completion time:** `25–35 minutes` (after reading `expert_briefing_packet.md`).  
 **How to fill out:** Copy-paste this document into your preferred editor (Markdown, Google Docs, Word, or plain text), fill in the bracketed `[ ... ]` cells, and return it to the study coordinator.
@@ -62,7 +62,7 @@ Please give your **10th (`p10`)**, **50th (`p50`)**, and **90th (`p90`)** percen
 
 ---
 
-### 3A. Level 1 (`PRG-114-W03` — 10D recipe, `$45k`, `22 d`, `2` pilot runs, `4` bench, baseline SOP)
+### 3A. Level 1 (`PRG-114-W03` — 10D recipe, `$45k`, `22 d`, `2` pilot runs, `4` bench, legacy SOP)
 
 | Subtask Key | Subtask Description | `p10` (active h) | `p50` (active h) | `p90` (active h) | Key Driver / Brief Note *(optional)* |
 |---|---|---:|---:|---:|---|
@@ -76,7 +76,7 @@ Please give your **10th (`p10`)**, **50th (`p50`)**, and **90th (`p90`)** percen
 
 ---
 
-### 3B. Level 2 (`PRG-114-W07` — 14D two-stage + cofactor/IPTG, `$65k`, `36 d`, `1` pilot run, `3` bench, 3 `AN-200` lots, DSP recovery, baseline SOP)
+### 3B. Level 2 (`PRG-114-W07` — 14D two-stage + cofactor/IPTG, `$65k`, `36 d`, `1` pilot run, `3` bench, 3 `AN-200` lots, DSP recovery, legacy SOP)
 
 | Subtask Key | Subtask Description | `p10` (active h) | `p50` (active h) | `p90` (active h) | Key Driver / Brief Note *(optional)* |
 |---|---|---:|---:|---:|---|
@@ -128,7 +128,7 @@ Rate each aspect from **`1` (unrealistic / artificial)** to **`5` (closely refle
 | Vessel physics & scale-up levers (`kLa_max`, `t_mix`, jacket `UA_nom`, `high_level_interlock`, 4 h chilled hold) | `[ ]` | `[ ... ]` |
 | Analytical suite, per-aliquot limits, daily queue caps (`28` HPLC / `24` wet-lab), and `1–3 bd` turnarounds | `[ ]` | `[ ... ]` |
 | Commercial 1,200 L economics, plant tolerances, and hard release specs (HCP, HMW, intact fraction, active titer) | `[ ]` | `[ ... ]` |
-| Realism of the `L1 -> L2 -> L3` difficulty progression (e.g., losing pilot access and baseline SOP in L3) | `[ ]` | `[ ... ]` |
+| Realism of the `L1 -> L2 -> L3` difficulty progression (e.g., losing pilot access and legacy SOP in L3) | `[ ]` | `[ ... ]` |
 | Dual evaluation (`D_recipe` commercial margin + `P` out-of-distribution quantile forecasting) | `[ ]` | `[ ... ]` |
 
 ### Open-Ended Engineering Feedback (2–4 sentences each)

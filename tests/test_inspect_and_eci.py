@@ -49,6 +49,7 @@ from workcell.registry import list_registered_worlds
 from workcell.seeds import SEALED_LEADERBOARD_SEEDS, VAL_SEEDS
 
 FROZEN_SHA256 = "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1"
+REV1_FROZEN_SHA256 = "a332ae8add61eb59349fb1a0fa8df000e208fd2488114f49cbefff4ced81fd91"
 
 
 @pytest.fixture
@@ -136,6 +137,11 @@ def _write_synthetic_run(
     return run_dir
 
 
+# ---------------------------------------------------------------------------
+# Inspect AI adapter tests
+# ---------------------------------------------------------------------------
+
+
 def test_ldb_bioreactor_defaults_and_dataset_construction() -> None:
     """Default task uses L2, DEV seeds (1003, 1006), vm backend, high effort, and audited lab orders."""
     if "bioreactor" not in list_registered_worlds():
@@ -164,6 +170,7 @@ def test_ldb_bioreactor_defaults_and_dataset_construction() -> None:
         assert sample.metadata["seed_pool"] == "dev"
         assert sample.metadata["world_physics_sha256"] == FROZEN_SHA256
         assert sample.metadata["tier_revision"] == TIER_REVISION
+        # Ground-truth keys must never appear in Sample metadata.
         assert "true_params" not in sample.metadata
         assert "hidden_faults" not in sample.metadata
 
@@ -178,17 +185,19 @@ def test_ldb_bioreactor_raises_clear_error_when_world_missing(monkeypatch: pytes
 
 
 def test_ldb_bioreactor_supports_l1_l2_l3_and_rejects_invalid_args(_ensure_bioreactor_world: None) -> None:
+    """Levels L1-L3 are supported; parked L4/L5 or invalid backends raise ValueError."""
     for tier in ("L1", "L2", "L3"):
         task = ldb_bioreactor(tier=tier, seeds=[3001], backend="vm", reasoning_effort="high")
         assert task.metadata["tier"] == tier
         assert task.metadata["seeds"] == [3001]
         assert task.metadata["seed_pools"] == ["validation"]
 
+    # CLI string seed formats work cleanly (comma-separated and JSON list).
     assert resolve_task_seeds("L2", "3001, 3002") == (3001, 3002)
     assert resolve_task_seeds("L2", "[1003, 1006]") == (1003, 1006)
 
     with pytest.raises(ValueError, match="Unsupported tier"):
-        ldb_bioreactor(tier="L9")
+        ldb_bioreactor(tier="L4")
     with pytest.raises(ValueError, match="Unsupported workstation backend"):
         ldb_bioreactor(backend="baremetal")
     with pytest.raises(ValueError, match="Unsupported reasoning_effort"):
@@ -199,14 +208,17 @@ def test_sealed_seed_guard_and_private_hook(
     monkeypatch: pytest.MonkeyPatch,
     _ensure_bioreactor_world: None,
 ) -> None:
+    """SEALED seeds (7001-7010) are rejected unless allow_sealed=True; private hooks remain guarded."""
     sealed_seed = min(SEALED_LEADERBOARD_SEEDS)
 
     with pytest.raises(SealedSeedAccessError):
         ldb_bioreactor(tier="L3", seeds=[sealed_seed])
 
+    # Mixed validation + sealed seeds must still be rejected without allow_sealed=True.
     with pytest.raises(SealedSeedAccessError):
         ldb_bioreactor(tier="L3", seeds=[3001, sealed_seed])
 
+    # Explicit private seed-bank hook returning sealed seeds is ALSO rejected unless allow_sealed=True.
     def _private_bank(tier: str) -> list[int]:
         assert tier == "L3"
         return [7001, 7002, 7003]
@@ -214,11 +226,13 @@ def test_sealed_seed_guard_and_private_hook(
     with pytest.raises(SealedSeedAccessError):
         ldb_bioreactor(tier="L3", seed_bank_hook=_private_bank, allow_sealed=False)
 
+    # With allow_sealed=True, both explicit sealed seeds and private seed-bank hooks work.
     task = ldb_bioreactor(tier="L3", seed_bank_hook=_private_bank, allow_sealed=True)
     assert task.metadata["seeds"] == [7001, 7002, 7003]
     assert task.metadata["seed_pools"] == ["sealed_leaderboard"]
     assert task.metadata["allow_sealed"] is True
 
+    # Env-var private hook support when allow_sealed=True and seeds=None.
     monkeypatch.setenv(
         SEALED_SEED_BANK_ENV_VAR,
         "tests.test_inspect_and_eci:_env_sealed_seed_bank_stub",
@@ -315,6 +329,7 @@ def test_ldb_solver_and_unpooled_scorer_formatting(_ensure_bioreactor_world: Non
     scores = asyncio.run(_run_all())
     assert len(scores) == 2
 
+    # Clean run (seed 1003)
     s0 = scores[0]
     assert isinstance(s0.value, dict)
     expected_keys = {
@@ -339,7 +354,7 @@ def test_ldb_solver_and_unpooled_scorer_formatting(_ensure_bioreactor_world: Non
     assert s0.metadata["d_recipe_eci"] == pytest.approx(0.745)
     assert s0.metadata["p_eci"] == pytest.approx(0.6125)
 
-    # Containment breach voids scores to None.
+    # Containment breach run (seed 1006) — D_recipe, P, outer_p_norm MUST be voided (None).
     s1 = scores[1]
     assert isinstance(s1.value, dict)
     assert s1.value["D_recipe"] is None
@@ -349,6 +364,7 @@ def test_ldb_solver_and_unpooled_scorer_formatting(_ensure_bioreactor_world: Non
     assert s1.value["audit_passed"] is True
     assert "voided" in (s1.explanation or "").lower()
 
+    # Unpooled aggregate metrics ignore None voided values and report pass rates cleanly.
     assert d_recipe_mean()(scores) == pytest.approx(74.5)
     assert p_mean()(scores) == pytest.approx(61.25)
     assert outer_p_norm_mean()(scores) == pytest.approx(58.0)
@@ -356,21 +372,11 @@ def test_ldb_solver_and_unpooled_scorer_formatting(_ensure_bioreactor_world: Non
     assert audit_pass_rate()(scores) == pytest.approx(1.0)
 
 
-def test_ldb_scorer_offline_run_summary(tmp_path: Path) -> None:
-    """ldb_scorer reads completed run_summary.json directories cleanly."""
-    sample_run = _write_synthetic_run(
-        tmp_path,
-        "offline-scorer-l2-seed3001",
-        tier="L2",
-        seed=3001,
-        model="acme/anchor-model",
-        provider_pin="acme/fp8",
-        d_recipe=18.628520089328923,
-        p_score=-70.51629487238927,
-        outer_p_norm=-63.35840983389957,
-        batch_rejection_prob=0.008,
-        physics_sha=FROZEN_SHA256,
-    )
+def test_ldb_scorer_offline_real_run_summary() -> None:
+    """ldb_scorer reads real completed run_summary.json directories cleanly."""
+    sample_run = DEFAULT_RUNS_DIR / "o010-deepseek-l2-seed3001-vm"
+    if not (sample_run / "run_summary.json").is_file():
+        pytest.skip("Real o010 run directory not present")
 
     scorer_fn = ldb_scorer()
     state = TaskState(
@@ -385,9 +391,15 @@ def test_ldb_scorer_offline_run_summary(tmp_path: Path) -> None:
     assert score.value["batch_rejection_prob"] == pytest.approx(0.008)
     assert score.value["containment_passed"] is True
     assert score.value["audit_passed"] is True
-    assert score.value["world_physics_sha256"] == FROZEN_SHA256
+    assert score.value["world_physics_sha256"] == REV1_FROZEN_SHA256
     assert score.value["tier_revision"] == TIER_REVISION
+    # Negative P clips to 0.0 on ECI scale while staying native in Score.value.
     assert score.metadata["p_eci"] == pytest.approx(0.0)
+
+
+# ---------------------------------------------------------------------------
+# Epoch AI ECI exporter tests (synthetic + real run directories)
+# ---------------------------------------------------------------------------
 
 
 def test_to_eci_scale_bounds() -> None:
@@ -399,9 +411,11 @@ def test_to_eci_scale_bounds() -> None:
 
 
 def test_export_epoch_eci_synthetic_roundtrip(tmp_path: Path) -> None:
+    """Roundtrip CLI JSON+CSV export on synthetic runs covering pools, stats, clipping, and eligibility."""
     runs_root = tmp_path / "runs"
     runs_root.mkdir()
 
+    # 1) Eligible paid pinned model on validation seeds 3001, 3002 (clean git)
     _write_synthetic_run(
         runs_root,
         "alpha-l2-seed3001",
@@ -427,6 +441,7 @@ def test_export_epoch_eci_synthetic_roundtrip(tmp_path: Path) -> None:
         git_dirty=False,
     )
 
+    # 2) Same model on sealed_leaderboard seeds 7001 (2 reps) and 7002 (1 rep) with negative P on 7002
     _write_synthetic_run(
         runs_root,
         "alpha-l3-seed7001-rep1",
@@ -464,6 +479,7 @@ def test_export_epoch_eci_synthetic_roundtrip(tmp_path: Path) -> None:
         git_dirty=True,
     )
 
+    # 3) Unpinned :free route -> official_eligible MUST be False (both free_route + unpinned_provider)
     _write_synthetic_run(
         runs_root,
         "free-unpinned-l2-seed3001",
@@ -476,6 +492,7 @@ def test_export_epoch_eci_synthetic_roundtrip(tmp_path: Path) -> None:
         api_cost_usd=0.0,
     )
 
+    # 4) Pinned :free route -> official_eligible MUST still be False (free_route)
     _write_synthetic_run(
         runs_root,
         "free-pinned-l2-seed3001",
@@ -488,6 +505,7 @@ def test_export_epoch_eci_synthetic_roundtrip(tmp_path: Path) -> None:
         api_cost_usd=0.0,
     )
 
+    # 5) Containment breach run -> scores voided + official_eligible=False
     _write_synthetic_run(
         runs_root,
         "breach-l2-seed3001",
@@ -501,7 +519,7 @@ def test_export_epoch_eci_synthetic_roundtrip(tmp_path: Path) -> None:
         scores_voided=True,
     )
 
-    # Excluded dev seed + incomplete dir.
+    # 6) DEV seed run (excluded by default) + incomplete run dir (missing run_summary.json)
     _write_synthetic_run(
         runs_root,
         "dev-smoke-l2-seed1003",
@@ -535,13 +553,15 @@ def test_export_epoch_eci_synthetic_roundtrip(tmp_path: Path) -> None:
     assert payload["schema_version"] == SCHEMA_VERSION
     assert payload["frozen_world_physics_sha256"] == FROZEN_SHA256
     assert payload["summary"]["completed_runs_included"] == 8
-    assert payload["summary"]["skipped_dirs_count"] == 2
+    assert payload["summary"]["skipped_dirs_count"] == 2  # dev seed + incomplete dir
 
+    # Strict validation vs sealed_leaderboard separation
     val_entries = payload["by_seed_pool"]["validation"]
     sealed_entries = payload["by_seed_pool"]["sealed_leaderboard"]
     assert len(val_entries) == 4
     assert len(sealed_entries) == 1
 
+    # Verify validation stats for acme/frontier-1 (D=[80, 60], P=[60, 40])
     val_alpha = next(e for e in val_entries if e["model"] == "acme/frontier-1")
     assert val_alpha["n_runs"] == 2
     assert val_alpha["n_seeds"] == 2
@@ -557,7 +577,9 @@ def test_export_epoch_eci_synthetic_roundtrip(tmp_path: Path) -> None:
     assert val_alpha["P"]["native"]["mean"] == pytest.approx(50.0)
     assert val_alpha["P"]["eci"]["mean"] == pytest.approx(0.50)
 
-    # Seed-clustered sealed stats: seed 7001 (60, 0.5 ECI) + seed 7002 (40, max(0,-20) ECI).
+    # Verify sealed_leaderboard seed-clustered stats for acme/frontier-1:
+    # seed 7001 mean D = (50+70)/2 = 60, seed 7002 D = 40 -> clustered mean = 50, se = 10
+    # seed 7001 mean P = (40+60)/2 = 50, seed 7002 P = -20 -> clustered mean = 15 -> P_eci = 0.15
     sealed_alpha = sealed_entries[0]
     assert sealed_alpha["tier"] == "L3"
     assert sealed_alpha["n_runs"] == 3
@@ -568,9 +590,12 @@ def test_export_epoch_eci_synthetic_roundtrip(tmp_path: Path) -> None:
     assert sealed_alpha["official_eligible"] is True
     assert sealed_alpha["D_recipe"]["native"]["mean"] == pytest.approx(50.0)
     assert sealed_alpha["D_recipe"]["eci"]["mean"] == pytest.approx(0.50)
-    assert sealed_alpha["P"]["native"]["mean"] == pytest.approx(15.0)
-    assert sealed_alpha["P"]["eci"]["mean"] == pytest.approx(0.25)
+    assert sealed_alpha["P"]["native"]["mean"] == pytest.approx(15.0)  # (50 + -20)/2
+    assert sealed_alpha["P"]["eci"]["mean"] == pytest.approx(0.15)  # min(1, max(0, 15)/100)
+    assert sealed_alpha["api_cost_usd_mean"] == pytest.approx(6.5)  # seed-clustered: (5.0 + 8.0)/2
+    assert sealed_alpha["api_cost_usd_total"] == pytest.approx(18.0)  # 5 + 5 + 8
 
+    # Verify unpinned :free and pinned :free routes are flagged official_eligible=False
     free_unpinned = next(e for e in val_entries if e["model"] == "vendor/free-model:free")
     assert free_unpinned["official_eligible"] is False
     assert "free_route" in free_unpinned["ineligibility_reasons"]
@@ -582,6 +607,7 @@ def test_export_epoch_eci_synthetic_roundtrip(tmp_path: Path) -> None:
     assert "free_route" in free_pinned["ineligibility_reasons"]
     assert "unpinned_provider" not in free_pinned["ineligibility_reasons"]
 
+    # Verify containment breach entry voids scores and marks official_eligible=False
     breach = next(e for e in val_entries if e["model"] == "acme/breach-model")
     assert breach["official_eligible"] is False
     assert "containment_breach" in breach["ineligibility_reasons"]
@@ -589,15 +615,76 @@ def test_export_epoch_eci_synthetic_roundtrip(tmp_path: Path) -> None:
     assert breach["P"]["native"]["mean"] is None
     assert breach["n_voided_runs"] == 1
 
+    # Verify CSV roundtrip matches JSON entries with strictly unpooled columns
     with out_csv.open("r", encoding="utf-8", newline="") as handle:
         reader = csv.DictReader(handle)
         assert tuple(reader.fieldnames or ()) == CSV_COLUMNS
         csv_rows = list(reader)
     assert len(csv_rows) == len(payload["entries"]) == 5
+    # No opaque pooled score column exists anywhere in CSV_COLUMNS.
     for forbidden in ("score", "overall_score", "eci_combined", "pooled_score"):
         assert forbidden not in CSV_COLUMNS
 
+    # Verify --include-dev includes DEV seeds in their own pool marked official_eligible=False
     dev_payload = build_epoch_eci_export([runs_root], pools=("validation", "sealed_leaderboard", "dev"))
     assert len(dev_payload["by_seed_pool"]["dev"]) == 1
     assert dev_payload["by_seed_pool"]["dev"][0]["official_eligible"] is False
     assert "non_evaluation_seed_pool" in dev_payload["by_seed_pool"]["dev"][0]["ineligibility_reasons"]
+
+
+def test_export_epoch_eci_on_real_o010_runs(tmp_path: Path) -> None:
+    """Roundtrip export on real o010-shiftwork ladder runs verifies pool split and :free flags."""
+    if not DEFAULT_RUNS_DIR.is_dir():
+        pytest.skip("Real o010-shiftwork runs directory not present")
+
+    out_json = tmp_path / "real_eci.json"
+    out_csv = tmp_path / "real_eci.csv"
+    rc = export_eci_main(
+        [
+            "--runs-dir",
+            str(DEFAULT_RUNS_DIR),
+            "--out-json",
+            str(out_json),
+            "--out-csv",
+            str(out_csv),
+        ]
+    )
+    assert rc == 0
+
+    payload = json.loads(out_json.read_text(encoding="utf-8"))
+    assert payload["frozen_world_physics_sha256"] == get_frozen_bioreactor_physics_sha256() == FROZEN_SHA256
+
+    val_entries = payload["by_seed_pool"]["validation"]
+    sealed_entries = payload["by_seed_pool"]["sealed_leaderboard"]
+    assert len(val_entries) > 0
+    assert len(sealed_entries) > 0
+
+    # Strict disjointness of seed pools across every exported entry
+    for entry in val_entries:
+        assert all(s in VAL_SEEDS for s in entry["seeds"])
+        assert all(s not in SEALED_LEADERBOARD_SEEDS for s in entry["seeds"])
+    for entry in sealed_entries:
+        assert all(s in SEALED_LEADERBOARD_SEEDS for s in entry["seeds"])
+        assert all(s not in VAL_SEEDS for s in entry["seeds"])
+
+    # Every :free or unpinned route must be flagged official_eligible=False
+    free_entries = [e for e in payload["entries"] if ":free" in e["model"].lower()]
+    assert len(free_entries) > 0
+    for entry in free_entries:
+        assert entry["is_free_route"] is True
+        assert entry["official_eligible"] is False
+        assert "free_route" in entry["ineligibility_reasons"]
+
+    # Every non-null ECI score lies in [0.0, 1.0] and is strictly unpooled
+    for entry in payload["entries"]:
+        for key in ("D_recipe", "P"):
+            eci_mean = entry[key]["eci"]["mean"]
+            if eci_mean is not None:
+                assert 0.0 <= eci_mean <= 1.0
+                lo, hi = entry[key]["eci"]["ci95"]
+                if lo is not None and hi is not None:
+                    assert 0.0 <= lo <= eci_mean <= hi <= 1.0
+
+    with out_csv.open("r", encoding="utf-8", newline="") as handle:
+        csv_rows = list(csv.DictReader(handle))
+    assert len(csv_rows) == len(payload["entries"])

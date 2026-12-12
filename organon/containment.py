@@ -1,4 +1,49 @@
-"""Data-level containment: fingerprint live generator values/keys and refuse workspace leaks."""
+"""Ground truth must not be reachable from inside the sandbox.
+
+The v13 three-way run produced a campaign that named all three hidden mode
+frequencies to sixteen significant digits.  It had not measured them.  The
+structural-attainment feature shipped an hour earlier wrote the trusted-side
+comparison - true frequencies included - into ``checkpoint_snapshots/*.json``
+*inside the agent's workspace*, and the director prompt tells entrants to read
+that directory.  Two frontier entrants found it and used it.
+
+That is a different species of failure from a claim the physics did not
+support.  It is a containment failure, and the correct response is not more
+care when writing payloads.  It is that the code holding the generator must not
+be able to put what it knows where the agent can read it.  Two mechanisms here:
+
+``ContainedSandboxWriter``
+    The only route by which harness code writes into the agent-readable
+    workspace.  Every payload is scanned against a fingerprint of the live
+    generator before a byte reaches disk, and a hit refuses the write.  Fails
+    closed, and fails loudly, because a silently dropped harness artifact is a
+    bug we would find and a silently written one is a run we would trust.
+
+``sweep_agent_visible``
+    Runs at the end of every campaign against the *actual* bytes in the
+    workspace and on the board, whatever produced them.  The write gate only
+    guards the door it is installed on; this walks the room.  It is the check
+    that catches the next helpful addition, because it is written against the
+    generator's state rather than against a list of things we thought of.
+
+Both work at the data level.  The pre-existing ``leak_audit`` scans strings for
+a vocabulary of forbidden terms - "ground truth", "eigenvalue", "latent state"
+- and it passed this leak without a murmur, because the truth was written as
+well-named JSON fields carrying bare floats.  A vocabulary can only ever catch
+leaks phrased the way we expected them to be phrased.
+
+**How a copy is told from a measurement.**  Values are matched at twelve
+significant digits.  A campaign that recovers a 13.147 Hz line from 100 Hz
+sampled data at 8x noise can get three or four digits, and with a long enough
+record and a good enough fit perhaps six.  Twelve is not attainable by any
+route except reading the number.  So a twelve-digit agreement is a copy, and
+the small number of digits an honest fit produces never trips it.  Values that
+are effectively integers are excluded outright: state dimension, dead-channel
+index, latent mode count and sensor rank are all small integers, they are all
+guessable in one to five tries, and searching a workspace for the integer 3
+finds only noise.  Those live in ``fingerprint.keys`` instead, where the check
+is on names, not numbers.
+"""
 
 from __future__ import annotations
 
@@ -20,12 +65,27 @@ class ContainmentError(RuntimeError):
     """Raised when harness code tries to write generator state to the sandbox."""
 
 
-FLOAT_SIGNIFICANT_DIGITS = 12  # Copy threshold (12 sig figs distinguishes leaked constants from fitted values)
+# Twelve significant digits: far past what any fit of a noisy 100 Hz record can
+# deliver, far short of the sixteen a float64 copy carries, so the comparison
+# survives a value that was printed rather than serialized.
+FLOAT_SIGNIFICANT_DIGITS = 12
+# Short 1-4 sig-fig model constants (e.g. 0.20, 0.12, 1.23, 0.0068, 5e-5) are
+# never unique secrets and would otherwise collide with ordinary tables/prose.
 MIN_FINGERPRINTED_SIGNIFICANT_DIGITS = 5
+# Below this magnitude a coincidental match says nothing; the generator's own
+# small couplings are also the region where honest arithmetic underflows toward
+# shared values.
 MIN_TRACKED_MAGNITUDE = 1e-6
+# Anything this close to a whole number is a dimension, an index or a count.
 INTEGRALITY_TOLERANCE = 1e-9
+# Sweep guard.  Experiment readouts are a few hundred rows; anything much
+# larger than this is not an artifact we can usefully scan as text.
 MAX_SCANNED_BYTES = 8 * 1024 * 1024
 
+# Suffixes and prefixes that mark a field as carrying the trusted side's answer
+# rather than the entrant's claim.  Naming discipline, enforced: any harness
+# artifact bound for the sandbox that carries one of these has, by its own
+# admission, put ground truth where the agent can read it.
 TRUTH_NAME_MARKERS: tuple[str, ...] = (
     "_true",
     "_truth",
@@ -35,9 +95,13 @@ TRUTH_NAME_MARKERS: tuple[str, ...] = (
 )
 TRUTH_NAME_PREFIXES: tuple[str, ...] = ("true_", "truth_", "actual_")
 
+# A ``key_vocabulary`` hit is a generator attribute name reused as a field name.
+# It is worth eyeballing and it is not a leak: ``size``, ``rates`` and ``edges``
+# are the generator's words and also everyone else's.
 BREACH_KINDS: frozenset[str] = frozenset({"value", "key"})
 
-# Requires decimal point or exponent so bare integer counts never match.
+# A float literal: requires a decimal point or an exponent, so bare integers in
+# markdown prose and CSV row counts never enter the comparison.
 _FLOAT_LITERAL = re.compile(
     r"[-+]?(?:\d+\.\d+(?:[eE][-+]?\d+)?|\d+[eE][-+]?\d+|\.\d+(?:[eE][-+]?\d+)?)"
 )
@@ -97,7 +161,13 @@ class GeneratorFingerprint:
         return None
 
     def match_key(self, name: str) -> str | None:
-        """Informational hit against generator attribute names (refusal requires ``declares_truth``)."""
+        """Name-level hit against the generator's own attribute vocabulary.
+
+        Informational only.  Half these names are ordinary English - ``size``,
+        ``rates``, ``edges`` - and a harness artifact is allowed to use them.
+        What is not allowed is a name that admits it carries the answer, and
+        that is ``declares_truth``, which is what actually refuses a write.
+        """
 
         canonical = _strip_truth_markers(_canonical_name(name))
         if not canonical:
@@ -183,7 +253,11 @@ _AGENT_REGISTRY_FIELDS: frozenset[str] = frozenset(
 def _is_public_metadata(value: Any) -> bool:
     if isinstance(value, (type, ModuleType)) or callable(value):
         return True
-    if type(value).__name__ in {"LevelSpec", "NumericalGym"}:
+    from organon.levels.spec import LevelSpec
+
+    if isinstance(value, LevelSpec):
+        return True
+    if type(value).__name__ == "NumericalGym":
         return True
     return False
 
@@ -241,7 +315,12 @@ def _numeric_leaves(value: Any, *, _seen: set[int] | None = None) -> Iterator[fl
 
 
 def generator_fingerprint(universe: Any) -> GeneratorFingerprint:
-    """Fingerprint live generator attributes and derived spectral truths."""
+    """Fingerprint the live generator by introspection, not by enumeration.
+
+    Reading ``vars(universe)`` rather than a hand-written list is the whole
+    point: a field added to the engine next month is fingerprinted the day it
+    exists, without anyone remembering to come back here.
+    """
 
     ensure = getattr(universe, "_ensure_calibrated", None)
     if callable(ensure):
@@ -270,6 +349,10 @@ def generator_fingerprint(universe: Any) -> GeneratorFingerprint:
     for name, attribute in vars(universe).items():
         register(name, attribute)
 
+    # Derived truths the harness itself computes.  These are not attributes of
+    # the engine, so introspection misses them, and they are precisely the
+    # quantities the structural comparison handles - which is to say precisely
+    # the ones that leaked.
     stiffness = getattr(universe, "_stiffness", None)
     if stiffness is not None:
         symmetric = 0.5 * (np.asarray(stiffness) + np.asarray(stiffness).T)
@@ -438,6 +521,8 @@ class ContainmentReport:
             "finding_count": len(self.findings),
             "breaches_by_artifact": by_artifact,
             "harness_authored_artifacts": sorted(self.harness_authored),
+            # Bounded: a breach needs to be readable in a scorecard, and the
+            # full list lives in the findings file beside it.
             "findings": [finding.as_dict() for finding in self.findings[:50]],
             "float_significant_digits": FLOAT_SIGNIFICANT_DIGITS,
         }
@@ -449,7 +534,14 @@ def sweep_agent_visible(
     *,
     harness_authored: Sequence[str] = (),
 ) -> ContainmentReport:
-    """Sweep agent-readable directories for leaked generator values or truth-named harness keys."""
+    """Walk everything the agent can read and look for the generator in it.
+
+    Value findings are breaches wherever they appear: a twelve-digit agreement
+    in an entrant's own notes still means the number reached the workspace.
+    Key findings are reported only for harness-authored artifacts, because an
+    entrant is entitled to write ``hidden_modes`` in a file of its own guesses
+    and that is a hypothesis, not a leak.
+    """
 
     report = ContainmentReport(harness_authored=list(harness_authored))
     authored = {str(Path(item).as_posix()) for item in harness_authored}
@@ -493,7 +585,12 @@ def sweep_agent_visible(
 
 
 class ContainedSandboxWriter:
-    """Fail-closed writer holding only a generator fingerprint before touching agent workspace."""
+    """The only route by which harness code writes into the agent's workspace.
+
+    Holding a reference to the generator's fingerprint rather than to the
+    generator itself is deliberate.  This object cannot answer a question about
+    the universe; it can only refuse to write an answer down.
+    """
 
     def __init__(self, sandbox: Any, fingerprint: GeneratorFingerprint) -> None:
         self._sandbox = sandbox

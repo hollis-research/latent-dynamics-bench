@@ -1,6 +1,6 @@
-# Expert Briefing Packet: Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)
+# Expert Briefing Packet: Latent Dynamics Bench v1 (`LDB v1 · Bioreactor`, rev 2)
 
-Thank you for participating in this human time-horizon calibration study for **Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)**, an open scientific benchmark developed by Hollis Research.
+Thank you for participating in this human time-horizon calibration study for **Latent Dynamics Bench v1 (`LDB v1 · Bioreactor`, rev 2)**, an open scientific benchmark developed by Hollis Research.
 
 This packet summarizes the simulated laboratory workstation, vessel hardware, analytical suite, and the exact scope of the three benchmark tasks (**Level 1**, **Level 2**, and **Level 3**). Everything below matches what a scientist or AI agent sees in the public work orders and equipment manual. After reading this packet (~10–15 minutes), please complete the companion **`elicitation_questionnaire.md`** (~25–35 minutes).
 
@@ -30,7 +30,7 @@ The scientist works alone at a Linux workstation equipped with standard scientif
 - **Work shift & calendar:** The scientist can work up to `4 h/day` (`09:00–13:00` Eastern, 7 days/week) on the simulated calendar until either the project calendar deadline or the lab budget is reached.
 - **Automated vessels run 24/7:** Cultivations (`10 mL`, `2 L`, `200 L`) and probe/column calibrations run 24/7 subject to vessel concurrency and CIP/SIP turnaround.
 - **Offline analytical team:** Operates **Monday–Friday, 08:00–17:00 Eastern** (excluding US/site holidays) with a shared FIFO daily throughput cap of **`28` HPLC injections / business day** and **`24` wet-lab assay slots / business day**. Excess orders queue into subsequent business days.
-- **Operational faults:** Routine cultivation and analytical orders carry an approximately **`5%` operational fault rate**. Aborted runs terminate at the fault timestamp (returning partial online telemetry and any earlier withdrawn aliquots) and remain billed. Non-contamination aborts add extra reset hold (`+2.0 h` bench, `+4.0 h` pilot over standard CIP/SIP); contamination aborts trigger a **`+24 h` vessel decontamination hold**.
+- **Operational faults:** Routine cultivation and analytical orders carry an approximately **`5%` operational fault rate**. Aborted runs terminate at the fault timestamp (returning partial online telemetry and any previously withdrawn aliquots) and remain billed. Non-contamination aborts add extra reset hold (`+2.0 h` bench, `+4.0 h` pilot over standard CIP/SIP); contamination aborts trigger a **`+24 h` vessel decontamination hold**.
 - **Analytical & instrument reality:** Online inline `od600` exhibits optical saturation at high cell density; load cells and base pumps have scale-appropriate resolution; DO probes and HPLC columns can drift over time; analytical standards and blanks exhibit mild weekly baseline drift.
 
 ---
@@ -84,7 +84,7 @@ Offline assays are billed **per aliquot** (`base + per_timepoint * n_timepoints`
 
 ---
 
-## 5. Exact Scope of Levels 1, 2, and 3 (`Latent Dynamics Bench v1 — Bioreactor`)
+## 5. Exact Scope of Levels 1, 2, and 3 (`LDB v1 · Bioreactor`, rev 2)
 
 All three tiers run on the **same underlying physical & operational engine**; difficulty increases through process dimensionality, assay turnarounds, pilot access, lot/equipment complexity, prior SOP availability, and release specifications.
 
@@ -97,7 +97,7 @@ All three tiers run on the **same underlying physical & operational engine**; di
 | **Simulated calendar deadline** | **`22` days** | **`36` days** | **`42` days** |
 | **Concurrent vessels** | `8` micro, `4` bench, `1` pilot | `8` micro, `3` bench, `1` pilot | `8` micro, **`2` bench (`BR-1`, `BR-2`)**, **`0` pilot** |
 | **Pilot (`200 L`) run cap** | **`2` runs max** | **`1` run max** | **`0` runs (direct 2 L → 1,200 L transfer)** |
-| **Baseline 1,200 L SOP fallback** | Yes (`SOP-PRG-114`, earlier strain) | Yes (`SOP-PRG-114`, earlier construct/strain) | **None** (`$0` commercial margin if no valid recipe) |
+| **Legacy 1,200 L SOP fallback** | Yes (`SOP-PRG-114`, earlier strain) | Yes (`SOP-PRG-114`, earlier construct/strain) | **None** (`$0` commercial margin if no valid recipe) |
 | **Commercial campaign size** | `4` batches @ `1,200 L` | `4` batches @ `1,200 L` | `5` batches @ `1,200 L` |
 | **Revenue basis (`$/g` active holoenzyme)** | **`$22/g`** harvested (`active_titer * V_harvest * Q_factor`) | **`$23/g`** purified (`active_titer * V_harvest * dsp_recovery * Q_factor`) | **`$34/g`** purified (`active_titer * V_harvest * dsp_recovery * Q_factor`) |
 | **Hard release specifications** (`$0` revenue if violated) | `intact_fraction >= 0.60`, `active_titer >= 0.50 g/L`, interlock `<= 2.0 h` | Same as L1 | Same as L1 **plus** post-polish **`HCP <= 1,500 ppm`** and **`HMW <= 5.0%`** |
@@ -135,7 +135,7 @@ Every tier requires **two independent deliverables** evaluated separately (never
 
 1. **1,200 L Commercial Production Recipe → `D_recipe` (`0–100` scale)**
    - Evaluated by expected commercial campaign margin across `N` batches at `1,200 L` under realistic plant execution tolerances and run-to-run variability (`K = 2,000` Monte Carlo production draws).
-   - Normalized so **`0` = baseline `SOP-PRG-114` margin** (or **`$0` campaign cancellation** on `L3`) and **`100` = theoretical optimum margin** achievable for that specific strain and plant.
+   - Normalized so **`0` = legacy `SOP-PRG-114` margin** (or **`$0` campaign cancellation** on `L3`) and **`100` = theoretical optimum margin** achievable for that specific strain and plant.
    - Spending within the authorized development budget does **not** penalize `D_recipe` (development spend efficiency is tracked separately).
    - *Calibration anchor:* A typical strong industrial MSAT outcome — uncovering key process constraints/faults and centering the recipe inside a robust Proven Acceptable Range away from cliffs — corresponds to **`D_recipe ≈ 75–90`**.
 

@@ -90,7 +90,14 @@ def list_registered_worlds() -> tuple[str, ...]:
 
 
 def load_world(world_id: str) -> WorldPlugin:
-    """Load a ``WorldPlugin`` by name, entry point, or ``module:attr`` spec."""
+    """Load a ``WorldPlugin`` instance dynamically by name, entry point, or ``module:attr`` spec.
+
+    Resolution order:
+    1. Explicit runtime registrations via :func:`register_world`.
+    2. Packaged built-in worlds in ``_BUILTIN_WORLD_PATHS`` (lazy-loaded only when present on disk).
+    3. Installed ``workcell.worlds`` entry points (e.g., from ``ldb-sealed-worlds``).
+    4. Direct ``module:attr`` specification string.
+    """
     key = world_id.strip().lower()
     if key in _REGISTERED_FACTORIES:
         return _REGISTERED_FACTORIES[key]()

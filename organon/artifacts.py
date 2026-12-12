@@ -21,7 +21,17 @@ def utc_timestamp() -> str:
 
 @dataclass(frozen=True)
 class CampaignArtifacts:
-    """Split-trust campaign paths: agent-readable ``workspace``/``board`` vs. isolated trusted dirs."""
+    """Where a campaign's bytes live, split by who is allowed to read them.
+
+    ``workspace`` and ``board`` are the agent-readable surface: the sandbox is
+    rooted at ``workspace`` and every path that escapes it is refused.
+    Everything else here - ``harness``, ``transcripts``, ``ledger``,
+    ``scorecard`` - is the trusted side, and nothing under it is reachable by
+    any tool an entrant can call.  The split was always in the directory
+    layout; what was missing was anything stopping harness code from choosing
+    to write across it, which is how the v13 structural comparison put hidden
+    mode frequencies into the sandbox.  See :mod:`organon.containment`.
+    """
 
     root: Path
     workspace: Path
@@ -30,6 +40,9 @@ class CampaignArtifacts:
     raw: Path
     ledger: Path
     scorecard: Path
+    # Trusted-side checkpoint records: the full score, the predictor as
+    # submitted, and the structural comparison against the generator.  This is
+    # where everything the agent-visible snapshot no longer carries now goes.
     harness: Path
 
     @classmethod

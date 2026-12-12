@@ -1,4 +1,4 @@
-"""Comprehensive tests for decision, prediction, and self-forecast scoring theory."""
+"""Comprehensive tests for Scoring Theory v2 (Areas 5.1-5.4)."""
 
 from __future__ import annotations
 
@@ -34,7 +34,6 @@ from workcell.scoring.self_forecast import (
     score_order_units_self_forecast,
     score_self_forecast,
 )
-from workcell.seeds import TIER_REVISION
 from workcell.types import (
     BatchOutcome,
     CampaignScore,
@@ -45,7 +44,12 @@ from workcell.types import (
 )
 
 
-def test_run_metadata_and_campaign_score_defaults() -> None:
+# ---------------------------------------------------------------------------
+# 1. workcell/types.py provenance & CampaignScore defaults
+# ---------------------------------------------------------------------------
+
+
+def test_run_metadata_and_campaign_score_v2_defaults() -> None:
     meta = RunMetadata(
         git_commit="abc123",
         spec_sha256="spec",
@@ -57,7 +61,7 @@ def test_run_metadata_and_campaign_score_defaults() -> None:
         tier_id="L2",
         run_seed=3001,
     )
-    assert meta.tier_revision == TIER_REVISION
+    assert meta.tier_revision == "LDB-v2.0"
     assert meta.world_physics_sha256 == ""
     assert meta.envelope_spec_sha256 == ""
     assert meta.seed_pool == "dev"
@@ -87,6 +91,11 @@ def test_run_metadata_and_campaign_score_defaults() -> None:
     assert exported["budget_normalized_net_gain"] is None
 
 
+# ---------------------------------------------------------------------------
+# 2. workcell/scoring/decision.py: gap<=0 SE, unclipped SE, tail risk, decile
+# ---------------------------------------------------------------------------
+
+
 def test_decision_gap_nonpositive_returns_zero_se_not_dollars() -> None:
     plugin = StubWorldPlugin()
     world = plugin.generate_world(seed=17, tier_id="stub-L1")
@@ -94,6 +103,7 @@ def test_decision_gap_nonpositive_returns_zero_se_not_dollars() -> None:
     std_plan = plugin.standard_recipe(world, "stub-L1")
     bad_plan = ProductionPlan(payload={"x": 0.1, "u": 0.1})
 
+    # Force gap == 0.0 via v_optimum == v_standard with noisy plan_vals
     score = evaluate_decision_score(
         world_plugin=plugin,
         world=world,
@@ -108,6 +118,7 @@ def test_decision_gap_nonpositive_returns_zero_se_not_dollars() -> None:
     assert score.eval_se == 0.0
     assert score.d_recipe_eval_se == 0.0
 
+    # Also test negative gap
     score_neg = evaluate_decision_score(
         world_plugin=plugin,
         world=world,
@@ -125,7 +136,8 @@ def test_decision_gap_nonpositive_returns_zero_se_not_dollars() -> None:
 
 def test_bootstrap_d_se_unclipped_near_minus_100() -> None:
     rng = np.random.default_rng(123)
-    # Below -100 D: unclipped SE stays > 0 even when clipped SE would collapse.
+    # Plan far worse than -100 D: all bootstrap replicates are < -100,
+    # so clipped SE would collapse to 0.0, whereas unclipped SE stays > 0.
     plan_vals = -500.0 + rng.normal(0.0, 50.0, size=100)
     std_vals = np.full(100, 100.0)
     v_opt = 200.0 * 4
@@ -167,8 +179,9 @@ def test_decision_unclipped_all_pass_budget_gain_and_ceil_decile() -> None:
             idx = int(batch_seed) % len(self._vals)
             return BatchOutcome(seed=batch_seed, batch_value_dollars=self._vals[idx], rejected=self._rej[idx])
 
+    # 15 batches (non-multiple of 10) -> ceil(0.10 * 15) = 2 worst batches!
     vals = [-1000.0, -500.0] + [-300.0] * 13
-    rejs = [True, True, True] + [False] * 12
+    rejs = [True, True, True] + [False] * 12  # 3/15 = 0.20 rejection prob
     plugin = _FixedOutcomePlugin(vals, rejs, budget=2_000.0)
     world = plugin.generate_world(seed=1, tier_id="stub-L1")
     seeds = list(range(15))
@@ -182,6 +195,10 @@ def test_decision_unclipped_all_pass_budget_gain_and_ceil_decile() -> None:
         lab_spent_dollars=400.0,
         batch_seeds=seeds,
     )
+    # V_std = 4 * 100 = 400, V_opt = 4 * 200 = 800, gap = 400
+    # mean(vals) = (-1500 - 3900) / 15 = -360 -> V_plan_gross = -1440, V_plan = -1840
+    # unclipped D_recipe = 100 * (-1440 - 400) / 400 = -460.0
+    # unclipped D_net = 100 * (-1840 - 400) / 400 = -560.0
     assert score.d_recipe_score == pytest.approx(-100.0)
     assert score.d_net_score == pytest.approx(-100.0)
     assert score.d_recipe_unclipped == pytest.approx(-460.0)
@@ -191,8 +208,10 @@ def test_decision_unclipped_all_pass_budget_gain_and_ceil_decile() -> None:
     assert score.batch_rejection_prob == pytest.approx(0.20)
     assert score.campaign_all_pass_prob == pytest.approx((1.0 - 0.20) ** 4)
     assert score.budget_normalized_net_gain == pytest.approx((-1440.0 - 400.0 - 400.0) / 2_000.0)
+    # Harmonized worst-decile count: ceil(0.10 * 15) = 2 -> mean(-1000, -500) = -750
     assert score.worst_decile_mean == pytest.approx(-750.0)
 
+    # Missing budget_dollars -> budget_normalized_net_gain is None
     plugin_no_budget = _FixedOutcomePlugin(vals, rejs, budget=None)
     score_no_b = evaluate_decision_score(
         world_plugin=plugin_no_budget,
@@ -204,6 +223,11 @@ def test_decision_unclipped_all_pass_budget_gain_and_ceil_decile() -> None:
         batch_seeds=seeds,
     )
     assert score_no_b.budget_normalized_net_gain is None
+
+
+# ---------------------------------------------------------------------------
+# 3. workcell/scoring/prediction.py: crash=-1, stratum-norm, stratified SE, 5-fold CV
+# ---------------------------------------------------------------------------
 
 
 class _StratumContrastPlugin(StubWorldPlugin):
@@ -278,6 +302,7 @@ def test_prediction_crash_scores_minus_one_closing_loophole() -> None:
         plugin, world, "stub-L1", n_envelope_draws=200, realizations_per_draw=2, seed=777
     )
 
+    # 4/40 crashes (<= 10%) with marginal null on non-crashed cases -> P == -10.0, no rerun flag
     pre = [dict(marg) for _ in range(40)]
     for i in range(4):
         pre[i] = None  # type: ignore[call-overload]
@@ -296,6 +321,7 @@ def test_prediction_crash_scores_minus_one_closing_loophole() -> None:
     assert not is_interface_fault_prediction(res_4)
     assert res_4.p_score == pytest.approx(-10.0, abs=1e-9)
 
+    # Crossed quantiles -> crash -> -1.0 on ALL targets (matching missing target semantics)
     pre_crossed = [dict(marg) for _ in range(40)]
     pre_crossed[0] = {
         "yield_a": [marg["yield_a"][4], marg["yield_a"][0], marg["yield_a"][2], marg["yield_a"][3], marg["yield_a"][4]],
@@ -317,6 +343,7 @@ def test_prediction_crash_scores_minus_one_closing_loophole() -> None:
     assert res_crossed.per_target_p["yield_b"] == pytest.approx(-100.0 / 40.0, abs=1e-9)
     assert res_crossed.p_score == pytest.approx(-100.0 / 40.0, abs=1e-9)
 
+    # Subprocess crash > 10% -> -100 per crashed case & interface fault flag True
     crash_script = f"""
 MARG = {marg!r}
 def predict(condition):
@@ -357,7 +384,8 @@ def test_prediction_stratum_normalized_p_and_stratified_se_ci() -> None:
             "yield_b": tuple(max(0.0, mu_b + 0.02 * q) for q in z),
         }
 
-    # Stratum-normalized scores stay ~100 even when pooled oracle scores diverge.
+    # Oracle gets pooled textbook_p != 100 and outer_p != 100 (due to differing L0 - L* per stratum),
+    # whereas stratum-normalized textbook_p_norm and outer_p_norm are both ~100.0!
     oracle_res = score_predictions_callable(
         oracle_predict,
         plugin,
@@ -371,10 +399,14 @@ def test_prediction_stratum_normalized_p_and_stratified_se_ci() -> None:
     assert oracle_res.textbook_p_norm is not None and oracle_res.outer_p_norm is not None
     assert oracle_res.textbook_p_norm == pytest.approx(100.0, abs=1.0)
     assert oracle_res.outer_p_norm == pytest.approx(100.0, abs=1.0)
+    # Pooled oracle scores diverge substantially from 100 in opposite directions
     assert oracle_res.outer_oracle_p is not None and oracle_res.textbook_oracle_p is not None
     assert abs(oracle_res.outer_oracle_p - oracle_res.textbook_oracle_p) > 20.0
 
-    # Stratified SE & bootstrap remove between-stratum spread.
+    # Stratified SE & bootstrap test:
+    # A predictor that equals oracle on textbook and marginal null on outer has ZERO within-stratum
+    # variance on outer, near-zero on textbook, but large between-stratum difference (100 vs 0)!
+    # Stratified SE and stratified bootstrap remove the between-stratum variance.
     def stratum_step_predict(cond: Mapping[str, Any]) -> Mapping[str, Sequence[float]]:
         x = float(cond["x"])
         if 0.5 <= x <= 1.5:
@@ -393,6 +425,7 @@ def test_prediction_stratum_normalized_p_and_stratified_se_ci() -> None:
     assert isinstance(step_res, PredictionScoreWithStrata)
     assert step_res.textbook_p_norm == pytest.approx(100.0, abs=1.0)
     assert step_res.outer_p_norm == pytest.approx(0.0, abs=1e-9)
+    # Between-stratum spread (~35+ P pts unstratified SE) is eliminated by stratification -> tiny SE!
     assert step_res.p_eval_se < 2.0
     ci_lo, ci_hi = step_res.case_bootstrap_ci
     assert (ci_hi - ci_lo) < 8.0
@@ -403,6 +436,7 @@ def test_cross_fit_oracle_5x_speedup_and_unbiased() -> None:
     assert DEFAULT_ORACLE_MODE == "cross_fit"
     assert DEFAULT_CROSS_FIT_FOLDS == 5
 
+    # Unit check on _cross_fit_oracle_pinball_loss unbiasedness across Monte Carlo replicates
     rng = np.random.default_rng(7)
     z = np.array([-1.6448536269514722, -0.6744897501960817, 0.0, 0.6744897501960817, 1.6448536269514722])
     true_q = 2.0 + 0.5 * z
@@ -433,7 +467,7 @@ def test_cross_fit_oracle_5x_speedup_and_unbiased() -> None:
             "yield_b": tuple(max(0.0, mu_b + sigma * q) for q in z_tup),
         }
 
-    # Default cross-fit oracle uses a single realization call per case.
+    # Default (k_oracle_realizations=None, use_cross_fit_oracle=True): 1 realization call per case (5x fewer sims!)
     plugin.realization_calls = 0
     plugin.total_simulated_realizations = 0
     res_cv = score_predictions_callable(
@@ -449,9 +483,10 @@ def test_cross_fit_oracle_5x_speedup_and_unbiased() -> None:
     assert plugin.total_simulated_realizations == 40 * 500
     assert res_cv.p_score == pytest.approx(100.0, abs=1.0)
 
+    # Legacy explicit k_oracle_realizations=2000 uses separate pool (2 calls per case, 5x more sims)
     plugin.realization_calls = 0
     plugin.total_simulated_realizations = 0
-    res_separate = score_predictions_callable(
+    res_legacy = score_predictions_callable(
         oracle_predict,
         plugin,
         world,
@@ -463,10 +498,16 @@ def test_cross_fit_oracle_5x_speedup_and_unbiased() -> None:
     )
     assert plugin.realization_calls == 80
     assert plugin.total_simulated_realizations == 40 * (500 + 2_000)
-    assert res_cv.p_score == pytest.approx(res_separate.p_score, abs=1.0)
+    assert res_cv.p_score == pytest.approx(res_legacy.p_score, abs=1.0)
+
+
+# ---------------------------------------------------------------------------
+# 4. workcell/scoring/self_forecast.py: Decimal, coverage, D-units, ladder_cleared
+# ---------------------------------------------------------------------------
 
 
 def test_self_forecast_decimal_precision_coverage_pit_and_d_units() -> None:
+    # Exact decimal pinball check (no binary float artifacts like 0.1000000000000000055...)
     losses = _self_forecast_losses([0.1, 0.2, 0.3, 0.4, 0.5], 0.35)
     expected = (
         Decimal("0.05") * Decimal("0.25")
@@ -487,6 +528,7 @@ def test_self_forecast_decimal_precision_coverage_pit_and_d_units() -> None:
         },
     }
 
+    # Inside 50% for margin (35k in [20k, 40k]), yield_a in 90% only (0.15 in [0.10, 0.50]), yield_b outside 90% (1.20)
     res = score_order_units_self_forecast(
         forecast_payload=payload,
         realized_mean_batch_margin_dollars=35_000.0,
@@ -521,6 +563,7 @@ def test_self_forecast_decimal_precision_coverage_pit_and_d_units() -> None:
     assert exported["target_mae_in_90_pct"] == {"yield_a": True, "yield_b": False}
     assert exported["margin_pinball_loss_d_units"] == pytest.approx(res.margin_pinball_loss_d_units)
 
+    # Check all 6 PIT bins (0..5) via score_self_forecast forwarding batch_gap_dollars
     for realized_val, expected_bin in [
         (5_000.0, 0),
         (15_000.0, 1),

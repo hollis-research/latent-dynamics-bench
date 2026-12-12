@@ -1,4 +1,4 @@
-"""Run dispatch, provenance manifests, and lifecycle entry points."""
+"""Run dispatch, SPEC §0 run manifests, and lifecycle entry points."""
 
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ def build_run_provenance(
     seed_pool: str | None = None,
     world_difficulty_stratum: str | None = None,
 ) -> dict[str, Any]:
-    """Construct the full immutable provenance dictionary for a run."""
+    """Construct the full immutable SPEC §0 provenance dictionary for a run."""
     enforced_pool = enforce_seed_pool_policy(
         run_seed,
         mode=mode,
@@ -125,7 +125,7 @@ def build_run_metadata(
     seed_pool: str | None = None,
     world_difficulty_stratum: str | None = None,
 ) -> RunMetadata:
-    """Construct the immutable provenance manifest for a run."""
+    """Construct the immutable SPEC §0 provenance manifest for a run."""
     provenance = build_run_provenance(
         world_id=world_id,
         tier_id=tier_id,

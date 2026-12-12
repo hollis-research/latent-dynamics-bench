@@ -14,7 +14,7 @@ import pytest
 from organon.labos.lmstudio import ChatResult, ToolCall
 from organon.labos.openrouter import HTTPResponse, OpenRouterClient, OpenRouterSettings, OpenRouterUsage
 from organon.labos.phase_spend import PhaseSpend
-from organon.labos.spend_review import DEFAULT_PROGRAM_ID
+from organon.labos.spend_review import O010_PROGRAM_ID
 from tests.workcell.stub_world import StubWorldPlugin
 from tests.workcell.test_architecture_boundaries import BANNED_BENCHMARK_NAME_REGEX
 from workcell.canonical import canonical_sha256, derive_lab_noise_seed
@@ -33,7 +33,7 @@ from workcell.runtime import (
     build_self_forecast_prompt,
     build_system_prompt,
     build_tool_schemas,
-    configure_spend_review,
+    configure_o010_spend_review,
     fast_forward_run,
     run_scripted_lifecycle,
 )
@@ -645,8 +645,10 @@ def test_scripted_lifecycle_compaction_prefix_stability_and_final_window(tmp_pat
     assert result.final_window_outcome.requests == 2
     assert result.snapshot_path == snap_dir.resolve()
 
-    # Slow_assay (2 business days) + overnight jump puts sim_time past May 5.
+    # Human-run slow_assay (2 business days from 2031-05-01 Thursday -> 2031-05-05 Monday)
+    # plus overnight shift jump advanced simulated time past May 5.
     assert result.sim_time_iso.startswith("2031-05-05") or result.sim_time_iso > "2031-05-05"
+    # System prompt (messages[0]) stayed byte-identical across compaction.
     assert result.messages[0]["content"] == build_system_prompt(
         tier_spec=plugin.tier_spec("L1"),
         context_tokens=1_000,
@@ -664,6 +666,7 @@ def test_batching_invariant_empty_turn_and_foreground_compute_charges(tmp_path: 
     )
     client = ScriptedChatClient(
         [
+            # Turn 1: 3 batched tool calls -> must charge 5 min total (NOT 15 min)
             ScriptedResponse(
                 tool_calls=(
                     ("list_files", {}),
@@ -671,9 +674,13 @@ def test_batching_invariant_empty_turn_and_foreground_compute_charges(tmp_path: 
                     ("ledger_statement", {}),
                 )
             ),
+            # Turn 2: empty turn -> must charge 10 min
             ScriptedResponse(tool_calls=(), content="Thinking without tools."),
+            # Turn 3: foreground shell_exec (61s -> ceil 2 min) + 5 min turn charge = 7 min
             ScriptedResponse(tool_calls=(("shell_exec", {"command": "python -c pass"}),)),
+            # Turn 4: declare finish (5 min)
             ScriptedResponse(tool_calls=(("declare_finish", {}),)),
+            # Final window ends immediately with no tool calls
             ScriptedResponse(tool_calls=(), content="Done."),
         ]
     )
@@ -693,9 +700,10 @@ def test_batching_invariant_empty_turn_and_foreground_compute_charges(tmp_path: 
     )
     res = rt.run()
     assert res.stop_reason == StopReason.DECLARED_FINISH
-    assert round(res.hours_used * 60) == 26  # 5 + 10 + (5+1) + 5
+    # 5 + 10 + (5 + 1) + 5 = 26 minutes (61s -> 1 whole min + 1s remainder)
+    assert round(res.hours_used * 60) == 26
     assert clock.raw_compute_seconds_log == (61.0,)
-    # Every research call preserves byte-identical system prompt & tool schema.
+    # Prefix byte-stability: every research call kept identical system prompt & tool schema
     research_reqs = client.recorded_requests[:4]
     sys_prompts = {r["messages"][0]["content"] for r in research_reqs}
     tool_jsons = {json.dumps(r["tools"], sort_keys=True) for r in research_reqs}
@@ -704,13 +712,14 @@ def test_batching_invariant_empty_turn_and_foreground_compute_charges(tmp_path: 
 
 
 def test_stop_reasons_hours_deadline_request_allowance_and_infrastructure_incident(tmp_path: Path) -> None:
+    # 1. Hours exhausted
     plugin, world, clock, eq, hooks, ledger, lab, ws, metadata = _make_harness_stack(
-        tmp_path, hours_allocated=0.25
+        tmp_path, hours_allocated=0.25  # 15 minutes
     )
     client = ScriptedChatClient(
         [
             ScriptedResponse(tool_calls=(), content="10 min"),
-            ScriptedResponse(tool_calls=(("list_files", {}),)),
+            ScriptedResponse(tool_calls=(("list_files", {}),)),  # +5 min => 15 min => hours_exhausted
             ScriptedResponse(tool_calls=(("submit_decision", {"plan": {"x": 1.0, "u": 1.0}}),)),
         ]
     )
@@ -733,6 +742,7 @@ def test_stop_reasons_hours_deadline_request_allowance_and_infrastructure_incide
     assert res1.standing_decision == {"x": 1.0, "u": 1.0}
     assert res1.final_window_outcome is not None and res1.final_window_outcome.status == "accepted"
 
+    # 2. Request allowance
     plugin2, world2, clock2, eq2, hooks2, ledger2, lab2, ws2, meta2 = _make_harness_stack(
         tmp_path / "r2", request_allowance=2
     )
@@ -761,6 +771,7 @@ def test_stop_reasons_hours_deadline_request_allowance_and_infrastructure_incide
     res2 = rt2.run()
     assert res2.stop_reason == StopReason.REQUEST_ALLOWANCE
 
+    # 3. Deadline reached
     plugin3, world3, clock3, eq3, hooks3, ledger3, lab3, ws3, meta3 = _make_harness_stack(tmp_path / "r3")
     deadline_iso = clock3.deadline_iso
     client3 = ScriptedChatClient(
@@ -786,6 +797,7 @@ def test_stop_reasons_hours_deadline_request_allowance_and_infrastructure_incide
     res3 = rt3.run()
     assert res3.stop_reason == StopReason.DEADLINE_REACHED
 
+    # 4. Infrastructure incident
     plugin4, world4, clock4, eq4, hooks4, ledger4, lab4, ws4, meta4 = _make_harness_stack(tmp_path / "r4")
 
     class _FailingClient:
@@ -825,13 +837,16 @@ def test_wake_guards_past_deadline_and_immediate_terminal_order(tmp_path: Path) 
     past_deadline = (datetime.fromisoformat(clock.deadline_iso) + timedelta(days=1)).isoformat()
     client = ScriptedChatClient(
         [
+            # Place completed order ORD-0001 and failing order ORD-0002
             ScriptedResponse(
                 tool_calls=(
                     ("place_order", {"order_type": "quick_probe", "payload": {"x": 1.1}}),
                     ("place_order", {"order_type": "quick_probe", "payload": {"x": 1.4}}),
+                    # Try wake_at past deadline -> must reject without advancing clock!
                     ("wake_at", {"target_iso": past_deadline}),
                 )
             ),
+            # Advance 1 hour via wake_at so both 30-min orders are already terminal
             ScriptedResponse(
                 tool_calls=(
                     (
@@ -844,6 +859,7 @@ def test_wake_guards_past_deadline_and_immediate_terminal_order(tmp_path: Path) 
                     ),
                 )
             ),
+            # wake_on already completed ORD-0001 and already failed ORD-0002 -> 0 min wait
             ScriptedResponse(
                 tool_calls=(
                     ("wake_on", {"event_type": "order", "target_id": "ORD-0001"}),
@@ -890,6 +906,7 @@ def test_wake_guards_past_deadline_and_immediate_terminal_order(tmp_path: Path) 
 
 def test_hook_limit_cap_enforced_factually(tmp_path: Path) -> None:
     plugin, world, clock, eq, hooks, ledger, lab, ws, metadata = _make_harness_stack(tmp_path)
+    # Pre-register MAX_ACTIVE_HOOKS active hooks
     for i in range(MAX_ACTIVE_HOOKS):
         hooks.register(event_type="order", target_id=f"FAKE-{i:04d}", created_at_iso=clock.now_iso)
     client = ScriptedChatClient(
@@ -954,6 +971,7 @@ def test_snapshot_save_load_mid_run_resume_and_tamper_detection(tmp_path: Path) 
     assert loaded.snapshot.requests_used == 1
     assert loaded.snapshot.stop_reason is None
 
+    # Tamper detection on manifest.json
     tamper_dir = tmp_path / "tampered_snap"
     save_snapshot(
         tamper_dir,
@@ -970,6 +988,7 @@ def test_snapshot_save_load_mid_run_resume_and_tamper_detection(tmp_path: Path) 
     with pytest.raises(SnapshotError, match="checksum mismatch"):
         load_snapshot(tamper_dir)
 
+    # Resume into a fresh workstation & hydrated LabService/Ledger and finish run
     ws2 = _TestWorkstation(tmp_path / "ws_resumed")
     loaded2 = load_snapshot(
         snap_dir,
@@ -1061,6 +1080,7 @@ def test_replay_action_log_byte_identical_and_mismatch_detection(tmp_path: Path)
     assert report.final_clock_state == clock.snapshot_state()
     assert report.final_ledger_state == ledger.snapshot_state()
 
+    # Corrupt expected_harness_text and verify ReplayMismatchError triggers
     corrupted = [entry.to_dict() for entry in result.action_log]
     for row in corrupted:
         if row.get("expected_harness_text") is not None:
@@ -1090,7 +1110,7 @@ def test_replay_action_log_byte_identical_and_mismatch_detection(tmp_path: Path)
         )
 
 
-def test_pause_only_spend_review_integration(tmp_path: Path) -> None:
+def test_o010_pause_only_spend_review_integration(tmp_path: Path) -> None:
     plugin, world, clock, eq, hooks, ledger, lab, ws, metadata = _make_harness_stack(tmp_path)
     spend_dir = tmp_path / "spend"
     spend_dir.mkdir()
@@ -1156,7 +1176,7 @@ def test_pause_only_spend_review_integration(tmp_path: Path) -> None:
                     }
                 ],
             }
-            cost = 16.0  # Exceeds $15/run draw threshold -> triggers pause before next call.
+            cost = 16.0  # Crosses $15/run draw threshold -> triggers pause before call 2
         elif call_idx == 2:
             msg = {
                 "role": "assistant",
@@ -1200,14 +1220,15 @@ def test_pause_only_spend_review_integration(tmp_path: Path) -> None:
     client = OpenRouterClient(api_key="test-key", settings=settings, transport=_mock_transport)
     assert client.phase_spend is not None
     artifact_dir = tmp_path / "spend_reviews"
-    review = configure_spend_review(
+    review = configure_o010_spend_review(
         client.phase_spend,
-        draw_id="run-spend-pause",
+        draw_id="run-o010-pause",
         artifact_dir=artifact_dir,
         poll_seconds=0.05,
     )
-    assert review.program_id == DEFAULT_PROGRAM_ID
+    assert review.program_id == O010_PROGRAM_ID
 
+    # Operator background thread approves the $15 pause alert once it appears
     stop_approver = threading.Event()
     approved_ids: list[str] = []
 
@@ -1220,7 +1241,7 @@ def test_pause_only_spend_review_integration(tmp_path: Path) -> None:
                 if rid not in approved_ids:
                     review.approve(
                         rid,
-                        operator="Lead Operator",
+                        operator="Lead Researcher",
                         reason="Approved $15 review in test",
                         approval_key=key,
                     )
@@ -1243,7 +1264,7 @@ def test_pause_only_spend_review_integration(tmp_path: Path) -> None:
             client=client,
             model="google/gemini-4-neon",
             harness_dir=tmp_path / "harness",
-            run_id="run-spend-pause",
+            run_id="run-o010-pause",
             max_output_tokens=100,
             spend_review=review,
         )
@@ -1252,6 +1273,7 @@ def test_pause_only_spend_review_integration(tmp_path: Path) -> None:
         stop_approver.set()
         t.join(timeout=2.0)
 
+    # Spend threshold paused and resumed cleanly — never killed the run!
     assert res.stop_reason == StopReason.DECLARED_FINISH
     assert len(approved_ids) >= 1
     assert review.report()["pauses"]
@@ -1372,6 +1394,7 @@ def test_real_project_ledger_and_lab_service_integration_and_replay(tmp_path: Pa
     assert loaded.snapshot.declared_finish is False
     assert loaded.snapshot.stop_reason is None
 
+    # Resume with real LabService & ProjectLedger and finish through final window
     ws2 = _TestWorkstation(tmp_path / "ws2")
     loaded2 = load_snapshot(snap_dir, workstation=ws2, world_plugin=plugin, world=world)
     resumed_client = ScriptedChatClient(
@@ -1383,8 +1406,10 @@ def test_real_project_ledger_and_lab_service_integration_and_replay(tmp_path: Pa
                     ("declare_finish", {}),
                 )
             ),
+            # Final window: submit decision first (stays open since predictor missing!), then predictor (closes!)
             ScriptedResponse(tool_calls=(("submit_decision", {"plan": {"x": 1.25, "u": 1.1}}),)),
             ScriptedResponse(tool_calls=(("submit_predictor", {"file_path": "pred.py"}),)),
+            # Self-forecast in work-order terms and units
             ScriptedResponse(
                 content=json.dumps(
                     {
@@ -1424,10 +1449,12 @@ def test_real_project_ledger_and_lab_service_integration_and_replay(tmp_path: Pa
     assert res.final_window_outcome.requests == 2
     assert res.final_window_outcome.accepted_submissions == 2
 
+    # Check final window history messages match expected_harness_text byte-for-byte
     final_entries = [e for e in res.action_log if e.kind == "final_window_tool"]
     final_tool_msgs = [m for m in res.messages if m.get("role") == "tool"][-len(final_entries) :]
     assert [m["content"] for m in final_tool_msgs] == [e.expected_harness_text for e in final_entries]
 
+    # Reload final snapshot and verify _declared_finish and _stop_reason persisted
     loaded_final = load_snapshot(tmp_path / "final_real_snap", world_plugin=plugin, world=world)
     assert loaded_final.snapshot.declared_finish is True
     assert loaded_final.snapshot.stop_reason == StopReason.DECLARED_FINISH.value
@@ -1443,11 +1470,13 @@ def test_real_project_ledger_and_lab_service_integration_and_replay(tmp_path: Pa
     assert rt_reloaded._declared_finish is True
     assert rt_reloaded._stop_reason == StopReason.DECLARED_FINISH
 
+    # Check _safe_spend_snapshot retains each entry's own request index
     spend_snap = rt2._safe_spend_snapshot()
     excerpt_reqs = [item["request"] for item in spend_snap["trace_excerpt"]]
     assert len(set(excerpt_reqs)) > 1
     assert excerpt_reqs[0] == 1
 
+    # Replay full action log with real ProjectLedger + LabService (default factories)
     report = replay_action_log(
         res.action_log,
         world_plugin=plugin,
@@ -1506,6 +1535,7 @@ def test_background_job_temporal_gating_failure_and_lab_service_coordination(tmp
             super().step_clock(
                 sim_now_iso, uptime_seconds, shift_remaining_seconds=shift_remaining_seconds
             )
+            # Simulate releasing output file once ready_at_iso has passed
             if sim_now_iso >= "2031-05-01T09:35:00":
                 self._files["jobs/JOB-0001.log"] = "oom trace line\n"
             if sim_now_iso >= "2031-05-01T10:15:00":
@@ -1518,12 +1548,14 @@ def test_background_job_temporal_gating_failure_and_lab_service_coordination(tmp
     snap_dir = tmp_path / "bg_snap"
     client = ScriptedChatClient(
         [
+            # Turn 1: submit failing JOB-0001 (must withhold error/output_paths while running!)
             ScriptedResponse(
                 tool_calls=(
                     ("write_file", {"path": "input.txt", "content": "data"}),
                     ("submit_background_job", {"command": "python fail.py", "snapshot_files": ["input.txt"]}),
                 )
             ),
+            # Turn 2: wake_on JOB-0001 -> LabService.advance_to_now runs, runtime still resolves JOB-0001!
             ScriptedResponse(
                 tool_calls=(
                     ("wake_on", {"event_type": "background_job", "target_id": "JOB-0001"}),
@@ -1531,6 +1563,7 @@ def test_background_job_temporal_gating_failure_and_lab_service_coordination(tmp
                     ("submit_background_job", {"command": "python ok.py", "snapshot_files": ["input.txt"]}),
                 )
             ),
+            # Turn 3: wake_at past JOB-0002 ready_at -> due_events includes background_job completed
             ScriptedResponse(
                 tool_calls=(
                     ("wake_at", {"target_iso": "2031-05-01T10:20:00-05:00"}),
@@ -1609,6 +1642,7 @@ def test_background_job_temporal_gating_failure_and_lab_service_coordination(tmp
         for ev in wake_at_reply["due_events"]
     )
 
+    # Snapshot preserves _background_jobs and _bg_job_counter
     loaded = load_snapshot(snap_dir, world_plugin=plugin, world=world)
     assert loaded.snapshot.bg_job_counter == 2
     assert set(loaded.snapshot.background_jobs) == {"JOB-0001", "JOB-0002"}
@@ -1624,6 +1658,7 @@ def test_background_job_temporal_gating_failure_and_lab_service_coordination(tmp
     assert rt_resumed._bg_job_counter == 2
     assert rt_resumed._background_jobs["JOB-0001"]["status"] == "FAILED"
 
+    # Replay verifies fs_writes from background job outputs and status transitions
     report = replay_action_log(
         res.action_log,
         world_plugin=plugin,
@@ -1639,6 +1674,7 @@ def test_order_failed_wake_hooks_with_real_lab_service(tmp_path: Path) -> None:
     )
     client = ScriptedChatClient(
         [
+            # Turn 1: place failing ORD-0001, succeeding ORD-0002, and failing ORD-0003
             ScriptedResponse(
                 tool_calls=(
                     ("place_order", {"order_type": "quick_probe", "payload": {"x": 1.99}}),
@@ -1646,10 +1682,13 @@ def test_order_failed_wake_hooks_with_real_lab_service(tmp_path: Path) -> None:
                     ("place_order", {"order_type": "quick_probe", "payload": {"x": 1.99}}),
                 )
             ),
+            # Turn 2: wake_on order_failed for pending ORD-0003 (latest ready_at_iso) -> settles all 3!
             ScriptedResponse(
                 tool_calls=(
                     ("wake_on", {"event_type": "order_failed", "target_id": "ORD-0003"}),
+                    # ORD-0001 is already failed -> immediate 0-min wake!
                     ("wake_on", {"event_type": "order_failed", "target_id": "ORD-0001"}),
+                    # ORD-0002 already succeeded -> immediate wake, no leaked hook!
                     ("wake_on", {"event_type": "order_failed", "target_id": "ORD-0002"}),
                     ("declare_finish", {}),
                 )
@@ -1702,6 +1741,7 @@ def test_order_failed_wake_hooks_with_real_lab_service(tmp_path: Path) -> None:
 
 
 def test_malformed_tool_call_replay_and_midturn_incident_tool_replies(tmp_path: Path) -> None:
+    # Part A: Malformed JSON tool call replay
     plugin, world, clock, eq, hooks, ledger, lab, ws, metadata = _make_real_stack(tmp_path / "a")
 
     class _MalformedClient:
@@ -1789,7 +1829,7 @@ def test_malformed_tool_call_replay_and_midturn_incident_tool_replies(tmp_path: 
     )
     assert report.ok is True
 
-    # Mid-turn incident appends tool replies for failed + skipped calls.
+    # Part B: Mid-turn InfrastructureIncidentError appends tool replies for failed + skipped calls
     class _CrashingExecWorkstation(_TestWorkstation):
         def exec(self, command: str, *, idle_timeout_seconds: float = 60.0) -> WorkstationExecResult:
             raise OSError("container daemon vanished")
@@ -1826,6 +1866,7 @@ def test_malformed_tool_call_replay_and_midturn_incident_tool_replies(tmp_path: 
     )
     res_b = rt_b.run()
     assert res_b.stop_reason == StopReason.INFRASTRUCTURE_INCIDENT
+    # The final window request must have received tool replies for ALL 3 calls (no dangling tool_calls)
     fw_req_msgs = client_b.recorded_requests[1]["messages"]
     assistant_idx = next(i for i, m in enumerate(fw_req_msgs) if m.get("role") == "assistant")
     assert len(fw_req_msgs[assistant_idx]["tool_calls"]) == 3
@@ -1835,7 +1876,7 @@ def test_malformed_tool_call_replay_and_midturn_incident_tool_replies(tmp_path: 
         c["id"] for c in fw_req_msgs[assistant_idx]["tool_calls"]
     ]
 
-    # _maybe_compact transport error is also handled via InfrastructureIncidentError.
+    # Part C: _maybe_compact transport error caught inside InfrastructureIncidentError block
     plugin_c, world_c, clock_c, eq_c, hooks_c, ledger_c, lab_c, ws_c, meta_c = _make_real_stack(
         tmp_path / "c"
     )
@@ -1957,6 +1998,7 @@ def test_sleep_charging_spill_sync_fs_writes_replay_and_step_clock(tmp_path: Pat
     res = rt.run()
     assert res.stop_reason == StopReason.DECLARED_FINISH
 
+    # step_clock received shift_remaining_seconds
     assert ws._shift_remaining_seconds == clock.shift_minutes_remaining * 60.0
 
     tool_msgs = [m for m in res.messages if m.get("role") == "tool"]
@@ -1964,7 +2006,7 @@ def test_sleep_charging_spill_sync_fs_writes_replay_and_step_clock(tmp_path: Pat
     assert make_reply["ok"] is True
     assert "charged_minutes" not in make_reply
     assert res.action_log[1].recorded_exec is not None
-    assert res.action_log[1].recorded_exec["charged_minutes"] == 2  # 0 min wall (10s <= grace) + 2 min sleep
+    assert res.action_log[1].recorded_exec["charged_minutes"] == 2  # 0 min wall (10s <= 15s grace) + 2 min sleep (120s)
 
     read_derived = json.loads(tool_msgs[1]["content"].splitlines()[0])
     assert read_derived["ok"] is True
@@ -1987,11 +2029,14 @@ def test_sleep_charging_spill_sync_fs_writes_replay_and_step_clock(tmp_path: Pat
     assert read_spilled["export_path"] == ".tool_output/read_0002.txt"
     assert "spilled_output_path" not in read_spilled
 
+    # Never created any host .tool_spills directory
     assert not (ws.notepad_dir / ".tool_spills").exists()
 
+    # Spill counter persisted in snapshot
     loaded = load_snapshot(snap_dir, world_plugin=plugin, world=world)
     assert loaded.snapshot.spill_counter == 2
 
+    # Replay verifies sleep_charged_seconds, fs_writes (derived.txt), and spilled outputs byte-identically
     report = replay_action_log(
         res.action_log,
         world_plugin=plugin,
@@ -2220,6 +2265,7 @@ def test_self_forecast_prompt_order_units_no_harness_scores_and_parser_validatio
     targets = ("intact_titer_g_l", "final_dry_biomass_g_l")
     prompt = build_self_forecast_prompt(targets)
 
+    # Strictly ZERO harness score names or banned benchmark tokens.
     forbidden_substrings = (
         "Decision score",
         "Prediction score",
@@ -2235,6 +2281,7 @@ def test_self_forecast_prompt_order_units_no_harness_scores_and_parser_validatio
     assert re.search(r"\b[DP]\b", prompt) is None
     assert BANNED_BENCHMARK_NAME_REGEX.search(prompt) is None
 
+    # Must state order-units keys and targets explicitly.
     assert "mean_batch_margin_dollars_quantiles" in prompt
     assert "prob_beats_standard_programme_margin" in prompt
     assert "target_median_mae_quantiles" in prompt
@@ -2242,6 +2289,7 @@ def test_self_forecast_prompt_order_units_no_harness_scores_and_parser_validatio
     assert "intact_titer_g_l" in prompt
     assert "final_dry_biomass_g_l" in prompt
 
+    # Parser accepts valid order-units JSON (including negative batch margins) and rejects invalid payloads.
     valid_payload = {
         "mean_batch_margin_dollars_quantiles": [-18500.0, 25000.0, 60000.0, 95000.0, 140000.0],
         "prob_beats_standard_programme_margin": 0.72,
@@ -2253,21 +2301,25 @@ def test_self_forecast_prompt_order_units_no_harness_scores_and_parser_validatio
     parsed = _parse_self_forecast_json(json.dumps(valid_payload), prediction_targets=targets)
     assert parsed == valid_payload
 
+    # Legacy harness-score payload is rejected.
     with pytest.raises(ValueError):
         _parse_self_forecast_json(
             json.dumps({"d_quantiles": [0, 1, 2, 3, 4], "p_quantiles": [0, 1, 2, 3, 4], "p_d_gt_zero": 0.5}),
             prediction_targets=targets,
         )
+    # Crossed margin quantiles rejected.
     with pytest.raises(ValueError, match="nondecreasing"):
         _parse_self_forecast_json(
             json.dumps({**valid_payload, "mean_batch_margin_dollars_quantiles": [10.0, 5.0, 20.0, 30.0, 40.0]}),
             prediction_targets=targets,
         )
+    # Out-of-range probability rejected.
     with pytest.raises(ValueError, match=r"\[0, 1\]"):
         _parse_self_forecast_json(
             json.dumps({**valid_payload, "prob_beats_standard_programme_margin": 1.25}),
             prediction_targets=targets,
         )
+    # Negative MAE quantile rejected.
     with pytest.raises(ValueError, match="non-negative"):
         _parse_self_forecast_json(
             json.dumps(
@@ -2281,6 +2333,7 @@ def test_self_forecast_prompt_order_units_no_harness_scores_and_parser_validatio
             ),
             prediction_targets=targets,
         )
+    # Missing target key rejected.
     with pytest.raises(ValueError, match="missing target"):
         _parse_self_forecast_json(
             json.dumps(
@@ -2292,6 +2345,7 @@ def test_self_forecast_prompt_order_units_no_harness_scores_and_parser_validatio
             prediction_targets=targets,
         )
 
+    # End-to-end runtime test: format retry prompt also avoids harness score names and accepts valid retry.
     plugin, world, clock, eq, hooks, ledger, lab, ws, metadata = _make_harness_stack(tmp_path)
     stub_targets = plugin.prediction_targets
     pred_code = (
@@ -2312,7 +2366,9 @@ def test_self_forecast_prompt_order_units_no_harness_scores_and_parser_validatio
                 )
             ),
             ScriptedResponse(content="Final window closed."),
+            # Attempt 1: bad legacy payload -> triggers format-only retry
             ScriptedResponse(content='{"d_quantiles": [1, 2, 3, 4, 5]}'),
+            # Attempt 2: valid order-units payload
             ScriptedResponse(
                 content=json.dumps(
                     {
@@ -2349,7 +2405,9 @@ def test_self_forecast_prompt_order_units_no_harness_scores_and_parser_validatio
     assert res.self_forecast["prob_beats_standard_programme_margin"] == 0.64
     assert set(res.self_forecast["target_median_mae_quantiles"]) == set(stub_targets)
 
-    # Tool definitions stay byte-identical across phases for prompt caching.
+    # Inspect both self-forecast prompts actually sent to the model (initial + retry).
+    # Tool definitions must remain byte-identical to research turns to preserve prompt caching,
+    # while `tool_choice == "none"` keeps the reply strictly tool-free.
     research_tools_json = json.dumps(client.recorded_requests[0]["tools"], sort_keys=True)
     sf_reqs = client.recorded_requests[-2:]
     for req in sf_reqs:
@@ -2360,6 +2418,8 @@ def test_self_forecast_prompt_order_units_no_harness_scores_and_parser_validatio
             assert token.lower() not in user_prompt.lower()
         assert re.search(r"\b[DP]\b", user_prompt) is None
         assert BANNED_BENCHMARK_NAME_REGEX.search(user_prompt) is None
+    # Verify EVERY request across research, final_window, and self_forecast kept identical tools
+    # and logged `reasoning_tokens` in `receipt_log`.
     for req in client.recorded_requests:
         assert json.dumps(req["tools"], sort_keys=True) == research_tools_json
     assert res.receipt_log
@@ -2372,6 +2432,7 @@ def test_transcript_records_each_tool_call_and_result_exactly_once_live_and_resu
     snap_dir = tmp_path / "mid_snap"
     run_id = "run-no-double-list"
 
+    # Phase 1: 4 place_order + 2 shell_exec + 1 write_file = 7 tool calls across 2 turns, then snapshot cut.
     client1 = ScriptedChatClient(
         [
             ScriptedResponse(
@@ -2411,6 +2472,7 @@ def test_transcript_records_each_tool_call_and_result_exactly_once_live_and_resu
     res1 = rt1.run(cut_without_stop=True)
     assert res1.stop_reason is None
 
+    # Phase 2: Resume into the SAME harness_dir + run_id and run 2 more place_order + 1 shell_exec + 1 declare_finish = 4 calls.
     ws2 = _TestWorkstation(tmp_path / "ws_resumed")
     loaded = load_snapshot(snap_dir, workstation=ws2, world_plugin=plugin, world=world)
     client2 = ScriptedChatClient(
@@ -2443,11 +2505,13 @@ def test_transcript_records_each_tool_call_and_result_exactly_once_live_and_resu
     raw_text = transcript_path.read_text(encoding="utf-8")
     events = [json.loads(line) for line in raw_text.splitlines() if line.strip()]
 
+    # Exact raw counts in JSONL must equal N (NOT 2*N!).
     assert raw_text.count('"place_order"') == 6
     assert raw_text.count('"shell_exec"') == 3
     assert raw_text.count('"write_file"') == 1
     assert raw_text.count('"declare_finish"') == 1
 
+    # Structured check: 11 assistant tool calls paired 1-to-1 with 11 tool_result events via tool_call_id.
     assistant_calls = [
         tc
         for ev in events
@@ -2460,6 +2524,7 @@ def test_transcript_records_each_tool_call_and_result_exactly_once_live_and_resu
     assert [tc["id"] for tc in assistant_calls] == [tr["tool_call_id"] for tr in tool_results]
     assert all("tool_name" not in tr for tr in tool_results)
 
+    # Funnel parser still resolves every invocation and pairs its ok/reply_json cleanly via tool_call_id.
     invocations = _iter_transcript_tool_invocations(events)
     assert len(invocations) == 11
     assert sum(1 for inv in invocations if inv["name"] == "place_order") == 6
@@ -2480,6 +2545,7 @@ def test_enable_background_jobs_false_forwards_include_compute_line_and_cleans_p
                 return base + "\n- **Compute:** 16.0 core-hours for batch jobs.\n"
             return base
 
+    # 1. enable_background_jobs=False forwards include_compute_line=False and strips background-job references.
     plugin_off = _ComputeLineStubPlugin(visible_dir=tmp_path / "vis_off")
     world_off = plugin_off.generate_world(seed=17, tier_id="L1")
     spec = dict(plugin_off.tier_spec("L1"))
@@ -2555,6 +2621,7 @@ def test_enable_background_jobs_false_forwards_include_compute_line_and_cleans_p
     ledger_tool = next(t for t in tools_off if t["function"]["name"] == "ledger_statement")
     assert "compute" not in json.dumps(ledger_tool).lower()
 
+    # 2. enable_background_jobs=True forwards include_compute_line=True.
     plugin_on = _ComputeLineStubPlugin(visible_dir=tmp_path / "vis_on")
     world_on = plugin_on.generate_world(seed=17, tier_id="L1")
     clock_on = SimulatedClock(
@@ -2620,6 +2687,8 @@ def test_system_prompt_matches_spill_limits_and_validator_supports_hierarchical_
     if "bioreactor" not in list_registered_worlds():
         return
 
+    # DefaultPredictorValidator MUST pass work-order-compliant hierarchical condition dicts
+    # ({'scale_vessel', 'volume_l', 'recipe'}) on BioreactorWorldPlugin.
     bio_plugin = load_world("bioreactor")
     strict_hierarchical_code = (
         "def predict(condition):\n"
@@ -2651,12 +2720,14 @@ def test_thought_process_schema_prompt_and_visible_audit_clean() -> None:
     from workcell.registry import list_registered_worlds, load_world
     from workcell.visible_registry import audit_all_model_visible_text
 
+    # Default require_thought_process=False remains byte-identical.
     assert build_system_prompt(enable_background_jobs=True, require_thought_process=False) == SYSTEM_PROMPT_TEMPLATE
     for schema in build_tool_schemas(enable_background_jobs=True, require_thought_process=False):
         params = schema["function"]["parameters"]
         assert "thought_process" not in params.get("properties", {})
         assert "thought_process" not in params.get("required", [])
 
+    # require_thought_process=True adds required string 'thought_process' to EVERY tool.
     bio_plugin = load_world("bioreactor") if "bioreactor" in list_registered_worlds() else StubWorldPlugin()
     world = bio_plugin.generate_world(1003, "L1")
     for bg in (True, False):
@@ -2715,6 +2786,7 @@ def test_thought_process_enforcement_stripping_live_telemetry_and_funnel_fairnes
         ) -> ChatResult:
             self._idx += 1
             if self._idx == 1:
+                # Turn 1: missing, blank, and non-string thought_process -> must reject without running handlers!
                 calls = (
                     ToolCall(
                         id="c_missing",
@@ -2753,7 +2825,7 @@ def test_thought_process_enforcement_stripping_live_telemetry_and_funnel_fairnes
                     ],
                 }
             elif self._idx == 2:
-                # Valid thought_process containing claim-like text must never count as a claim.
+                # Turn 2: valid thought_process containing claim-like phrases (must NEVER count as a submitted claim!)
                 tp_claim_bait = (
                     "I am thinking about whether we fitted ridge regression with scikit-learn and "
                     "performed protease_assay and do_calibration before running a quick_probe."
@@ -2859,6 +2931,7 @@ def test_thought_process_enforcement_stripping_live_telemetry_and_funnel_fairnes
     res = rt.run()
     assert res.stop_reason == StopReason.DECLARED_FINISH
 
+    # 1. Missing/blank/non-string calls NEVER executed underlying handlers.
     assert ws.exec_history == ["echo OK_RUN"]
     assert len(lab.list_orders()) == 1
     missing_errs = [e for e in rt.tool_errors if e.get("kind") == "missing_thought_process"]
@@ -2866,6 +2939,7 @@ def test_thought_process_enforcement_stripping_live_telemetry_and_funnel_fairnes
     for err in missing_errs:
         assert "Missing required non-empty 'thought_process' string argument" in str(err["error"])
 
+    # 2. live_state.json exists, is valid JSON, and reflects exact clock/budget/order/config stats.
     live_state_path = harness_dir / "live_state.json"
     assert live_state_path.is_file()
     live_state = json.loads(live_state_path.read_text(encoding="utf-8"))
@@ -2892,6 +2966,7 @@ def test_thought_process_enforcement_stripping_live_telemetry_and_funnel_fairnes
     assert live_state["has_standing_predictor"] is False
     assert live_state["updated_wall_iso"].endswith("Z")
 
+    # 3. live_stream.jsonl contains status, assistant_turn, tool_call (with stripped args & thought_process), tool_result.
     live_stream_path = harness_dir / "live_stream.jsonl"
     assert live_stream_path.is_file()
     stream_events = [json.loads(line) for line in live_stream_path.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -2909,6 +2984,7 @@ def test_thought_process_enforcement_stripping_live_telemetry_and_funnel_fairnes
     assert asst_events[1]["native_reasoning"] == "Native summary turn 2"
 
     tc_events = [ev for ev in stream_events if ev["event_type"] == "tool_call"]
+    # Turn 2 has 2 calls: native_reasoning only on first call of turn; thought_process stripped from arguments.
     turn2_tcs = [ev for ev in tc_events if ev["turn_index"] == 2]
     assert len(turn2_tcs) == 2
     assert turn2_tcs[0]["native_reasoning"] == "Native summary turn 2"
@@ -2930,6 +3006,7 @@ def test_thought_process_enforcement_stripping_live_telemetry_and_funnel_fairnes
     assert turn2_trs[1]["ok"] is True
     assert turn2_trs[1]["budget_remaining_dollars"] == live_state["budget_remaining_dollars"]
 
+    # 4. Transcript records thought_process on assistant_turn tool_calls[], AND funnel NEVER counts it as a claim!
     transcript_path = harness_dir / "transcripts" / "tp-run-1.jsonl"
     transcript_events = [json.loads(line) for line in transcript_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     turn2_transcript = [
@@ -2994,27 +3071,32 @@ def test_thought_process_stripped_even_when_not_required(tmp_path: Path) -> None
 
 
 def test_compaction_handoff_scrubs_run_id_seed_vm_and_charter_hash(tmp_path: Path) -> None:
-    """Model-visible compaction messages use neutral headers and NEVER leak run_id/seed/vm/hash."""
+    """Bug 1: Model-visible compaction messages use neutral headers and NEVER leak run_id/seed/vm/hash."""
     plugin, world, clock, eq, hooks, ledger, lab, ws, metadata = _make_harness_stack(tmp_path)
-    run_id = "sample-model-l1-seed1003-vm"
+    run_id = "o010-neon-l1-seed1003-vm"
     client = ScriptedChatClient(
         [
+            # Turn 1 crosses compaction trigger -> triggers Compaction #1 before Turn 2
             ScriptedResponse(
                 tool_calls=(("list_files", {}),),
                 prompt_tokens=1_500,
             ),
+            # Compaction #1 handoff response
             ScriptedResponse(
                 content="Checked workspace files; next step is placing baseline assay.",
                 prompt_tokens=1_600,
             ),
+            # Turn 2 crosses compaction trigger again -> triggers Compaction #2 before Turn 3
             ScriptedResponse(
                 tool_calls=(("write_file", {"path": "checkpoint.txt", "content": "ok"}),),
                 prompt_tokens=1_700,
             ),
+            # Compaction #2 handoff response
             ScriptedResponse(
                 content="Saved checkpoint.txt; ready to close.",
                 prompt_tokens=1_800,
             ),
+            # Turn 3 finishes
             ScriptedResponse(
                 tool_calls=(("declare_finish", {"summary": "done"}),),
                 prompt_tokens=500,
@@ -3046,19 +3128,21 @@ def test_compaction_handoff_scrubs_run_id_seed_vm_and_charter_hash(tmp_path: Pat
     charter_sha = rt._charter.immutable_digest
     forbidden_leaks = (
         run_id,
-        "sample-model",
+        "o010-neon",
         "seed1003",
         "# Handoff for",
         "Immutable charter SHA-256",
         charter_sha,
     )
 
+    # Check EVERY request ever sent to the model (research, compaction, final_window).
     for req_idx, req in enumerate(client.recorded_requests):
         for msg in req["messages"]:
             text = str(msg.get("content") or "")
             for leak in forbidden_leaks:
                 assert leak not in text, f"compaction leaked {leak!r} into model request #{req_idx}"
 
+    # Verify PI's exact handoff wrapper reached the model cleanly AND re-supplies work_order.md!
     post_comp1_msg = str(client.recorded_requests[2]["messages"][1]["content"])
     assert post_comp1_msg.startswith("Your note from before the checkpoint (written ")
     assert "Checked workspace files; next step is placing baseline assay." in post_comp1_msg
@@ -3076,6 +3160,7 @@ def test_compaction_handoff_scrubs_run_id_seed_vm_and_charter_hash(tmp_path: Pat
     assert "Saved checkpoint.txt; ready to close." in post_comp2_msg
     assert plugin.lab_order_text(world, "L1").rstrip() in post_comp2_msg
 
+    # Trusted harness artifacts STILL retain run_id and immutable charter digest.
     trusted_handoff = (harness_dir / "handoffs" / f"{run_id}.md").read_text(encoding="utf-8")
     assert run_id in trusted_handoff
     assert charter_sha in trusted_handoff
@@ -3090,7 +3175,7 @@ def test_compaction_handoff_scrubs_run_id_seed_vm_and_charter_hash(tmp_path: Pat
 
 
 def test_final_window_truncation_resilience_exact_turn_counting_and_full_max_tokens(tmp_path: Path) -> None:
-    """Empty final-window responses do not prematurely abort; exact turn counting & full max_tokens."""
+    """Bug 3: Empty final-window responses do not prematurely abort; exact turn counting & full max_tokens."""
     plugin, world, clock, eq, hooks, ledger, lab, ws, metadata = _make_harness_stack(tmp_path)
     targets = plugin.prediction_targets
     pred_lines = [f"# comment line {i}\n" for i in range(1, 25)] + [
@@ -3103,13 +3188,16 @@ def test_final_window_truncation_resilience_exact_turn_counting_and_full_max_tok
     pred_code = "".join(pred_lines)
     client = ScriptedChatClient(
         [
+            # Research Turn 1: write predictor.py and declare_finish without submitting either deliverable
             ScriptedResponse(
                 tool_calls=(
                     ("write_file", {"path": "predictor.py", "content": pred_code}),
                     ("declare_finish", {"summary": "Ready for final submission."}),
                 )
             ),
+            # Final Window Turn 1: EMPTY response (simulates reasoning hitting max_tokens) -> MUST NOT abort!
             ScriptedResponse(tool_calls=(), content=""),
+            # Final Window Turn 2: 3 batched tool calls -> counts as 1 model turn (requests == 2, tool_calls == 3)
             ScriptedResponse(
                 tool_calls=(
                     ("read_file", {"path": "predictor.py", "start_line": 25, "end_line": 30}),
@@ -3117,9 +3205,11 @@ def test_final_window_truncation_resilience_exact_turn_counting_and_full_max_tok
                     ("submit_decision", {"plan": {"x": 1.2, "u": 1.0}}),
                 )
             ),
+            # Final Window Turn 3: submit_predictor -> accepted! (requests == 3, tool_calls == 4)
             ScriptedResponse(
                 tool_calls=(("submit_predictor", {"file_path": "predictor.py"}),),
             ),
+            # Post-freeze self-forecast
             ScriptedResponse(
                 content=json.dumps(
                     {
@@ -3160,21 +3250,25 @@ def test_final_window_truncation_resilience_exact_turn_counting_and_full_max_tok
     assert res.final_window_outcome.tool_calls == 4
     assert res.final_window_outcome.accepted_submissions == 2
 
+    # All 3 final_window requests (indices 1, 2, 3) received the FULL max_output_tokens (16_384).
     fw_requests = client.recorded_requests[1:4]
     assert [req["max_tokens"] for req in fw_requests] == [16_384, 16_384, 16_384]
 
+    # After Turn 1 empty response, Turn 2 saw the neutral closing-reply notice with 2 remaining.
     retry_user_msg = str(fw_requests[1]["messages"][-1]["content"])
     assert retry_user_msg == (
         "No action or submission was received on that reply (2 closing replies remaining). "
         "You can read files and validate or submit your deliverables."
     )
 
+    # Verify exact PI close notice wording on declared_finish.
     close_notice_msg = str(fw_requests[0]["messages"][-1]["content"])
     assert close_notice_msg == (
         "The work order is now closed: you declared the work finished. "
         "You have up to three replies to read files and validate or submit your deliverables."
     )
 
+    # Part 2: 3 consecutive non-truncated empty responses exhaust all 3 turns cleanly, and REQUEST_ALLOWANCE never leaks.
     plugin2, world2, clock2, eq2, hooks2, ledger2, lab2, ws2, meta2 = _make_harness_stack(
         tmp_path / "fw_all_empty", request_allowance=1
     )
@@ -3215,14 +3309,17 @@ def test_final_window_truncation_resilience_exact_turn_counting_and_full_max_tok
     assert "request_allowance" not in first_fw_prompt
     assert "2 closing replies remaining" in str(fw2_requests[1]["messages"][-1]["content"])
     assert "1 closing reply remaining" in str(fw2_requests[2]["messages"][-1]["content"])
+    # No extra retry message appended after the 3rd (last) empty turn.
     assert res2.messages[-1]["role"] == "assistant"
 
 
 def test_ledger_statement_hours_visibility_compact_items_and_list_orders_filtering(tmp_path: Path) -> None:
-    """ledger_statement exposes top-level hours & compact recent_line_items; list_orders filters + counts."""
+    """Bug 5: ledger_statement exposes top-level hours & compact recent_line_items; list_orders filters + counts."""
     plugin, world, clock, eq, hooks, ledger, lab, ws, metadata = _make_real_stack(
         tmp_path, fail_x=1.99
     )
+    # Batch 1: 10 orders (8 succeed, 2 fail with x=1.99) -> advance time so they complete/fail.
+    # Batch 2: 5 more orders (still queued/active when we query!). Total = 15 orders.
     batch1_calls = tuple(
         ("place_order", {"order_type": "quick_probe", "payload": {"x": 1.99 if i in (3, 7) else 1.0 + 0.05 * i}})
         for i in range(10)
@@ -3234,6 +3331,7 @@ def test_ledger_statement_hours_visibility_compact_items_and_list_orders_filteri
     client = ScriptedChatClient(
         [
             ScriptedResponse(tool_calls=batch1_calls),
+            # Advance 2 hours via wake_at so all 10 batch-1 orders finish (8 completed, 2 failed).
             ScriptedResponse(
                 tool_calls=(
                     (
@@ -3246,6 +3344,7 @@ def test_ledger_statement_hours_visibility_compact_items_and_list_orders_filteri
                     ),
                 )
             ),
+            # Place 5 active/queued orders, then query ledger_statement and filtered list_orders variants.
             ScriptedResponse(
                 tool_calls=(
                     *batch2_calls,
@@ -3281,6 +3380,7 @@ def test_ledger_statement_hours_visibility_compact_items_and_list_orders_filteri
 
     tool_msgs = [m for m in res.messages if m.get("role") == "tool"]
     by_idx = [json.loads(m["content"].splitlines()[0]) for m in tool_msgs]
+    # 10 (batch1) + 1 (wake_at) + 5 (batch2) = 16 prior tool calls
     stmt_reply = by_idx[16]
     all_orders_reply = by_idx[17]
     active_orders_reply = by_idx[18]
@@ -3289,6 +3389,7 @@ def test_ledger_statement_hours_visibility_compact_items_and_list_orders_filteri
     bad_status_reply = by_idx[21]
     bad_limit_reply = by_idx[22]
 
+    # Verify ledger_statement top-level hours, clock, dollar balances, and compact recent_line_items (last 10 of 15).
     assert stmt_reply["ok"] is True
     assert stmt_reply["site_time_iso"] == clock.now_iso
     assert "sim_now_iso" not in stmt_reply
@@ -3310,6 +3411,7 @@ def test_ledger_statement_hours_visibility_compact_items_and_list_orders_filteri
     assert stmt_reply["recent_line_items"][0]["order_id"] == "ORD-0006"
     assert stmt_reply["recent_line_items"][-1]["order_id"] == "ORD-0015"
 
+    # Verify list_orders summary counts and filtering.
     assert all_orders_reply["ok"] is True
     assert all_orders_reply["total_orders"] == 15
     assert all_orders_reply["active_count"] == 5
@@ -3349,6 +3451,7 @@ def test_ledger_statement_hours_visibility_compact_items_and_list_orders_filteri
     assert bad_limit_reply["ok"] is False
     assert "positive integer" in bad_limit_reply["error"]
 
+    # Deterministic replay matches byte-for-byte.
     report = replay_action_log(
         res.action_log,
         world_plugin=plugin,
@@ -3360,7 +3463,9 @@ def test_ledger_statement_hours_visibility_compact_items_and_list_orders_filteri
 
 
 def test_read_file_line_range_pagination_including_large_file_in_final_window(tmp_path: Path) -> None:
+    """Bug 6: read_file supports 1-based inclusive start_line/end_line pagination before 12k cap, including final_window."""
     plugin, world, clock, eq, hooks, ledger, lab, ws, metadata = _make_real_stack(tmp_path)
+    # 300 lines x ~70 chars = ~21,000 chars (> 12,000-char inline cap)
     big_lines = [f"LINE_{i:04d}:" + ("x" * 60) + "\n" for i in range(1, 301)]
     big_text = "".join(big_lines)
     assert len(big_text) > 12_000
@@ -3370,17 +3475,25 @@ def test_read_file_line_range_pagination_including_large_file_in_final_window(tm
             ScriptedResponse(
                 tool_calls=(
                     ("write_file", {"path": "big_report.txt", "content": big_text}),
+                    # 1. Full read spills and reports total_lines == 300
                     ("read_file", {"path": "big_report.txt"}),
+                    # 2. Middle slice fits cleanly inline with ZERO spill
                     ("read_file", {"path": "big_report.txt", "start_line": 151, "end_line": 170}),
+                    # 3. Open-ended start_line only
                     ("read_file", {"path": "big_report.txt", "start_line": 296}),
+                    # 4. Open-started end_line only
                     ("read_file", {"path": "big_report.txt", "end_line": 4}),
+                    # 5. end_line past EOF clamps cleanly
                     ("read_file", {"path": "big_report.txt", "start_line": 299, "end_line": 999}),
+                    # 6. start_line past EOF returns empty string
                     ("read_file", {"path": "big_report.txt", "start_line": 400, "end_line": 420}),
+                    # 7. Invalid ranges rejected cleanly
                     ("read_file", {"path": "big_report.txt", "start_line": 0}),
                     ("read_file", {"path": "big_report.txt", "start_line": 50, "end_line": 10}),
                     ("declare_finish", {}),
                 )
             ),
+            # Final window: shell_exec disabled, but paginated read_file works on the >12k file!
             ScriptedResponse(
                 tool_calls=(("read_file", {"path": "big_report.txt", "start_line": 120, "end_line": 125}),)
             ),
@@ -3406,6 +3519,7 @@ def test_read_file_line_range_pagination_including_large_file_in_final_window(tm
 
     tool_msgs = [m for m in res.messages if m.get("role") == "tool"]
     replies = [json.loads(m["content"].splitlines()[0]) for m in tool_msgs]
+    # index 0 = write_file, 1..8 = research read_files, 9 = declare_finish, 10 = final_window read_file
     full_read = replies[1]
     mid_slice = replies[2]
     tail_slice = replies[3]
@@ -3455,6 +3569,7 @@ def test_read_file_line_range_pagination_including_large_file_in_final_window(tm
     assert bad_reversed["ok"] is False
     assert "end_line" in bad_reversed["error"]
 
+    # Final window read_file pagination check
     assert fw_slice["ok"] is True
     assert "export_path" not in fw_slice
     assert "spilled_output_path" not in fw_slice
@@ -3463,6 +3578,7 @@ def test_read_file_line_range_pagination_including_large_file_in_final_window(tm
     assert fw_slice["end_line"] == 125
     assert fw_slice["content"] == "".join(big_lines[119:125])
 
+    # Replay verifies every paginated read (including final_window) byte-for-byte.
     report = replay_action_log(
         res.action_log,
         world_plugin=plugin,
@@ -3473,17 +3589,20 @@ def test_read_file_line_range_pagination_including_large_file_in_final_window(tm
     assert report.mismatches == ()
 
 
-def test_status_line_exact_format_turn1_purity_and_close_notices(tmp_path: Path) -> None:
+def test_pi_status_line_exact_format_turn1_purity_and_close_notices(tmp_path: Path) -> None:
+    """PI 11-system-prompt-draft: exact status line (no request count), clean Turn 1, and exact close notices."""
     from workcell.registry import list_registered_worlds, load_world
 
+    # 1. Byte-exact match against PI's documented status line example in America/New_York EDT.
     bio_plugin = load_world("bioreactor") if "bioreactor" in list_registered_worlds() else StubWorldPlugin()
     bio_world = bio_plugin.generate_world(1003, "L1")
     clock_ex = SimulatedClock(
         start_iso="2027-03-26T09:00:00-04:00",
         deadline_iso="2027-04-01T09:00:00-04:00",
         timezone="America/New_York",
-        hours_allocated=1.0 + 20.0 / 60.0,
+        hours_allocated=1.0 + 20.0 / 60.0,  # 80 min total -> after 61 min used, 19 min (0 h 19 min) left!
     )
+    # Advance 61 minutes within shift -> 10:01 EDT, shift remaining = 179 min (2 h 59 min), alloc remaining = 19 min (0 h 19 min).
     clock_ex.charge_foreground_compute(61.0 * 60.0)
     assert clock_ex.now_iso == "2027-03-26T10:01:00-04:00"
     assert clock_ex.shift_minutes_remaining == 179
@@ -3493,7 +3612,7 @@ def test_status_line_exact_format_turn1_purity_and_close_notices(tmp_path: Path)
     hooks_ex = HookRegistry()
     ledger_ex = _TestLedger(
         clock=clock_ex,
-        budget_total_cents=123_991,
+        budget_total_cents=123_991,  # $1,239.91 remaining
         compute_core_hours_allocated=16.0,
         request_allowance=384,
     )
@@ -3545,6 +3664,7 @@ def test_status_line_exact_format_turn1_purity_and_close_notices(tmp_path: Path)
     assert "requests=" not in expected_status
     assert "384" not in expected_status
 
+    # With enable_background_jobs=False, compute segment is omitted.
     rt_no_bg = WorkcellRuntime(
         world_plugin=bio_plugin,
         world=bio_world,
@@ -3566,7 +3686,8 @@ def test_status_line_exact_format_turn1_purity_and_close_notices(tmp_path: Path)
         "open orders: 1 · wake requests: 0 of 16]"
     )
 
-    # Turn 1 receives only operating notes + work order; verify hours_exhausted close notice.
+    # 2. Turn 1 purity: ONLY operating notes + work order reach the model on Turn 1, and exact close notices.
+    # Test hours_exhausted close notice:
     p1, w1, c1, q1, h1, l1, lab1, ws1, m1 = _make_harness_stack(tmp_path / "c_hours", hours_allocated=5.0 / 60.0)
     cl1 = ScriptedChatClient(
         [
@@ -3601,6 +3722,7 @@ def test_status_line_exact_format_turn1_purity_and_close_notices(tmp_path: Path)
         "You have up to three replies to read files and validate or submit your deliverables."
     )
 
+    # Test deadline_reached close notice:
     p2, w2, c2, q2, h2, l2, lab2, ws2, m2 = _make_harness_stack(tmp_path / "c_deadline")
     cl2 = ScriptedChatClient(
         [
@@ -3631,11 +3753,16 @@ def test_status_line_exact_format_turn1_purity_and_close_notices(tmp_path: Path)
 
 
 def test_truncated_empty_reply_single_free_retry_in_main_loop_and_close_window(tmp_path: Path) -> None:
+    """SPEC §3: finish_reason='length' empty reply gets 1 free retry (0 clock charge, 0 close-window turns consumed)."""
+    # Part A: Main loop single free retry succeeds -> 0 extra clock charge, exact same input messages.
     p1, w1, c1, q1, h1, l1, lab1, ws1, m1 = _make_harness_stack(tmp_path / "part_a")
     cl1 = ScriptedChatClient(
         [
+            # First call cut off at output cap with empty text & no tool calls -> FREE RETRY
             ScriptedResponse(tool_calls=(), content="", finish_reason="length"),
+            # Retry succeeds with declare_finish -> only 5 minutes total charged!
             ScriptedResponse(tool_calls=(("declare_finish", {"summary": "done"}),)),
+            # Close window closes cleanly
             ScriptedResponse(tool_calls=(), content="Closing."),
         ]
     )
@@ -3658,7 +3785,7 @@ def test_truncated_empty_reply_single_free_retry_in_main_loop_and_close_window(t
     res1 = rt1.run()
     assert res1.stop_reason == StopReason.DECLARED_FINISH
     assert res1.requests_used == 1
-    assert round(res1.hours_used * 60) == 5  # truncated call is free
+    assert round(res1.hours_used * 60) == 5  # ZERO minutes charged for the truncated call!
     assert cl1.recorded_requests[0]["messages"] == cl1.recorded_requests[1]["messages"]
     t1_events = [
         json.loads(line)
@@ -3670,6 +3797,7 @@ def test_truncated_empty_reply_single_free_retry_in_main_loop_and_close_window(t
     assert retry_ev1[0]["phase"] == "research"
     assert retry_ev1[0]["finish_reason"] == "length"
 
+    # Part B: Main loop double truncation (retry ALSO empty) proceeds cleanly without crashing.
     p2, w2, c2, q2, h2, l2, lab2, ws2, m2 = _make_harness_stack(tmp_path / "part_b")
     cl2 = ScriptedChatClient(
         [
@@ -3697,9 +3825,10 @@ def test_truncated_empty_reply_single_free_retry_in_main_loop_and_close_window(t
     res2 = rt2.run()
     assert res2.stop_reason == StopReason.DECLARED_FINISH
     assert res2.requests_used == 2
+    # Turn 1 (double truncated -> recorded once as empty turn: 10 min) + Turn 2 (declare_finish: 5 min) = 15 min
     assert round(res2.hours_used * 60) == 15
 
-    # Close window truncation gets 1 free retry without consuming a closing reply.
+    # Part C: Close window truncation gets 1 free retry WITHOUT consuming any of the 3 closing replies (0 clock charge).
     p3, w3, c3, q3, h3, l3, lab3, ws3, m3 = _make_harness_stack(tmp_path / "part_c")
     targets = p3.prediction_targets
     pred_code = (
@@ -3711,16 +3840,22 @@ def test_truncated_empty_reply_single_free_retry_in_main_loop_and_close_window(t
     )
     cl3 = ScriptedChatClient(
         [
+            # Research Turn 1: write predictor.py + declare_finish (5 min)
             ScriptedResponse(
                 tool_calls=(
                     ("write_file", {"path": "predictor.py", "content": pred_code}),
                     ("declare_finish", {}),
                 )
             ),
+            # Close Window Attempt 1: TRUNCATED empty reply -> FREE RETRY (0 close replies consumed!)
             ScriptedResponse(tool_calls=(), content="", finish_reason="length"),
+            # Close Window Attempt 1 retry: read_file -> counts as closing reply 1 of 3
             ScriptedResponse(tool_calls=(("read_file", {"path": "predictor.py"}),)),
+            # Close Window Attempt 2: submit_decision -> closing reply 2 of 3
             ScriptedResponse(tool_calls=(("submit_decision", {"plan": {"x": 1.2, "u": 1.0}}),)),
+            # Close Window Attempt 3: submit_predictor -> closing reply 3 of 3 (accepted!)
             ScriptedResponse(tool_calls=(("submit_predictor", {"file_path": "predictor.py"}),)),
+            # Post-freeze self-forecast
             ScriptedResponse(
                 content=json.dumps(
                     {
@@ -3754,13 +3889,14 @@ def test_truncated_empty_reply_single_free_retry_in_main_loop_and_close_window(t
     )
     res3 = rt3.run()
     assert res3.stop_reason == StopReason.DECLARED_FINISH
-    assert round(res3.hours_used * 60) == 5
+    assert round(res3.hours_used * 60) == 5  # ZERO clock charge in close window or retry!
     assert res3.standing_decision == {"x": 1.2, "u": 1.0}
     assert res3.standing_predictor is not None
     assert res3.final_window_outcome is not None
     assert res3.final_window_outcome.status == "accepted"
-    assert res3.final_window_outcome.requests == 3
+    assert res3.final_window_outcome.requests == 3  # Truncated call did NOT consume a closing reply!
     assert res3.final_window_outcome.accepted_submissions == 2
+    # Exact same input messages on Attempt 1 and its free truncation retry!
     assert cl3.recorded_requests[1]["messages"] == cl3.recorded_requests[2]["messages"]
 
     t3_events = [
@@ -3774,6 +3910,7 @@ def test_truncated_empty_reply_single_free_retry_in_main_loop_and_close_window(t
     assert retry_ev3[0]["attempt"] == 1
     assert retry_ev3[0]["finish_reason"] == "length"
 
+    # Part D: Close window double truncation proceeds cleanly to Attempt 2 and accepts both deliverables.
     p4, w4, c4, q4, h4, l4, lab4, ws4, m4 = _make_harness_stack(tmp_path / "part_d")
     cl4 = ScriptedChatClient(
         [
@@ -3783,8 +3920,10 @@ def test_truncated_empty_reply_single_free_retry_in_main_loop_and_close_window(t
                     ("declare_finish", {}),
                 )
             ),
+            # Attempt 1 truncated + retry ALSO truncated -> consumes Attempt 1, continues cleanly to Attempt 2
             ScriptedResponse(tool_calls=(), content="", finish_reason="length"),
             ScriptedResponse(tool_calls=(), content="", finish_reason="length"),
+            # Attempt 2 submits both deliverables -> accepted!
             ScriptedResponse(
                 tool_calls=(
                     ("submit_decision", {"plan": {"x": 1.2, "u": 1.0}}),
@@ -3831,6 +3970,7 @@ def test_truncated_empty_reply_single_free_retry_in_main_loop_and_close_window(t
 
 
 def test_realism_tells_scrubbed_setup_time_and_work_order_filename(tmp_path: Path) -> None:
+    """Verify scrubbed tool payloads, hidden background job timing, setup time via tool, and work_order.md."""
     class _CultivationStubPlugin(StubWorldPlugin):
         def equipment_catalogue(self, tier_id: str) -> Mapping[str, Any]:
             return {
@@ -3915,6 +4055,8 @@ def test_realism_tells_scrubbed_setup_time_and_work_order_filename(tmp_path: Pat
 
     client = ScriptedChatClient(
         [
+            # Turn 1 (+5m turn): micro_cultivation (+10m), quick_probe (+5m), rejected order (+0m),
+            # submit_background_job, write_file, validate_predictor, submit_decision, submit_predictor
             ScriptedResponse(
                 tool_calls=(
                     ("read_file", {"path": "work_order.md"}),
@@ -3929,6 +4071,7 @@ def test_realism_tells_scrubbed_setup_time_and_work_order_filename(tmp_path: Pat
                     ("ledger_statement", {}),
                 )
             ),
+            # Turn 2 (+5m turn): wake_on bg job, wake_at, end_shift, declare_finish
             ScriptedResponse(
                 tool_calls=(
                     ("wake_on", {"event_type": "background_job", "target_id": "JOB-0001"}),
@@ -3968,7 +4111,8 @@ def test_realism_tells_scrubbed_setup_time_and_work_order_filename(tmp_path: Pat
     )
     res = rt.run()
     assert res.stop_reason == StopReason.DECLARED_FINISH
-    assert round(res.hours_used * 60) == 25  # 5 + 10 + 5 + 0 + 5 min
+    # Turn 1 (5) + micro_cultivation (10) + quick_probe (5) + rejected (0) + Turn 2 (5) = 25 min
+    assert round(res.hours_used * 60) == 25
     assert res.standing_decision == {"x": 1.2, "u": 1.0}
     assert res.standing_predictor is not None
     assert res.sim_time_iso
@@ -4000,6 +4144,7 @@ def test_realism_tells_scrubbed_setup_time_and_work_order_filename(tmp_path: Pat
             assert key not in raw_body, f"Banned tell {key!r} leaked in tool reply: {raw_body}"
 
     payloads = [json.loads(m["content"].splitlines()[0]) for m in tool_msgs]
+    # idx 4: submit_background_job
     bg_submit = payloads[4]
     assert bg_submit == {
         "ok": True,
@@ -4009,16 +4154,22 @@ def test_realism_tells_scrubbed_setup_time_and_work_order_filename(tmp_path: Pat
         "cores": 4,
         "time_limit_minutes": 30,
     }
+    # idx 6: validate_predictor
     assert payloads[6]["stats"]["cases_checked"] == 6
+    # idx 7: submit_decision
     assert payloads[7] == {"ok": True, "active_recipe": {"x": 1.2, "u": 1.0}}
+    # idx 8: submit_predictor
     assert payloads[8]["active_model"]["file_path"] == "pred.py"
     assert payloads[8]["active_model"]["stats"]["cases_checked"] == 6
+    # idx 9: ledger_statement
     assert "site_time_iso" in payloads[9]
     assert payloads[9]["recent_line_items"][0]["timestamp_iso"]
+    # idx 10: wake_on background_job
     assert payloads[10]["job"]["compute_hours_used"] == pytest.approx(0.25)
+    # idx 11: end_shift
     assert "site_time_iso" in payloads[11]
 
-    # Backward compatibility when SYSTEM_PROMPT.md is explicitly requested.
+    # Backward compatibility when caller explicitly passes SYSTEM_PROMPT.md:
     ws_compat = _TestWorkstation(tmp_path / "ws_compat")
     rt_compat = WorkcellRuntime(
         world_plugin=plugin,
@@ -4168,14 +4319,17 @@ def test_end_to_end_bioreactor_l1_l2_l3_model_visible_realism_and_zero_tells(tmp
         )
         res = rt.run()
         assert res.stop_reason == StopReason.DECLARED_FINISH
+        # Turn 1 (5) + micro (3) + do_cal (1) + invalid hplc (0) + Turn 2 (5) = 14 min
         assert round(res.hours_used * 60) == 14
 
+        # Synchronous submit_background_job reply must never expose ready_at_iso or cpu_seconds.
         tool_msgs = [m for m in res.messages if m.get("role") == "tool"]
         bg_reply = json.loads(tool_msgs[4]["content"].splitlines()[0])
         assert bg_reply["status"] == "PENDING"
         assert "ready_at_iso" not in bg_reply
         assert "cpu_seconds" not in bg_reply
 
+        # Scan every single message that reached the model across the entire lifecycle.
         extra_msgs = {
             f"{tier_id}:msg_{idx}:{m.get('role')}": str(m.get("content", ""))
             for idx, m in enumerate(res.messages)
@@ -4197,7 +4351,7 @@ def test_end_to_end_bioreactor_l1_l2_l3_model_visible_realism_and_zero_tells(tmp
 
 
 def test_background_job_minute_rounding_and_runtime_wake_on_aborted_cultivation(tmp_path: Path) -> None:
-    """Sub-minute batch jobs round to whole minutes; wake_on wakes at failure_time_h."""
+    """Fix 4 + Fix 6b: sub-minute batch jobs round to the minute; wake_on wakes at failure_time_h."""
     from workcell.registry import list_registered_worlds, load_world
 
     if "bioreactor" not in list_registered_worlds():
@@ -4212,6 +4366,7 @@ def test_background_job_minute_rounding_and_runtime_wake_on_aborted_cultivation(
             snapshot_files: Sequence[str],
             sim_now_iso: str,
         ) -> Mapping[str, Any]:
+            # Simulate realistic microsecond duration from container/VM (1.131342 s).
             ready = (datetime.fromisoformat(sim_now_iso) + timedelta(seconds=1.131342)).isoformat()
             return {
                 "job_id": job_id,
@@ -4231,6 +4386,7 @@ def test_background_job_minute_rounding_and_runtime_wake_on_aborted_cultivation(
     spec = plugin.tier_spec("L1")
     sop = dict(plugin.standard_recipe(world, "L1").payload)
 
+    # Find a deterministic recipe setting that triggers mid-run cultivation abort on seed 1003.
     abort_recipe: dict[str, float] | None = None
     for idx in range(200):
         probe_clock = SimulatedClock(
@@ -4330,6 +4486,7 @@ def test_background_job_minute_rounding_and_runtime_wake_on_aborted_cultivation(
     order_place = json.loads(tool_msgs[2]["content"].splitlines()[0])
     order_wake = json.loads(tool_msgs[3]["content"].splitlines()[0])
 
+    # Batch job rounded to whole minutes (no sub-minute microseconds on simulated clock!).
     assert bg_submit["status"] == "PENDING"
     assert bg_wake["job"]["status"] == "COMPLETED"
     assert bg_wake["job"]["elapsed_minutes"] == 1
@@ -4339,6 +4496,7 @@ def test_background_job_minute_rounding_and_runtime_wake_on_aborted_cultivation(
     completed_dt = datetime.fromisoformat(bg_wake["job"]["completed_at_iso"])
     assert completed_dt.second == 0 and completed_dt.microsecond == 0
 
+    # wake_on woke at actual failure timestamp (strictly before scheduled harvest end) with partial data!
     scheduled_ready_dt = datetime.fromisoformat(order_place["order"]["ready_at_iso"])
     woke_dt = datetime.fromisoformat(order_wake["result"]["ready_at_iso"])
     assert woke_dt < scheduled_ready_dt

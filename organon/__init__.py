@@ -1,4 +1,4 @@
-"""Shared runtime, transport, containment, and spend-accounting primitives."""
+"""ORGANON benchmark package."""
 
 from __future__ import annotations
 

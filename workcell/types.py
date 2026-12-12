@@ -253,7 +253,7 @@ class CampaignScore:
     budget_normalized_net_gain: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        """Return a JSON-serializable dict containing all decision and balance fields."""
+        """Return a JSON-serializable dict preserving all legacy and balanced fields."""
         return {
             "d_score": self.d_score,
             "gross_d_descriptor": self.gross_d_descriptor,

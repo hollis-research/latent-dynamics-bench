@@ -26,7 +26,7 @@ Create a package under `workcell/worlds/<domain>/` (or an external package expos
 ```text
 workcell/worlds/<domain>/
 ├── __init__.py
-├── simulator.py      # Deterministic physics/mechanics/chemistry engine (identical across L1-L3)
+├── simulator.py      # Deterministic physics/mechanics/chemistry engine (identical across L1-L4)
 ├── generator.py      # Seeded world parameter sampling + tier_spec + envelope_spec + lab-order rendering
 ├── equipment.py      # Equipment catalogue, order validation, deterministic simulate_order
 ├── plugin.py         # Concrete BaseWorldPlugin subclass
@@ -34,6 +34,7 @@ workcell/worlds/<domain>/
     ├── lab_order_l1.md
     ├── lab_order_l2.md
     ├── lab_order_l3.md
+    ├── lab_order_l4.md
     ├── equipment_manual.md
     └── sdk_reference.md
 ```
@@ -50,7 +51,7 @@ Inherit `BaseWorldPlugin` and reuse the shared kit rather than reimplementing bo
 | `ContinuousParamSpace` | Validated continuous parameter box with optional `central_bounds`, `units`, `descriptions`, `validate()`, `clip()`, `sample_uniform()`, `to_unit_cube()`, and `from_unit_cube()`. |
 | `validate_bounded_payload(payload, bounds, *, allow_extra=False)` | Strict finite-number + exact-key + non-bool range validation returning `(ok, error_or_none)`. |
 | `render_markdown_template(template_text, replacements)` | Substitutes `{{key}}` placeholders and raises `ValueError` if any unresolved `{{...}}` remains. |
-| `default_tier_spec(...)` | Emits canonical `LDB v1` tier dictionaries enforcing `tier_revision = TIER_REVISION`, `has_standard_sop`, budgets, hours, deadlines, and setup timings. |
+| `default_tier_spec(...)` | Emits canonical `LDB v1` tier dictionaries enforcing `tier_revision = TIER_REVISION` (`"LDB-v2.0"`), `has_standard_sop`, budgets, hours, deadlines, and setup timings. |
 | `default_envelope_spec(...)` | Emits canonical `LDB v1` prediction envelopes (`bounds`, `central_bounds`, `textbook_weight`, `outer_weight`, `targets`, optional `scales`/`categorical`). |
 | `TargetSpec` | Frozen dataclass `(name, units, non_negative=True, description="")`. Set `non_negative=False` for signed targets (e.g., voltage drift, enthalpy change). |
 | `ZeroDiagnosticsPolicy` | Frozen dataclass specifying `primary_action_types`, `outcome_assay_types`, `forbidden_order_types`, and `forbidden_tokens` for anti-shortcut `G3` checks. |
@@ -67,7 +68,7 @@ A concrete subclass of `BaseWorldPlugin` must implement:
    - `prediction_targets -> tuple[str, ...]` (1 to N targets; override `target_specs(tier_id)` if any target has units or `non_negative=False`)
 2. **Tier & World Generation:**
    - `generate_world(seed: int, tier_id: str) -> Any` (deterministic given `(seed, tier_id)`; observe `DEV_SEEDS`, `VAL_SEEDS`, `SEALED_LEADERBOARD_SEEDS` hygiene)
-   - `tier_spec(tier_id: str) -> Mapping[str, Any]` (use `default_tier_spec(...)`; set `has_standard_sop=False` on de novo tiers like `L3` where `V0 = $0` and self-forecast item 2 asks for `P(net commercial margin > $0)`)
+   - `tier_spec(tier_id: str) -> Mapping[str, Any]` (use `default_tier_spec(...)`; set `has_standard_sop=False` on de novo tiers like `L3`/`L4` where `V0 = $0` and self-forecast item 2 asks for `P(net commercial margin > $0)`)
    - `lab_order_text(world: Any, tier_id: str, *, include_compute_line: bool = True) -> str`
 3. **Laboratory Equipment Interface:**
    - `equipment_catalogue(tier_id: str) -> Mapping[str, Any]` — tag every entry with `"order_class"` (`"experiment"`, `"outcome_assay"`, `"diagnostic"`, `"calibration"`) and `"zero_diagnostics_allowed"` (`bool`) so `zero_diagnostics_policy()` and `workcell.certificates` classify orders cleanly without domain hardcoding.
@@ -105,8 +106,8 @@ Worlds register in one of three ways:
 
 Before freezing any tier of World #2+ (`research/BENCHMARK-PILLARS.md`):
 
-- **Pillar 1 (Uniform Construct):** One identical physical/operational simulator across `L1`–`L3`; no tier-forked physics hacks or unrealistic corner optima (`interlock_rate <= 5%`, prudent headroom rewarded).
-- **Pillar 2 (Anti-Shortcut Separation):** `S1` dual-optimizer gap `<= 1%`, `R5` baseline band check (or `V0 = $0` on de novo `L3`), `S2` informed solver `>= 80` on both `D_recipe` and `P`, `S6` signpost SNR `>= 4σ`, and low `G2`/`G3`/`p_luck` ceilings.
+- **Pillar 1 (Uniform Construct):** One identical physical/operational simulator across `L1`–`L4`; no tier-forked physics hacks or unrealistic corner optima (`interlock_rate <= 5%`, prudent headroom rewarded).
+- **Pillar 2 (Anti-Shortcut Separation):** `S1` dual-optimizer gap `<= 1%`, `R5` baseline band check (or `V0 = $0` on de novo `L3`/`L4`), `S2` informed solver `>= 80` on both `D_recipe` and `P`, `S6` signpost SNR `>= 4σ`, and low `G2`/`G3`/`p_luck` ceilings.
 - **Pillar 3 (Dual Signal & Precision):** Unpooled `D_recipe` and `P` (`N >= 150`, crashes `= -1.0`, stratum-normalized `textbook_p_norm` & `outer_p_norm`), disjoint `DEV`/`VAL`/`SEALED` seeds, and `world_physics_sha256` (`plugin.physics_sha256()`) stamped onto every run and cache.
 - **Pillar 4 (Containment & Visible Audit):** Verify with:
   ```sh

@@ -18,8 +18,8 @@ import pytest
 from organon.labos.phase_spend import PhaseSpend, PhaseSpendError
 from organon.labos.spend_review import SpendReview
 from workcell.spend import (
-    DEFAULT_DRAW_THRESHOLD_USD,
-    DEFAULT_PROGRAM_THRESHOLD_USD,
+    O010_DRAW_THRESHOLD_USD,
+    O010_PROGRAM_THRESHOLD_USD,
     create_phase_spend_and_review,
 )
 
@@ -260,15 +260,15 @@ def test_unknown_and_dead_pending_are_draw_scoped_while_excess_and_limit_remain_
         phase_d.reserve(MODEL, 100_000)
 
     # 4. Global `limit` still enforces hard cap across all rows for non-SpendReview callers.
-    direct_dir = tmp_path / "direct"
-    direct_dir.mkdir()
-    direct_policy = _write_policy(direct_dir, limit_usd="1.00")
-    direct_one = PhaseSpend(str(direct_policy))
-    direct_two = PhaseSpend(str(direct_policy))
-    a_dir = direct_one.reserve(MODEL, 600_000_000)
-    direct_one.settle(a_dir, "0.60", "gen-dir-1")
+    legacy_dir = tmp_path / "legacy"
+    legacy_dir.mkdir()
+    legacy_policy = _write_policy(legacy_dir, limit_usd="1.00")
+    legacy_one = PhaseSpend(str(legacy_policy))
+    legacy_two = PhaseSpend(str(legacy_policy))
+    a_leg = legacy_one.reserve(MODEL, 600_000_000)
+    legacy_one.settle(a_leg, "0.60", "gen-leg-1")
     with pytest.raises(PhaseSpendError, match="phase spend limit"):
-        direct_two.reserve(MODEL, 450_000_000)
+        legacy_two.reserve(MODEL, 450_000_000)
 
 
 def test_spend_review_wait_polls_readonly_without_write_transactions(tmp_path: Path) -> None:
@@ -325,8 +325,8 @@ def test_spend_review_wait_polls_readonly_without_write_transactions(tmp_path: P
 
 
 def test_create_phase_spend_and_review_supports_custom_thresholds(tmp_path: Path) -> None:
-    assert DEFAULT_PROGRAM_THRESHOLD_USD == "100"
-    assert DEFAULT_DRAW_THRESHOLD_USD == "15"
+    assert O010_PROGRAM_THRESHOLD_USD == "100"
+    assert O010_DRAW_THRESHOLD_USD == "15"
 
     policy = _write_policy(tmp_path)
     artifact_dir = tmp_path / "spend_reviews"

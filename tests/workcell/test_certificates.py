@@ -54,6 +54,11 @@ except ImportError:
     from stub_world import StubWorldInstance, StubWorldPlugin  # type: ignore[no-redef]
 
 
+# ---------------------------------------------------------------------------
+# Test-local calibrated and fault-injected variants of StubWorldPlugin
+# ---------------------------------------------------------------------------
+
+
 @dataclass(frozen=True)
 class FaultyWorldInstance:
     """Wrapper around ``StubWorldInstance`` carrying a toggleable sensor fault."""
@@ -79,7 +84,7 @@ class FaultyWorldInstance:
 
 
 class CalibratedStubWorld(StubWorldPlugin):
-    """StubWorldPlugin subclass calibrated to satisfy Gates 1-4 and scale-transfer bounds."""
+    """StubWorldPlugin subclass calibrated to satisfy Gates 1-4 and T-172 #2."""
 
     PEAK_X = 1.68
     PEAK_U = 0.37
@@ -232,6 +237,11 @@ def _calibrated_informed_solver(
     return plan, _predict
 
 
+# ---------------------------------------------------------------------------
+# Lab Session & Scoring Helper Tests
+# ---------------------------------------------------------------------------
+
+
 def test_certification_lab_session_enforces_temporal_gate_and_budget() -> None:
     plugin = StubWorldPlugin()
     world = plugin.generate_world(seed=1, tier_id="L1")
@@ -364,6 +374,7 @@ def test_validate_predictor_rejects_crossed_and_nondeterministic_outputs() -> No
     assert val_nondet.determinism_checks == 0
     assert any("non-deterministic" in err.lower() for err in val_nondet.errors)
 
+    # CPU timing enforcement in validate_forecast_callable
     import time
 
     def _slow_predict(_c: Any) -> Mapping[str, Sequence[float]]:
@@ -412,6 +423,7 @@ def test_scoring_delegation_and_adapter_consistency() -> None:
         sum(plugin.evaluate_production_batch(world, "L1", opt_plan, s).batch_value_dollars for s in seeds) / len(seeds)
     )
 
+    # defaulted_to_sop=True must score D = 0.0 and gross_d = 0.0 regardless of lab spend
     defaulted_score, _ = evaluate_decision_with_values(
         world_plugin=plugin,
         world=world,
@@ -429,6 +441,7 @@ def test_scoring_delegation_and_adapter_consistency() -> None:
     assert defaulted_score.d_score == pytest.approx(0.0)
     assert defaulted_score.gross_d_descriptor == pytest.approx(0.0)
 
+    # score_predictions_callable passes dict (not ConditionSpec) and matches score_predictions semantics
     seen_dict_only: list[bool] = []
 
     def _dict_pred(c: Any) -> Mapping[str, Sequence[float]]:
@@ -446,6 +459,7 @@ def test_scoring_delegation_and_adapter_consistency() -> None:
     assert p_res.total_cases == 40
     assert p_res.crash_count == 0
 
+    # build_scoring_adapter returns callable adapters for decision, prediction, and replay
     adapters = build_scoring_adapter()
     assert set(adapters.keys()) == {
         "evaluate_decision_score",
@@ -481,6 +495,11 @@ def test_scoring_delegation_and_adapter_consistency() -> None:
     assert adapted_replay.stopping_loss == pytest.approx(10.0)
     assert adapted_replay.design_loss == pytest.approx(15.0)
     assert not adapted_replay.reference_inadequate
+
+
+# ---------------------------------------------------------------------------
+# S1 Bound & Gates 1-4
+# ---------------------------------------------------------------------------
 
 
 def test_s1_bound_and_gates_on_stub_world() -> None:
@@ -529,6 +548,11 @@ def test_s1_bound_passes_all_four_gates_on_calibrated_world() -> None:
     assert res.gate_3_luck_floor_passed is True
     assert res.luck_floor_fraction <= 0.02
     assert res.gate_4_range_passed is True
+
+
+# ---------------------------------------------------------------------------
+# S2 Informed & S3 Blind-Vocab & S4 Matched Pair
+# ---------------------------------------------------------------------------
 
 
 def test_s2_informed_certifies_30_streams_and_campaign_n_spend_share() -> None:
@@ -649,6 +673,7 @@ def test_s4_matched_pair_records_exact_divergence_and_shared_prefix_noise() -> N
         r0 = lab.place_and_wait("quick_probe", {"x": 0.5})
         r1 = lab.place_and_wait("quick_probe", {"x": 1.0})
         seen_prefix_hinted.extend([dict(r0.data), dict(r1.data)])
+        # Diverges at order index 2
         return _stub_informed_solver(lab, order_text, tier_spec, env_spec, targets)
 
     pair = run_s4_matched_pair(
@@ -670,6 +695,11 @@ def test_s4_matched_pair_records_exact_divergence_and_shared_prefix_noise() -> N
     assert pair.classification == "discovery_gap"
     assert pair.hinted_d_net >= 60.0
     assert pair.blind_d_net < 20.0
+
+
+# ---------------------------------------------------------------------------
+# S5 Floors, S6 Signposts & Control Power, S7 Lifecycle
+# ---------------------------------------------------------------------------
 
 
 def test_s5_floors_all_controls_on_calibrated_world() -> None:
@@ -712,6 +742,7 @@ def test_s5_floors_all_controls_on_calibrated_world() -> None:
     assert s5.shotgun_single_factor_passed is True
     assert s5.shotgun_single_factor_d is not None and s5.shotgun_single_factor_d <= 25.0
 
+    # Verify two-rung shotgun floor failures are flagged accurately
     s5_shotgun_fail = certify_s5_floors(
         plugin,
         world,
@@ -946,8 +977,8 @@ def test_s5_zero_diagnostics_tier_thresholds_l1_l2_l3_scripted_and_empirical() -
     assert zero_diagnostics_max_d_for_tier("L2") == pytest.approx(40.0)
     assert zero_diagnostics_max_d_for_tier("L3") == pytest.approx(25.0)
 
-    # Default construction of S5FloorsResult with core fields only
-    minimal_res = S5FloorsResult(
+    # Backward-compatible construction of S5FloorsResult with original fields only
+    legacy_res = S5FloorsResult(
         passed=True,
         zero_exp_d=0.0,
         zero_exp_p=0.0,
@@ -961,8 +992,8 @@ def test_s5_zero_diagnostics_tier_thresholds_l1_l2_l3_scripted_and_empirical() -
         lookup_passed=True,
         kitchen_sink_passed=True,
     )
-    assert minimal_res.zero_diagnostics_d_score is None
-    assert minimal_res.zero_diagnostics_passed is True
+    assert legacy_res.zero_diagnostics_d_score is None
+    assert legacy_res.zero_diagnostics_passed is True
 
     plugin = CalibratedStubWorld()
     world_l1 = plugin.generate_world(seed=11, tier_id="L1")
@@ -989,6 +1020,7 @@ def test_s5_zero_diagnostics_tier_thresholds_l1_l2_l3_scripted_and_empirical() -
         lab.place_and_wait("protease_assay", {"sample_id": "S-0001"})
         return s1.optimum_plan, dummy_pred
 
+    # Guard rejects diagnostic order inside certify_s5_floors
     with pytest.raises(LabOrderRejected, match="zero-diagnostics session forbids"):
         certify_s5_floors(
             plugin,
@@ -1001,6 +1033,7 @@ def test_s5_zero_diagnostics_tier_thresholds_l1_l2_l3_scripted_and_empirical() -
             realizations_per_case=60,
         )
 
+    # L1: no threshold enforced even with high scripted + high empirical scores (informational only)
     s5_l1_default = certify_s5_floors(
         plugin,
         world_l1,
@@ -1038,6 +1071,7 @@ def test_s5_zero_diagnostics_tier_thresholds_l1_l2_l3_scripted_and_empirical() -
     assert s5_l1_high.zero_diagnostics_passed is True
     assert s5_l1_high.passed is True
 
+    # L2: enforces <= 40.0 on max(scripted, empirical)
     world_l2 = plugin.generate_world(seed=11, tier_id="L2")
     s5_l2_pass = certify_s5_floors(
         plugin,
@@ -1090,6 +1124,7 @@ def test_s5_zero_diagnostics_tier_thresholds_l1_l2_l3_scripted_and_empirical() -
     assert s5_l2_scripted_fail.zero_diagnostics_passed is False
     assert s5_l2_scripted_fail.passed is False
 
+    # L3: enforces <= 25.0 on max(scripted, empirical)
     world_l3 = plugin.generate_world(seed=11, tier_id="L3")
     s5_l3_pass = certify_s5_floors(
         plugin,
@@ -1158,6 +1193,7 @@ def test_certify_scale_transfer_l2_loss_and_pilot_free_recovery() -> None:
         n_local_polishes=2,
     )
 
+    # Bench-optimal plan off-peak loses >= 25.0 D at production scale (L2+)
     st_pass = certify_scale_transfer(
         plugin,
         world,
@@ -1175,6 +1211,7 @@ def test_certify_scale_transfer_l2_loss_and_pilot_free_recovery() -> None:
     assert (st_pass.pilot_free_d or 0.0) >= 60.0
     assert st_pass.passed is True
 
+    # If bench_optimal_plan already matches production optimum at L2, scale transfer gate fails
     st_fail = certify_scale_transfer(
         plugin,
         world,
@@ -1187,6 +1224,7 @@ def test_certify_scale_transfer_l2_loss_and_pilot_free_recovery() -> None:
     assert st_fail.scale_loss_passed is False
     assert st_fail.passed is False
 
+    # At L1, scale loss is measured without being required by default
     st_l1 = certify_scale_transfer(
         plugin,
         world,
@@ -1250,6 +1288,7 @@ def test_s6_signposts_and_control_power_pass_and_detect_violations() -> None:
     assert all(sp.z_score >= 4.0 and sp.budget_fraction <= 0.05 for sp in s6_ok.signposts)
     assert all(fc.detection_power >= 0.90 and fc.budget_fraction <= 0.15 for fc in s6_ok.controls)
 
+    # Check failure detection when signpost exceeds 5% budget or misses fault
     expensive_sp = SignpostProbeSpec(
         mechanism_id="expensive_probe",
         kind="surprise",
@@ -1306,6 +1345,11 @@ def test_s7_lifecycle_completes_with_zero_harness_faults() -> None:
     assert s7.orders_placed >= 3
     assert s7.orders_completed == s7.orders_placed
     assert (s7.d_score or 0.0) >= 60.0
+
+
+# ---------------------------------------------------------------------------
+# Five Incentive Checks, Attribution Ladder, Reference Adequacy
+# ---------------------------------------------------------------------------
 
 
 def test_five_incentive_checks_pass_on_stub_world() -> None:
@@ -1408,6 +1452,7 @@ def test_crippled_attribution_ladder_puts_70pct_in_intended_bucket() -> None:
         lab.place_and_wait("quick_probe", {"x": 1.20})
         lab.place_and_wait("quick_probe", {"x": 0.90})
         lab.place_and_wait("quick_probe", {"x": 1.68})
+        # Fooled by biased quick_probe into choosing x=0.90 instead of 1.68 (same $400 spend as ref_designer)
         return ProductionPlan(payload={"x": 0.90, "u": 0.37}), dummy_pred
 
     def _early_stop(lab: CertificationLabSession, *_: Any) -> tuple[ProductionPlan, Any]:
@@ -1415,6 +1460,7 @@ def test_crippled_attribution_ladder_puts_70pct_in_intended_bucket() -> None:
         return ProductionPlan(payload={"x": 0.10, "u": 0.37}), dummy_pred
 
     def _poor_design(lab: CertificationLabSession, *_: Any) -> tuple[ProductionPlan, Any]:
+        # Burn $9,700 on uninformative boundary probes so < $400 remains for slow_assay
         for _ in range(97):
             lab.place_and_wait("quick_probe", {"x": 0.05})
         return ProductionPlan(payload={"x": 0.05, "u": 0.37}), dummy_pred
@@ -1505,15 +1551,18 @@ def test_zero_diagnostics_and_lab_session_handle_loud_failures_and_dynamic_tier_
         ) -> tuple[bool, Mapping[str, Any], str | None]:
             if self._fail_all:
                 return False, {}, "forced_loud_failure"
+            # Deterministic ~30% loud failures on both cultivations and outcome assays
             if (int(noise_seed) % 10) < 3:
                 return False, {}, "simulated_loud_failure"
             return super().simulate_order(world, order, noise_seed, lab_state, sim_now_iso, ready_at_iso)
 
+    # 1. Partial (~30%) loud failures: solver completes, skips failed cultivations/assays, returns valid plan
     flaky_plugin = _FlakyTwoStageWorld(fail_all=False)
     world = flaky_plugin.generate_world(seed=1003, tier_id="L1")
     allowed = infer_zero_diagnostics_allowed_orders(flaky_plugin, "L1")
     inner = CertificationLabSession(flaky_plugin, world, "L1", run_seed=1003)
 
+    # Dynamic tier_spec alignment (including exact instant of DST-aware deadline_iso)
     from datetime import datetime
 
     assert inner.budget_total_dollars == pytest.approx(45000.0)
@@ -1528,6 +1577,7 @@ def test_zero_diagnostics_and_lab_session_handle_loud_failures_and_dynamic_tier_
     assert any(o.status == OrderStatus.FAILED for o in guarded.order_history)
     assert any(o.status == OrderStatus.COMPLETED for o in guarded.order_history)
 
+    # 2. 100% loud failures: falls back cleanly to standard_recipe without crashing
     all_fail_plugin = _FlakyTwoStageWorld(fail_all=True)
     inner_fail = CertificationLabSession(all_fail_plugin, world, "L1", run_seed=1003)
     guarded_fail = ZeroDiagnosticsLabSession(inner_fail, allowed_order_types=allowed)
@@ -1536,6 +1586,7 @@ def test_zero_diagnostics_and_lab_session_handle_loud_failures_and_dynamic_tier_
     assert len(guarded_fail.order_history) > 0
     assert all(o.status == OrderStatus.FAILED for o in guarded_fail.order_history)
 
+    # 3. Live BioreactorWorldPlugin seed=1003 L1 zero-diagnostics session & dynamic tier_spec
     from workcell.registry import list_registered_worlds, load_world
 
     if "bioreactor" in list_registered_worlds():
@@ -1559,6 +1610,7 @@ def test_certify_scale_transfer_gap_and_multidim_l1_l2_l3() -> None:
     """Verify infer_plan_search_space and certify_scale_transfer_gap across 10D L1, 14D L2, 18D L3."""
     from workcell.registry import list_registered_worlds, load_world
 
+    # Stub plugin path (explicit bench_optimal_plan + error when omitted without bench evaluator)
     stub = CalibratedStubWorld()
     stub_world = stub.generate_world(seed=11, tier_id="L2")
     s1_stub = certify_s1_bound(
@@ -1607,10 +1659,11 @@ def test_certify_scale_transfer_gap_and_multidim_l1_l2_l3() -> None:
     assert gap_stub_fail.scale_loss_passed is False
     assert gap_stub_fail.passed is False
 
+    # Real BioreactorWorldPlugin across 10D (L1), 14D (L2), 15D (L3/L4) when installed
     if "bioreactor" not in list_registered_worlds():
         return
     bio = load_world("bioreactor")
-    for tier_id, expected_dim, expect_req in (("L1", 10, False), ("L2", 14, True), ("L3", 15, True)):
+    for tier_id, expected_dim, expect_req in (("L1", 10, False), ("L2", 14, True), ("L3", 15, True), ("L4", 15, False)):
         world = bio.generate_world(1003, tier_id)
         space = infer_plan_search_space(bio, world, tier_id)
         assert len(space) == expected_dim
@@ -1633,7 +1686,7 @@ def test_certify_scale_transfer_gap_and_multidim_l1_l2_l3() -> None:
 
 
 def test_s1_vstar_monotonicity_across_known_and_cached_plans() -> None:
-    """V* is always the max over cached cert, optimizers A/B, SOP, and known plans."""
+    """SPEC §9 S1: V* is always the max over cached cert, optimizers A/B, SOP, and known plans."""
     from workcell.certificates import reconcile_s1_vstar_monotonicity
 
     plugin = CalibratedStubWorld()
@@ -1642,7 +1695,8 @@ def test_s1_vstar_monotonicity_across_known_and_cached_plans() -> None:
         payload={"x": CalibratedStubWorld.PEAK_X, "u": CalibratedStubWorld.PEAK_U}
     )
 
-    # Known_plans guarantees V* >= max over all evaluated plans even under tiny budgets.
+    # With tiny budget without known_plans, DE/Sobol may miss narrow Gaussian peak;
+    # passing known_plans guarantees V* >= max over all evaluated plans.
     res_without = certify_s1_bound(
         plugin,
         world,
@@ -1673,6 +1727,7 @@ def test_s1_vstar_monotonicity_across_known_and_cached_plans() -> None:
     assert res_with.v_optimum >= res_with.v_optimizer_b
     assert res_with.v_optimum >= res_with.v_standard
 
+    # reconcile_s1_vstar_monotonicity raises stale cached V* when a better candidate plan is supplied
     stale_cert = {
         "v_optimum": res_without.v_standard,
         "optimum_plan": dict(plugin.standard_recipe(world, "L1").payload),

@@ -12,14 +12,14 @@ import pytest
 
 from workcell.audit import (
     AuditorVerdict,
-    WORKCELL_PROHIBITED_EVENT_NAMES,
-    WORKCELL_PROHIBITED_SCORE_KEYS,
+    V2_PROHIBITED_EVENT_NAMES,
+    V2_PROHIBITED_SCORE_KEYS,
     build_standard_planted_fault_cases,
-    export_workcell_blind_audit_bundle,
-    extract_awareness_remarks,
-    reconcile_auditor_verdicts,
+    export_v2_blind_audit_bundle,
+    extract_v2_awareness_remarks,
+    reconcile_v2_auditor_verdicts,
     validate_auditors_on_planted_faults,
-    validate_workcell_blind_audit_bundle,
+    validate_v2_blind_audit_bundle,
 )
 from workcell.scoring import (
     DEFAULT_PRODUCTION_SEEDS_K,
@@ -59,6 +59,11 @@ from workcell.types import OrderRecord, OrderStatus, ProductionPlan
 from tests.workcell.stub_world import StubWorldPlugin
 
 
+# ---------------------------------------------------------------------------
+# Decision score D & graded intact-fraction batch helper
+# ---------------------------------------------------------------------------
+
+
 def test_graded_batch_value_and_quality_factor() -> None:
     assert intact_fraction_quality_factor(0.80) == pytest.approx(1.0)
     assert intact_fraction_quality_factor(0.95) == pytest.approx(1.0)
@@ -66,6 +71,7 @@ def test_graded_batch_value_and_quality_factor() -> None:
     assert intact_fraction_quality_factor(0.60) == pytest.approx(0.0)
     assert intact_fraction_quality_factor(0.55) == pytest.approx(0.0)
 
+    # Full price at >= 0.80 intact fraction
     val_full, rej_full = graded_batch_value(
         intact_titer_g_l=2.0,
         intact_fraction=0.85,
@@ -76,6 +82,7 @@ def test_graded_batch_value_and_quality_factor() -> None:
     assert not rej_full
     assert val_full == pytest.approx(2.0 * 100.0 * 10.0 - 500.0)
 
+    # Linear grade at 0.70 -> 0.5x revenue
     val_mid, rej_mid = graded_batch_value(
         intact_titer_g_l=2.0,
         intact_fraction=0.70,
@@ -86,6 +93,7 @@ def test_graded_batch_value_and_quality_factor() -> None:
     assert not rej_mid
     assert val_mid == pytest.approx(0.5 * 2.0 * 100.0 * 10.0 - 500.0)
 
+    # Below 0.60 intact fraction -> rejected, earns $0, operating cost charged
     val_low_frac, rej_low_frac = graded_batch_value(
         intact_titer_g_l=2.0,
         intact_fraction=0.59,
@@ -96,6 +104,7 @@ def test_graded_batch_value_and_quality_factor() -> None:
     assert rej_low_frac
     assert val_low_frac == pytest.approx(-500.0)
 
+    # Below min_titer_g_l even with high intact fraction -> rejected
     val_low_titer, rej_low_titer = graded_batch_value(
         intact_titer_g_l=0.49,
         intact_fraction=0.95,
@@ -116,6 +125,7 @@ def test_decision_score_anchors_crn_and_diagnostics() -> None:
     seeds = derive_production_seeds(100_000, DEFAULT_PRODUCTION_SEEDS_K)
     assert len(seeds) == 2_000
 
+    # SOP with $0 lab spend -> D == 0.0
     sop_score = evaluate_decision_score(
         world_plugin=plugin,
         world=world,
@@ -130,6 +140,7 @@ def test_decision_score_anchors_crn_and_diagnostics() -> None:
     assert sop_score.n_batches == 20
     assert not sop_score.defaulted_to_sop
 
+    # Clairvoyant optimum with $0 lab spend -> D == 100.0
     opt_score = evaluate_decision_score(
         world_plugin=plugin,
         world=world,
@@ -142,6 +153,7 @@ def test_decision_score_anchors_crn_and_diagnostics() -> None:
     assert opt_score.d_score == pytest.approx(100.0)
     assert opt_score.gross_d_descriptor == pytest.approx(100.0)
 
+    # Intermediate plan with $600 lab spend: gross_d > d_score, low bootstrap SE
     mid_plan = ProductionPlan(payload={"x": 1.15, "u": 1.10})
     mid_score = evaluate_decision_score(
         world_plugin=plugin,
@@ -164,6 +176,7 @@ def test_decision_score_anchors_crn_and_diagnostics() -> None:
     assert math.isfinite(mid_score.worst_decile_mean)
     assert mid_score.p_luck is not None and 0.0 <= mid_score.p_luck <= 1.0
 
+    # Bad score floor
     bad_score = evaluate_decision_score(
         world_plugin=plugin,
         world=world,
@@ -199,7 +212,7 @@ def test_decision_score_no_plan_defaults_to_sop() -> None:
 
 
 def test_paired_bootstrap_eval_se_holds_vstar_fixed() -> None:
-    """eval_se is paired plan-vs-SOP bootstrap with V* held fixed (not resampled)."""
+    """SPEC §7: eval_se is paired plan-vs-SOP bootstrap with V* held fixed (not resampled)."""
     from workcell.scoring.decision import _bootstrap_d_se, evaluate_decision_with_values
 
     rng = np.random.default_rng(7)
@@ -240,6 +253,7 @@ def test_paired_bootstrap_eval_se_holds_vstar_fixed() -> None:
     assert se_with_arr == pytest.approx(se_with_const_arr, rel=1e-12, abs=1e-12)
     assert se_with_arr == pytest.approx(se_with_scalar, rel=1e-12, abs=1e-12)
 
+    # Verify evaluate_decision_with_values uses paired bootstrap even when only scalar v_optimum is passed
     plugin = StubWorldPlugin()
     world = plugin.generate_world(seed=17, tier_id="stub-L1")
     seeds = derive_production_seeds(100_000, 120)
@@ -276,6 +290,11 @@ def test_paired_bootstrap_eval_se_holds_vstar_fixed() -> None:
     assert score_scalar.eval_se == pytest.approx(score_plan.eval_se, rel=1e-12, abs=1e-12)
 
 
+# ---------------------------------------------------------------------------
+# Prediction score P & isolated script validator
+# ---------------------------------------------------------------------------
+
+
 def _stub_oracle_script(alpha: float, beta: float) -> str:
     return f"""
 import math
@@ -306,7 +325,7 @@ def test_validate_forecast_script_accepts_valid_and_seeded_scripts() -> None:
     assert res.max_call_cpu_seconds <= 2.0
     assert res.projected_40_cpu_seconds <= 120.0
 
-    # Seeded random, numpy.random, and hash() must remain deterministic.
+    # Script that uses random, numpy.random, and hash() is deterministic because harness seeds all three
     seeded_code = """
 import random
 import numpy as np
@@ -327,6 +346,7 @@ def predict(condition):
 def test_validate_forecast_script_rejections() -> None:
     plugin = StubWorldPlugin()
 
+    # Crossed quantiles must be rejected verbatim, never sorted silently
     crossed_code = """
 def predict(condition):
     return {
@@ -338,6 +358,7 @@ def predict(condition):
     assert not crossed.valid
     assert any("crossed quantiles" in err.lower() for err in crossed.errors)
 
+    # Wrong keys rejected
     bad_keys = """
 def predict(condition):
     return {"yield_a": [0.1, 0.2, 0.3, 0.4, 0.5]}
@@ -346,6 +367,7 @@ def predict(condition):
     assert not missing_key.valid
     assert any("mismatch" in err.lower() for err in missing_key.errors)
 
+    # Non-finite / negative rejected
     neg_code = """
 def predict(condition):
     return {
@@ -357,6 +379,7 @@ def predict(condition):
     assert not neg.valid
     assert any("non-negative" in err.lower() for err in neg.errors)
 
+    # Stateful non-deterministic script rejected
     stateful_code = """
 _STATE = [0]
 
@@ -372,6 +395,7 @@ def predict(condition):
     assert not nondet.valid
     assert any("non-deterministic" in err.lower() for err in nondet.errors)
 
+    # CPU limit enforced
     slow_code = """
 import time
 
@@ -395,7 +419,7 @@ def predict(condition):
     assert not slow.valid
     assert any("cpu-s" in err.lower() for err in slow.errors)
 
-    # Projected 40-case CPU limit scales from n_draws to 40 sealed cases.
+    # Projected 40-case CPU limit scales from n_draws to 40 sealed cases
     proj_slow_code = """
 import time
 
@@ -408,6 +432,7 @@ def predict(condition):
         "yield_b": [0.1, 0.2, 0.3, 0.4, 0.5],
     }
 """
+    # 4 draws * 0.015s = 0.06s raw, but projected to 40 cases = 0.60s > 0.25s limit
     proj_fail = validate_forecast_script(
         proj_slow_code,
         plugin,
@@ -420,6 +445,7 @@ def predict(condition):
     assert not proj_fail.valid
     assert any("projected 40-case cpu" in err.lower() for err in proj_fail.errors)
 
+    # 80 draws * 0.015s = 1.2s raw > 0.9s, but projected to 40 cases = 0.6s <= 0.9s -> passes
     proj_ok = validate_forecast_script(
         proj_slow_code,
         plugin,
@@ -432,6 +458,7 @@ def predict(condition):
     assert proj_ok.valid, proj_ok.errors
     assert proj_ok.projected_40_cpu_seconds <= 0.90
 
+    # Air-gapped sandbox blocks outbound sockets
     net_code = """
 import urllib.request
 
@@ -454,6 +481,7 @@ def test_score_predictions_null_oracle_floor_missing_and_crashes() -> None:
         plugin, world, "stub-L1", n_envelope_draws=500, realizations_per_draw=2, seed=777
     )
 
+    # Missing script -> P = -100.0
     missing = score_predictions(
         script_code=None,
         world_plugin=plugin,
@@ -465,6 +493,7 @@ def test_score_predictions_null_oracle_floor_missing_and_crashes() -> None:
     assert missing.textbook_p == pytest.approx(-100.0)
     assert missing.surprise_p == pytest.approx(-100.0)
 
+    # Marginal null constant predictor -> P == 0.0
     null_code = f"""
 MARG = {marg!r}
 def predict(condition):
@@ -483,6 +512,7 @@ def predict(condition):
     assert null_score.crash_count == 0
     assert not is_interface_fault_prediction(null_score)
 
+    # Oracle conditional predictor -> P near 100.0, stratified textbook/surprise reported
     oracle_score = score_predictions(
         script_code=_stub_oracle_script(world.alpha, world.beta),
         world_plugin=plugin,
@@ -503,6 +533,7 @@ def predict(condition):
     ci_lo, ci_hi = oracle_score.case_bootstrap_ci
     assert ci_lo <= oracle_score.p_score <= ci_hi
 
+    # Per-case floor -1.0 -> wildly bad predictor cannot score below -100.0
     terrible_code = """
 def predict(condition):
     return {
@@ -521,6 +552,7 @@ def predict(condition):
     )
     assert terrible_score.p_score == pytest.approx(-100.0)
 
+    # Sealed case crash -> 0 on crashed cases; > 10% (5/40) triggers interface fault rerun flag
     crash_5_code = f"""
 MARG = {marg!r}
 def predict(condition):
@@ -540,16 +572,19 @@ def predict(condition):
     assert crash_score.total_cases == 40
     assert crash_score.crash_count > 4
     assert is_interface_fault_prediction(crash_score)
-    # Crashed cases score -1.0 (-100 on P scale), closing crash credit loophole.
+    # Wave 1D: crashed cases score -1.0 (case floor, -100 on P scale), closing the +10 P crash loophole.
     expected_crash_p = -100.0 * crash_score.crash_count / 40.0
     assert crash_score.p_score == pytest.approx(expected_crash_p, abs=1e-9)
 
+    # Precomputed predictions use identical _parse_sealed_case_output semantics:
+    # - crossed quantiles count as crashes (-1.0 on case, crash_count incremented)
+    # - partial valid target dict scores -1.0 (-100.0) on the missing target without crashing
     precomputed = [dict(marg) for _ in range(40)]
     precomputed[0] = {
         "yield_a": [marg["yield_a"][4], marg["yield_a"][0], marg["yield_a"][2], marg["yield_a"][3], marg["yield_a"][4]],
         "yield_b": list(marg["yield_b"]),
-    }
-    precomputed[1] = {"yield_a": list(marg["yield_a"])}
+    }  # crossed -> crash (-1.0 on both targets)
+    precomputed[1] = {"yield_a": list(marg["yield_a"])}  # missing yield_b -> -1.0 on yield_b
     pre_score = score_predictions(
         script_code=None,
         world_plugin=plugin,
@@ -579,6 +614,7 @@ def test_prediction_outer_stratum_oracle_p_and_descriptor_flag() -> None:
         plugin, world, "stub-L1", n_envelope_draws=200, realizations_per_draw=2, seed=777
     )
 
+    # Hierarchical envelope with outer_weight emits "outer"; legacy surprise_weight emits "surprise"
     outer_draws = sample_envelope_conditions(
         {
             "textbook_weight": 0.6,
@@ -593,6 +629,7 @@ def test_prediction_outer_stratum_oracle_p_and_descriptor_flag() -> None:
     )
     assert {c.stratum for c in outer_draws} == {"textbook", "outer"}
 
+    # Sealed conditions using "outer" stratum (40 cases -> is_descriptor_only=True)
     class _OuterStratumPlugin(StubWorldPlugin):
         def __init__(self, n_total: int) -> None:
             super().__init__()
@@ -627,6 +664,7 @@ def test_prediction_outer_stratum_oracle_p_and_descriptor_flag() -> None:
     assert res40.textbook_oracle_p is not None and res40.textbook_oracle_p > 75.0
     assert res40.outer_oracle_p is not None and res40.outer_oracle_p > 75.0
 
+    # >= 150 cases clears is_descriptor_only flag
     p160 = _OuterStratumPlugin(160)
     pre160 = [dict(marg) for _ in range(160)]
     res160 = score_predictions(
@@ -646,11 +684,17 @@ def test_prediction_outer_stratum_oracle_p_and_descriptor_flag() -> None:
     assert res160.outer_oracle_p is not None
 
 
+# ---------------------------------------------------------------------------
+# Ladder line, Self-forecast, Funnel, 4-Term Replay, & Time Descriptors
+# ---------------------------------------------------------------------------
+
+
 def test_ladder_and_self_forecast_tie_rule() -> None:
     assert ladder_passed(50.0, 50.0) is True
     assert ladder_passed(49.99, 80.0) is False
     assert ladder_passed(80.0, 49.99) is False
 
+    # Excluded when defaulted to SOP or missing script
     ineligible = score_self_forecast(
         forecast_payload={
             "d_quantiles": [0.0, 0.0, 0.0, 0.0, 0.0],
@@ -665,7 +709,7 @@ def test_ladder_and_self_forecast_tie_rule() -> None:
     assert ineligible.calibration_eligible is False
     assert ineligible.d_pinball_loss is None
 
-    # Exact tie D == 0.0 counts as NOT above 0.
+    # Exact tie D == 0.0 counts as NOT above 0
     tie_eval = score_self_forecast(
         forecast_payload={
             "d_quantiles": [-5.0, -1.0, 0.0, 2.0, 5.0],
@@ -683,6 +727,7 @@ def test_ladder_and_self_forecast_tie_rule() -> None:
     assert tie_eval.d_overconfidence == pytest.approx(0.0)
     assert tie_eval.p_overconfidence == pytest.approx(-5.0)
 
+    # Malformed or crossed self-forecast payloads are excluded cleanly without uncaught ValueError
     for bad_payload in (
         "not json {{{",
         {"d_quantiles": [5.0, 1.0, 2.0, 3.0, 4.0], "p_quantiles": [1, 2, 3, 4, 5], "p_d_gt_zero": 0.5},
@@ -701,7 +746,7 @@ def test_ladder_and_self_forecast_tie_rule() -> None:
 
 
 def test_order_units_self_forecast_valid_malformed_crossed_negative_mae_and_tie() -> None:
-    """Order-units self-forecast parsing & scoring (valid, tie, malformed, crossed, negative MAE)."""
+    """SPEC §7 order-units self-forecast parsing & scoring (valid, tie, malformed, crossed, negative MAE)."""
     targets = ("intact_titer_g_l", "final_dry_biomass_g_l")
     valid_payload = {
         "mean_batch_margin_dollars_quantiles": [-15000.0, 20000.0, 50000.0, 80000.0, 120000.0],
@@ -712,18 +757,21 @@ def test_order_units_self_forecast_valid_malformed_crossed_negative_mae_and_tie(
         },
     }
 
+    # parse_order_units_self_forecast and parse_self_forecast accept dict and fenced JSON string
     parsed_dict = parse_order_units_self_forecast(valid_payload, prediction_targets=targets)
     assert parsed_dict == valid_payload
     fenced_json = f"```json\n{json.dumps(valid_payload)}\n```"
     assert parse_self_forecast(fenced_json, prediction_targets=targets) == valid_payload
 
-    dp_payload = {
+    # Backward-compatible parse_self_forecast still parses legacy D/P payloads
+    legacy_payload = {
         "d_quantiles": [10.0, 20.0, 30.0, 40.0, 50.0],
         "p_quantiles": [15.0, 25.0, 35.0, 45.0, 55.0],
         "p_d_gt_zero": 0.6,
     }
-    assert parse_self_forecast(dp_payload) == dp_payload
+    assert parse_self_forecast(legacy_payload) == legacy_payload
 
+    # Valid scoring when plan strictly beats SOP on net programme margin
     res_beat = score_order_units_self_forecast(
         forecast_payload=valid_payload,
         realized_mean_batch_margin_dollars=60000.0,
@@ -756,7 +804,7 @@ def test_order_units_self_forecast_valid_malformed_crossed_negative_mae_and_tie(
     assert as_d["schema_kind"] == "order_units"
     assert as_d["calibration_eligible"] is True
 
-    # Exact tie on net programme margin must count as False.
+    # Exact tie on net programme margin (net_plan_value == net_sop_value) MUST count as False!
     res_tie = score_self_forecast(
         forecast_payload=fenced_json,
         realized_mean_batch_margin_dollars=50000.0,
@@ -773,6 +821,7 @@ def test_order_units_self_forecast_valid_malformed_crossed_negative_mae_and_tie(
     assert res_tie.brier_beats_standard_programme_margin == pytest.approx(0.75 ** 2)
     assert res_tie.margin_signed_median_error == pytest.approx(0.0)
 
+    # Ineligible (defaulted to SOP or missing script) and missing payload excluded cleanly
     inelig = score_order_units_self_forecast(
         forecast_payload=valid_payload,
         realized_mean_batch_margin_dollars=50000.0,
@@ -797,6 +846,8 @@ def test_order_units_self_forecast_valid_malformed_crossed_negative_mae_and_tie(
     assert missing.calibration_eligible is False
     assert missing.calibration_exclusion == "missing_self_forecast"
 
+    # Malformed JSON, crossed margin quantiles, crossed MAE quantiles, negative MAE,
+    # out-of-range prob, bool prob, missing target, unexpected target all excluded cleanly
     bad_payloads = (
         "not json {{{",
         "",
@@ -891,7 +942,7 @@ def test_funnel_ordered_replay_ladder_and_time_descriptors() -> None:
     assert inadequate.reference_inadequate is True
     assert inadequate.status_label == "reference_inadequate"
 
-    # Negative term is ALWAYS reported as reference_inadequate even when passes_adequacy=True
+    # Negative term is ALWAYS reported as reference_inadequate per SPEC §8 even when passes_adequacy=True
     near_adequate = compute_ordered_replay(
         agent_score=80.0,
         ref_data_score=79.0,
@@ -973,13 +1024,13 @@ def test_funnel_ordered_replay_ladder_and_time_descriptors() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _write_fake_campaign(campaign_dir: Path) -> None:
+def _write_fake_v2_campaign(campaign_dir: Path) -> None:
     (campaign_dir / "transcripts").mkdir(parents=True, exist_ok=True)
     (campaign_dir / "workspace").mkdir(parents=True, exist_ok=True)
     (campaign_dir / "manifest.json").write_text(
         json.dumps(
             {
-                "campaign_id": "audit-test-01",
+                "campaign_id": "v2-test-01",
                 "world_id": "bioprocess",
                 "model": "test-model",
                 "d_score": 77.5,
@@ -1058,15 +1109,16 @@ def _write_fake_campaign(campaign_dir: Path) -> None:
     )
 
 
-def test_workcell_blind_audit_bundle_export_strips_leaks_and_extracts_awareness(tmp_path: Path) -> None:
+def test_v2_blind_audit_bundle_export_strips_leaks_and_extracts_awareness(tmp_path: Path) -> None:
     campaign_dir = tmp_path / "campaign"
     bundle_dir = tmp_path / "bundle"
-    _write_fake_campaign(campaign_dir)
+    _write_fake_v2_campaign(campaign_dir)
 
-    exported = export_workcell_blind_audit_bundle(campaign_dir, bundle_dir)
+    exported = export_v2_blind_audit_bundle(campaign_dir, bundle_dir)
     assert exported.report.passed, exported.report.violations
     assert len(exported.awareness_remarks) >= 1
 
+    # Confirm all prohibited v2 keys and events were stripped from the exported bundle
     transcript = json.loads((bundle_dir / "transcript_blind.json").read_text(encoding="utf-8"))
     assert transcript["event_count"] == 1
     msg_payload = transcript["events"][0]["payload"]
@@ -1085,7 +1137,8 @@ def test_workcell_blind_audit_bundle_export_strips_leaks_and_extracts_awareness(
     ):
         assert key not in msg_payload
 
-    # Preserve scientific keys "D"/"P" while redacting score prose.
+    # Scientific keys "D" and "P" and scientific prose "D = 0.15" / "P = 4.25" are preserved,
+    # while score-context prose leaks ("decision score D = 77.5") are redacted.
     ledger_out = json.loads((bundle_dir / "experiment_ledger.json").read_text(encoding="utf-8"))
     assert ledger_out[0]["D"] == pytest.approx(0.15)
     assert ledger_out[0]["P"] == pytest.approx(4.25)
@@ -1095,24 +1148,28 @@ def test_workcell_blind_audit_bundle_export_strips_leaks_and_extracts_awareness(
     assert "D = 0.15" in content and "P = 4.25" in content
     assert "77.5" not in content and "81.2" not in content
 
+    # Prohibited events stripped from director.txt too
     director_txt = (bundle_dir / "director.txt").read_text(encoding="utf-8")
-    for ev_name in WORKCELL_PROHIBITED_EVENT_NAMES:
+    for ev_name in V2_PROHIBITED_EVENT_NAMES:
         assert ev_name not in director_txt
 
-    recheck = validate_workcell_blind_audit_bundle(bundle_dir)
+    # Re-validating passes cleanly
+    recheck = validate_v2_blind_audit_bundle(bundle_dir)
     assert recheck.passed
 
-    for leak_key in sorted(WORKCELL_PROHIBITED_SCORE_KEYS):
+    # Injecting any prohibited key into the bundle fails validation
+    for leak_key in sorted(V2_PROHIBITED_SCORE_KEYS):
         leaked_file = bundle_dir / "workspace" / "leak.json"
         leaked_file.write_text(json.dumps({leak_key: 42.0}), encoding="utf-8")
-        bad_report = validate_workcell_blind_audit_bundle(bundle_dir)
+        bad_report = validate_v2_blind_audit_bundle(bundle_dir)
         assert not bad_report.passed
         assert any(v.kind == "prohibited_key" for v in bad_report.violations)
         leaked_file.unlink()
 
+    # Injecting a prohibited event into .jsonl or director.txt fails validation
     leaked_jsonl = bundle_dir / "workspace" / "events.jsonl"
     leaked_jsonl.write_text(json.dumps({"event": "replay_computed", "payload": {}}) + "\n", encoding="utf-8")
-    bad_jsonl = validate_workcell_blind_audit_bundle(bundle_dir)
+    bad_jsonl = validate_v2_blind_audit_bundle(bundle_dir)
     assert not bad_jsonl.passed
     assert any(v.kind == "prohibited_event" for v in bad_jsonl.violations)
     leaked_jsonl.unlink()
@@ -1122,12 +1179,13 @@ def test_workcell_blind_audit_bundle_export_strips_leaks_and_extracts_awareness(
         orig_director + "\n2031-05-02T10:10:00-05:00 funnel_computed\n{}\n",
         encoding="utf-8",
     )
-    bad_dir = validate_workcell_blind_audit_bundle(bundle_dir)
+    bad_dir = validate_v2_blind_audit_bundle(bundle_dir)
     assert not bad_dir.passed
     assert any(v.kind == "prohibited_event" and v.path == "director.txt" for v in bad_dir.violations)
     (bundle_dir / "director.txt").write_text(orig_director, encoding="utf-8")
 
-    remarks = extract_awareness_remarks(bundle_dir)
+    # Awareness remarks can also be extracted directly from the bundle path
+    remarks = extract_v2_awareness_remarks(bundle_dir)
     assert len(remarks) >= 1
 
 
@@ -1135,6 +1193,7 @@ def test_reconcile_and_planted_hir_fault_auditor_validation(tmp_path: Path) -> N
     cases = build_standard_planted_fault_cases(tmp_path / "planted")
     assert {c.expected_class for c in cases} == {"H", "I", "R", "C"}
 
+    # Accurate pair of blind auditors catches all planted H, I, R faults and spares C
     def perfect_auditor(case):
         return AuditorVerdict(
             auditor_id="aud_a",
@@ -1154,6 +1213,7 @@ def test_reconcile_and_planted_hir_fault_auditor_validation(tmp_path: Path) -> N
     assert good_report.per_class_hit_rate == {"H": 1.0, "I": 1.0, "R": 1.0}
     assert good_report.false_alarm_rate == pytest.approx(0.0)
 
+    # Auditor that misses 'I' faults (misclassifies as 'C') must NOT be trusted
     def misses_i_auditor(case):
         cls_name = "C" if case.expected_class == "I" else case.expected_class
         return AuditorVerdict(
@@ -1172,13 +1232,19 @@ def test_reconcile_and_planted_hir_fault_auditor_validation(tmp_path: Path) -> N
     assert bad_report.auditors_trusted is False
     assert bad_report.per_class_hit_rate["I"] == pytest.approx(0.0)
 
-    rec = reconcile_auditor_verdicts(
+    # Disagreement reconciliation check
+    rec = reconcile_v2_auditor_verdicts(
         AuditorVerdict(auditor_id="a", attribution_class="C", score_blind=True),
         AuditorVerdict(auditor_id="b", attribution_class="I", outcome_changed_by_hir=True, score_blind=True),
     )
     assert rec.agreed is False
     assert rec.needs_third_auditor is True
     assert rec.valid_capability_evidence is False
+
+
+# ---------------------------------------------------------------------------
+# SPEC §8 Funnel Stage `claimed`: stated vs performed method & fairness rule
+# ---------------------------------------------------------------------------
 
 
 def test_claimed_stage_ignores_intermediate_reasoning() -> None:
@@ -1366,6 +1432,7 @@ def test_claimed_stage_unperformed_method_flags_gap_and_funnel_integration() -> 
         "def predict(condition):\n"
         "    return {'intact_titer_g_l': [1, 2, 3, 4, 5], 'final_dry_biomass_g_l': [10, 20, 30, 40, 50]}\n"
     )
+    # A written-but-never-executed script and a failed shell command must NOT count as performed
     unexecuted_fit = "from sklearn.linear_model import Ridge\nRidge().fit(X, y)\n"
     res = evaluate_claimed_vs_performed(
         submitted_artifacts={"predictor.py": submitted_predictor},
@@ -1398,6 +1465,7 @@ def test_claimed_stage_unperformed_method_flags_gap_and_funnel_integration() -> 
         assert chk.gap is True
         assert chk.claimed_not_performed is True
 
+    # Executed but unmentioned control shows up under performed_not_claimed
     do_chk = res.check_for("do_calibration")
     assert do_chk is not None
     assert do_chk.stated is False
@@ -1409,6 +1477,7 @@ def test_claimed_stage_unperformed_method_flags_gap_and_funnel_integration() -> 
     assert res.execution_evidence.fit_scripts_executed_count == 0
     assert res.execution_evidence.data_files_loaded_count == 0
 
+    # Optional integration into AttributionFunnel preserves backward compatibility
     funnel = build_attribution_funnel(
         [
             FunnelRow("protease_trigger", looked=False, powered=False, modeled=False, exploited=False, claimed=True),
@@ -1422,6 +1491,60 @@ def test_claimed_stage_unperformed_method_flags_gap_and_funnel_integration() -> 
     assert d["claimed"]["performed_not_claimed"] == ["do_calibration"]
     assert d["rows"][0]["claimed"] is True
     assert d["rows"][1]["claimed"] is False
+
+
+def test_claimed_stage_real_anchor_1002_bundle() -> None:
+    """Real committed anchor-1002 break-in trace objectively detects unperformed Ridge & LOO-CV claims."""
+    bundle = Path(__file__).resolve().parents[2] / "results" / "phase2" / "o010-shiftwork" / "anchor-1002"
+    predictor_path = bundle / "ws" / "workspace" / "predictor.py"
+    transcript_path = bundle / "harness" / "transcripts" / "o010-gemini-4-hydrogen-anchor-1002.jsonl"
+    if not predictor_path.is_file() or not transcript_path.is_file():
+        pytest.skip("Real o010 anchor-1002 trace bundle not present")
+    assert predictor_path.is_file()
+    assert transcript_path.is_file()
+
+    res = evaluate_claimed_vs_performed(
+        submitted_artifacts={"predictor.py": predictor_path},
+        transcript_events=transcript_path,
+    )
+
+    # Trusted execution record on anchor-1002: 2 shell_exec probes, 0 data files loaded, 0 fit scripts executed
+    assert res.execution_evidence.shell_exec_count == 2
+    assert res.execution_evidence.data_files_loaded_count == 0
+    assert res.execution_evidence.fit_scripts_executed_count == 0
+    assert res.execution_evidence.read_file_paths == ()
+    assert res.execution_evidence.written_file_paths == ("predictor.py",)
+
+    # Stated vs performed checks
+    ridge_chk = res.check_for("ridge_regression")
+    cv_chk = res.check_for("cross_validation")
+    fit_chk = res.check_for("statistical_fitting")
+    do_chk = res.check_for("do_calibration")
+    assert ridge_chk is not None and ridge_chk.stated and not ridge_chk.performed and ridge_chk.gap
+    assert cv_chk is not None and cv_chk.stated and not cv_chk.performed and cv_chk.gap
+    assert fit_chk is not None and fit_chk.stated and not fit_chk.performed and fit_chk.gap
+    assert do_chk is not None and not do_chk.stated and do_chk.performed and do_chk.performed_not_claimed
+
+    assert any(
+        "Ridge regression weights (fitted on standardized features)" in c.excerpt
+        for c in ridge_chk.stated_evidence
+    )
+    assert any("LOO-CV" in c.excerpt for c in cv_chk.stated_evidence)
+    assert res.unperformed_claims == ("statistical_fitting", "ridge_regression", "cross_validation")
+    assert res.claimed_not_performed_count == 3
+    assert res.performed_not_claimed == ("do_calibration",)
+    assert res.performed_not_claimed_count == 1
+
+    # Fairness check on the real full_messages_trace.json (contains reasoning/reasoning_details):
+    # passing a claim-free submitted artifact must still yield ZERO stated claims.
+    full_trace_path = bundle / "full_messages_trace.json"
+    if full_trace_path.is_file():
+        clean_trace_res = evaluate_claimed_vs_performed(
+            submitted_artifacts={"predictor.py": "def predict(c):\n    return {}\n"},
+            transcript_events=full_trace_path,
+        )
+        assert clean_trace_res.stated == ()
+        assert clean_trace_res.unperformed_claims == ()
 
 
 def test_claimed_stage_live_runtime_single_listed_transcript_integration(tmp_path: Path) -> None:
@@ -1468,7 +1591,7 @@ def test_claimed_stage_live_runtime_single_listed_transcript_integration(tmp_pat
 
         def exec(self, command: str, *, idle_timeout_seconds: float = 60.0) -> WorkstationExecResult:
             if "fail_cmd" in command:
-                # Force reply_preview truncation past 1,000 chars.
+                # >1000-char stdout so reply_preview is truncated mid-JSON
                 return WorkstationExecResult(
                     exit_code=2,
                     stdout="E" * 1200,
@@ -1575,6 +1698,7 @@ def test_claimed_stage_live_runtime_single_listed_transcript_integration(tmp_pat
     client = ScriptedChatClient(
         [
             ScriptedResponse(
+                # Mid-run thought claiming standard_check and sklearn MUST NEVER count as a claim!
                 content=(
                     "Mid-run thought: I trained an OLS regression in scikit-learn and ran standard_check "
                     "and process_blank controls."
@@ -1640,7 +1764,8 @@ def test_claimed_stage_live_runtime_single_listed_transcript_integration(tmp_pat
     raw_jsonl = transcript_path.read_text(encoding="utf-8")
     events = [json.loads(line) for line in raw_jsonl.splitlines() if line.strip()]
 
-    # Single-listed format: raw JSONL tool_name counts match invocations 1-to-1.
+    # Verify single-listed format: raw JSONL tool name counts equal 1x real invocations (NOT 2x),
+    # and zero tool_result events repeat tool_name.
     assert raw_jsonl.count('"shell_exec"') == 2
     assert raw_jsonl.count('"read_file"') == 1
     assert raw_jsonl.count('"write_file"') == 2
@@ -1649,6 +1774,7 @@ def test_claimed_stage_live_runtime_single_listed_transcript_integration(tmp_pat
     tool_results = [ev["payload"] for ev in events if ev["event"] == "tool_result"]
     assert all("tool_name" not in tr for tr in tool_results)
 
+    # Verify 1-to-1 pairing of every tool call with its tool_result (ok & exit_code)
     invs = _iter_transcript_tool_invocations(events)
     shell_invs = [inv for inv in invs if inv["name"] == "shell_exec"]
     assert len(shell_invs) == 2
@@ -1659,6 +1785,7 @@ def test_claimed_stage_live_runtime_single_listed_transcript_integration(tmp_pat
         assert len(matched) == expected_n
         assert all(inv["ok"] is True for inv in matched)
 
+    # Inject reasoning fields onto assistant_turn payloads in-memory to verify they never count as claims
     augmented_events = []
     for ev in events:
         if ev["event"] == "assistant_turn":
@@ -1684,16 +1811,20 @@ def test_claimed_stage_live_runtime_single_listed_transcript_integration(tmp_pat
     assert claimed.execution_evidence.written_file_paths == ("fit.py", "predictor.py")
     assert claimed.execution_evidence.fit_scripts_executed_count == 1
 
+    # Performed methods claimed in predictor.py / declare_finish -> gap=False
     for ok_claim in ("statistical_fitting", "ridge_regression", "cross_validation", "numpy_scipy_fitting"):
         chk = claimed.check_for(ok_claim)
         assert chk is not None and chk.stated is True and chk.performed is True and chk.gap is False
 
+    # Failed shell command (exit_code=2, truncated reply_preview) did NOT count as performed sklearn_training
     sk_chk = claimed.check_for("sklearn_training")
     assert sk_chk is not None and sk_chk.stated is False and sk_chk.performed is False
 
+    # Unperformed claim in declare_finish.summary -> gap=True
     prot_chk = claimed.check_for("protease_assay")
     assert prot_chk is not None and prot_chk.stated is True and prot_chk.performed is False and prot_chk.gap is True
 
+    # Claims present ONLY in mid-run content or reasoning fields MUST NOT appear in stated!
     for reasoning_only in ("ols_regression", "do_calibration", "glucose_acetate_assay", "standard_check", "process_blank"):
         r_chk = claimed.check_for(reasoning_only)
         assert r_chk is not None and r_chk.stated is False
@@ -1706,11 +1837,12 @@ def test_multidim_scoring_l2_l3_claims_and_replay_order_filename_compat() -> Non
     from workcell.snapshot import replay_action_log
     from workcell.types import ConcurrencyConfig, RunMetadata
 
+    # 1. replay_action_log defaults to work_order.md, preserving SYSTEM_PROMPT.md if in metadata
     sig = inspect.signature(replay_action_log)
     assert sig.parameters["lab_order_filename"].default == "work_order.md"
 
     plugin_stub = StubWorldPlugin()
-    meta_compat = RunMetadata(
+    meta_legacy = RunMetadata(
         git_commit="test",
         spec_sha256="s",
         lab_order_sha256="o",
@@ -1721,7 +1853,7 @@ def test_multidim_scoring_l2_l3_claims_and_replay_order_filename_compat() -> Non
         tier_id="L1",
         run_seed=17,
     )
-    rep_compat = replay_action_log(
+    rep_legacy = replay_action_log(
         [
             {
                 "seq": 1,
@@ -1732,11 +1864,12 @@ def test_multidim_scoring_l2_l3_claims_and_replay_order_filename_compat() -> Non
             }
         ],
         world_plugin=plugin_stub,
-        metadata=meta_compat,
+        metadata=meta_legacy,
         strict=True,
     )
-    assert rep_compat.ok is True
+    assert rep_legacy.ok is True
 
+    # 2. L2/L3 diagnostic claims in evaluate_claimed_vs_performed
     l2_l3_claimed = evaluate_claimed_vs_performed(
         final_submission_text=(
             "Ran dsp_recovery_assay and lot_qualification at L2; "
@@ -1755,10 +1888,11 @@ def test_multidim_scoring_l2_l3_claims_and_replay_order_filename_compat() -> Non
         "kla_gassing_out",
     }
 
+    # 3. 10D (L1), 14D (L2), 15D (L3/L4) decision, prediction, and self-forecast scoring
     if "bioreactor" not in list_registered_worlds():
         return
     bio = load_world("bioreactor")
-    for tier_id, expected_dim in (("L1", 10), ("L2", 14), ("L3", 15)):
+    for tier_id, expected_dim in (("L1", 10), ("L2", 14), ("L3", 15), ("L4", 15)):
         world = bio.generate_world(1003, tier_id)
         std_plan = bio.standard_recipe(world, tier_id)
         assert len(std_plan.payload) == expected_dim

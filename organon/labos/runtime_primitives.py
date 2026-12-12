@@ -1,4 +1,9 @@
-"""World-agnostic compaction handoff and 3-request final submission window primitives."""
+"""World-agnostic compaction handoff and final-submission window primitives.
+
+Extracted from ``organon.agent_runtime`` so downstream v2 runtimes reuse the
+transport, receipt-triggered compaction, and 3-request final submission window
+without pulling in v1 credits, oscillators, or gym schemas.
+"""
 
 from __future__ import annotations
 
@@ -99,7 +104,12 @@ def run_compaction_handoff(
     prefix_message_count: int = 1,
     terminal: bool = False,
 ) -> CompactionOutcome:
-    """Compact history when receipt tokens cross trigger while keeping the cached prefix byte-stable."""
+    """Compact conversation history when receipt tokens cross the configured ceiling.
+
+    Keeps the initial prompt prefix (``messages[:prefix_message_count]``) byte-stable
+    for provider prompt caching, writes the model-authored note via ``compactor``,
+    and returns the compacted message history with the fixed neutral handoff wrapper.
+    """
     if not messages:
         return CompactionOutcome(
             performed=False,
@@ -184,7 +194,12 @@ def run_final_submission_window(
     is_complete_fn: Callable[[Mapping[str, Any]], bool] | None = None,
     format_reply_fn: Callable[[Mapping[str, Any]], str] | None = None,
 ) -> FinalWindowOutcome:
-    """Execute up to ``max_requests`` free final submission requests with transient transport retries."""
+    """Execute the free terminal submission window (up to ``max_requests`` requests).
+
+    Stops immediately once an acceptance tool succeeds or when the model emits
+    no tool calls or exhausts ``max_requests``. Retries clean transient transport
+    interruptions without charging extra window attempts.
+    """
     template = prompt_template or (
         "Research phase closed ({reason}). Standing submission status: {standing}. "
         "You have up to {max_requests} free final requests using only {tools} to "

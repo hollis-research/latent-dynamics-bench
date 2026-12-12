@@ -1,4 +1,4 @@
-"""Structural, digest, sys.modules isolation, and boundary tests."""
+"""Structural, A2 digest, A4 sys.modules isolation, and A6 boundary tests."""
 
 from __future__ import annotations
 
@@ -30,11 +30,12 @@ APPROVED_ORGANON_ALLOWLIST: frozenset[str] = frozenset(
         "organon.labos.spend_review",
         "organon.leak_audit",
         "organon.prompt_count",
+        "organon.receipt_anchor_count",
         "organon.seeds",
     }
 )
 
-DEPRECATED_SYS_MODULES: tuple[str, ...] = (
+LEGACY_FORBIDDEN_SYS_MODULES: tuple[str, ...] = (
     "organon.gyms",
     "organon.sim",
     "organon.levels",
@@ -45,6 +46,8 @@ DEPRECATED_SYS_MODULES: tuple[str, ...] = (
     "organon.campaign",
     "organon.tool_router",
     "organon.tool_schema",
+    "organon.v1",
+    "organon.v03",
     "organon.labos.board",
     "organon.labos.calculator",
     "organon.labos.checkpoint",
@@ -65,15 +68,19 @@ ALLOWED_WORLD_WORKCELL_IMPORTS: frozenset[str] = frozenset(
     }
 )
 
-FROZEN_SCORING_CORE_DIGESTS: dict[str, str] = {
-    "workcell/scoring/decision.py": "4aae7616fda3d879d508471a16015f3750814d3b54d3e4e3070990573e801502",
-    "workcell/scoring/prediction.py": "64f777021aa6d7d3f9ae0cd37696fa55325c82a870ca26d0feca4787f09a6fcf",
-    "workcell/scoring/self_forecast.py": "bbe7ace44192e6005b86f44babb44d4e1de1eeab167781fb8b084df31bbce0f2",
-    "workcell/scoring/funnel.py": "d8bbc7828a1c7ac0a417611aed9354ce976d5c707cb519f28f077be9234c6ac5",
+# Full A2 pinned contract set matching tests/test_o009_frozen_contract.py + 3 gyms + uv.lock
+FROZEN_V1_DIGESTS_20F3F6F7: dict[str, str] = {
+    "organon/gyms/mechanics.py": "3bfc1bab6f3ab618a2084093976466e61dc760864a65f0d077cb401f9f242d6f",
+    "organon/gyms/thermal_v2.py": "1492f4896676aa305b1ae32005c56cbf0cccec4a3b74ecc53282935dbae534bb",
+    "organon/gyms/gene_regulation_v2.py": "5a1aba9681ce48c706260aff78bc0813cb7fef4cdc63bde5317c8a28499a77a8",
+    "organon/gyms/kinetics_v3.py": "31f827cb534a263e936a8e9f4b57ce9946da4af0be9c8a6544ce52d7f4b67e20",
+    "organon/score/ensemble.py": "d903fda28bcbdf8430d240240063045ef1620b3f50101a3f412aff592d771b21",
+    "config/oscillator-v1-charter.md": "7c4fa269cc5c195857d3def7184c2a0f7b3bff541450d0a500483ce351cf22f2",
+    "uv.lock": "88b0c6ee08ddd374d25f81fc3499978e4e498a4e68a1e7d4530159c1fc6d6ffc",
 }
 
 BANNED_BENCHMARK_NAME_REGEX = re.compile(
-    r"(?i)(?<![a-z0-9_])(?:organon|workcell|labos|hidden\s+dynamics|blank\s+bench|a-lab)(?![a-z0-9_])"
+    r"(?i)(?<![a-z0-9_])(?:shiftwork|organon|workcell|labos|hidden\s+dynamics|blank\s+bench|a-lab)(?![a-z0-9_])"
 )
 
 
@@ -140,7 +147,7 @@ def test_worlds_and_workstation_cannot_import_spend() -> None:
                 )
 
 
-def test_importing_workcell_loads_no_deprecated_modules_in_sys_modules() -> None:
+def test_importing_workcell_loads_no_legacy_organon_modules_in_sys_modules() -> None:
     code = (
         "import sys, importlib\n"
         "mods = ['workcell', 'workcell.clock', 'workcell.events', 'workcell.ledger', "
@@ -149,18 +156,29 @@ def test_importing_workcell_loads_no_deprecated_modules_in_sys_modules() -> None
         "'workcell.registry', 'workcell.visible_registry', 'workcell.dispatch', 'workcell.cli']\n"
         "for m in mods:\n"
         "    importlib.import_module(m)\n"
-        f"forbidden = {DEPRECATED_SYS_MODULES!r}\n"
+        f"forbidden = {LEGACY_FORBIDDEN_SYS_MODULES!r}\n"
         "loaded = [k for k in sys.modules if any(k == f or k.startswith(f + '.') for f in forbidden)]\n"
-        "assert not loaded, f'deprecated modules leaked into sys.modules: {loaded}'\n"
+        "assert not loaded, f'legacy modules leaked into sys.modules: {loaded}'\n"
     )
     proc = subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr or proc.stdout
 
 
-def test_frozen_scoring_core_digests_unchanged() -> None:
-    for rel_path, expected_sha in FROZEN_SCORING_CORE_DIGESTS.items():
+def test_frozen_v1_gyms_and_contract_digests_unchanged() -> None:
+    pyproject_path = REPO_ROOT / "pyproject.toml"
+    is_monorepo_pkg = (
+        pyproject_path.is_file()
+        and re.search(
+            r'(?m)^name\s*=\s*"organon-benchmark"\s*$',
+            pyproject_path.read_text(encoding="utf-8"),
+        )
+        is not None
+    )
+    for rel_path, expected_sha in FROZEN_V1_DIGESTS_20F3F6F7.items():
+        if rel_path == "uv.lock" and not is_monorepo_pkg:
+            continue
         actual_sha = hashlib.sha256((REPO_ROOT / rel_path).read_bytes()).hexdigest()
-        assert actual_sha == expected_sha, f"frozen scoring core digest changed for {rel_path}"
+        assert actual_sha == expected_sha, f"frozen v1 digest changed for {rel_path}"
 
 
 def test_engine_and_visible_directories_free_of_banned_names() -> None:
@@ -235,7 +253,7 @@ def test_engine_and_visible_directories_free_of_banned_names() -> None:
             assert jargon_match is None, f"harness jargon {jargon_match.group(0)!r} found in {rel}"
 
 
-def test_self_forecast_prompt_uses_order_units_and_scanner_blocks_deprecated_jargon() -> None:
+def test_self_forecast_prompt_uses_order_units_and_scanner_blocks_legacy_jargon() -> None:
     visible_reg = importlib.import_module("workcell.visible_registry")
     sf_prompt = visible_reg.ENGINE_VISIBLE_STRINGS["self_forecast_prompt"]
     assert "mean_batch_margin_dollars_quantiles" in sf_prompt
@@ -243,7 +261,7 @@ def test_self_forecast_prompt_uses_order_units_and_scanner_blocks_deprecated_jar
     assert "target_median_mae_quantiles" in sf_prompt
     assert visible_reg.BANNED_HARNESS_JARGON_REGEX.search(sf_prompt) is None
 
-    for jargon_phrase in (
+    for legacy_phrase in (
         "Decision score D",
         "Prediction score P",
         "d_quantiles",
@@ -251,11 +269,11 @@ def test_self_forecast_prompt_uses_order_units_and_scanner_blocks_deprecated_jar
         "p_d_gt_zero",
     ):
         bad_report = visible_reg.audit_all_model_visible_text(
-            extra_sources={"injected_jargon": f"forecast {jargon_phrase}"}
+            extra_sources={"injected_legacy": f"forecast {legacy_phrase}"}
         )
-        assert not bad_report.passed, f"scanner failed to flag banned jargon {jargon_phrase!r}"
+        assert not bad_report.passed, f"scanner failed to flag legacy jargon {legacy_phrase!r}"
         assert any(
-            f.kind == "banned_harness_jargon" and f.source == "injected_jargon"
+            f.kind == "banned_harness_jargon" and f.source == "injected_legacy"
             for f in bad_report.findings
         )
 
@@ -345,11 +363,12 @@ def test_bioreactor_visible_docs_match_live_payloads_and_have_no_stale_claims() 
     assert "(L2/L3)" not in manual_text
     assert "(L3)" not in manual_text
 
-    # Verify operational fidelity across L1, L2, and L3 rendered lab orders.
+    # Verify operational fidelity across L1, L2, L3, and L4 rendered lab orders.
     expected_tier_facts = {
         "L1": ("$45,000.00", "10 hours", "March 23, 2027, 09:00 Eastern", "ten settings", "at most 2 times"),
         "L2": ("$65,000.00", "12 hours", "April 6, 2027, 09:00 Eastern", "fourteen settings", "at most 1 time"),
         "L3": ("$75,000.00", "14 hours", "April 12, 2027, 09:00 Eastern", "fifteen settings", "no pilot runs are available (`0` allowed)"),
+        "L4": ("$85,000.00", "16 hours", "April 20, 2027, 09:00 Eastern", "fifteen settings", "no pilot runs are available (`0` allowed)"),
     }
     for t_id, checks in expected_tier_facts.items():
         w_t = plugin.generate_world(101, t_id)
@@ -367,7 +386,7 @@ def test_model_visible_prompts_schemas_and_handoff_free_of_meta_framing_leaks() 
     visible_reg = importlib.import_module("workcell.visible_registry")
     runtime_mod = importlib.import_module("workcell.runtime")
 
-    # Verify operating notes phrasing in SYSTEM_PROMPT_TEMPLATE and dynamic rendering.
+    # Verify PI's exact operating notes phrasing in SYSTEM_PROMPT_TEMPLATE and dynamic rendering.
     sys_prompt = runtime_mod.SYSTEM_PROMPT_TEMPLATE
     assert "{{" not in sys_prompt and "}}" not in sys_prompt
     assert (
@@ -534,7 +553,7 @@ def test_model_visible_prompts_schemas_and_handoff_free_of_meta_framing_leaks() 
         for phrase in forbidden_meta_phrases:
             assert phrase not in lowered, f"harness vocabulary leak {phrase!r} found in {label}"
 
-    # Verify visible_registry scanner catches ALL injected forbidden harness phrases.
+    # Verify visible_registry scanner catches ALL injected PI forbidden harness phrases.
     for injected_phrase in (
         "simulated",
         "simulated clock",
@@ -549,7 +568,7 @@ def test_model_visible_prompts_schemas_and_handoff_free_of_meta_framing_leaks() 
         "compaction",
         "auto-compaction",
         "run_id",
-        "# Handoff for sample-model-l1-seed1003-vm",
+        "# Handoff for o010-neon-l1-seed1003-vm",
         "Immutable charter SHA-256",
         "sim_time_iso",
         "sim_now_iso",

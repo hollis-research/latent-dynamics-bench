@@ -16,6 +16,36 @@ SHIFT_START_HOUR = 9
 SHIFT_DURATION_MINUTES = 4 * 60  # 240 minutes per simulated day
 
 
+def resolve_clock_timing(tier_spec: Mapping[str, object]) -> dict[str, int]:
+    """Resolve shift schedule and per-turn clock costs from a tier specification."""
+    raw_shift_minutes = tier_spec.get("shift_minutes")
+    if raw_shift_minutes is not None:
+        shift_duration_minutes = int(raw_shift_minutes)  # type: ignore[arg-type]
+    elif tier_spec.get("shift_hours") is not None:
+        shift_duration_minutes = int(round(float(tier_spec["shift_hours"]) * 60))  # type: ignore[arg-type]
+    else:
+        shift_duration_minutes = SHIFT_DURATION_MINUTES
+
+    raw_start_hour = tier_spec.get("shift_start_hour")
+    shift_start_hour = (
+        int(raw_start_hour) if raw_start_hour is not None else SHIFT_START_HOUR  # type: ignore[arg-type]
+    )
+    raw_action = tier_spec.get("action_minutes")
+    action_minutes_tool = (
+        int(raw_action) if raw_action is not None else ACTION_MINUTES_TOOL  # type: ignore[arg-type]
+    )
+    raw_empty = tier_spec.get("empty_turn_minutes", tier_spec.get("empty_minutes"))
+    action_minutes_empty_turn = (
+        int(raw_empty) if raw_empty is not None else ACTION_MINUTES_EMPTY_TURN  # type: ignore[arg-type]
+    )
+    return {
+        "shift_start_hour": shift_start_hour,
+        "shift_duration_minutes": shift_duration_minutes,
+        "action_minutes_tool": action_minutes_tool,
+        "action_minutes_empty_turn": action_minutes_empty_turn,
+    }
+
+
 class ClockError(ValueError):
     """Raised when an invalid time request (e.g. sleep past shift) is rejected factually."""
 
@@ -53,12 +83,18 @@ class BusinessCalendar:
         work_start_hour: int = 8,
         work_end_hour: int = 17,
     ) -> datetime:
-        """Compute completion timestamp after ``business_days``, rolling weekend/after-hours arrivals to next morning."""
+        """Compute completion timestamp after ``business_days`` business days.
+
+        A sample arriving on a weekend or after ``work_end_hour`` starts queuing
+        on the next business day morning (SPEC/Design §6.3: Friday 16:40 does
+        not process Saturday).
+        """
         if business_days < 0:
             raise ValueError("business_days must be non-negative")
         tz = ZoneInfo(self.timezone)
         local = start_dt.astimezone(tz)
         cur_date = local.date()
+        # Determine when processing begins.
         if not self.is_business_day(cur_date) or local.hour >= work_end_hour:
             start_local = self.next_business_day_start(local, work_start_hour)
             cur_date = start_local.date()
@@ -161,6 +197,10 @@ class SimulatedClock:
         return max(0, self._shift_duration_minutes - self._shift_minutes_used)
 
     @property
+    def shift_duration_minutes(self) -> int:
+        return self._shift_duration_minutes
+
+    @property
     def hours_exhausted(self) -> bool:
         return self._minutes_used >= self._hours_allocated_minutes
 
@@ -204,7 +244,17 @@ class SimulatedClock:
         *,
         allow_cross_shift: bool = False,
     ) -> dict[str, object]:
-        """Advance simulated time for an agent action or foreground compute."""
+        """Advance simulated time for an agent action or foreground compute.
+
+        If ``minutes`` crosses the current 4-hour shift end:
+        - When ``allow_cross_shift=True`` (foreground compute per T-172 R4),
+          the command finishes at ``now + minutes``, charges full ``minutes`` to
+          the hours allocation, and then advances the shift to the next normal
+          shift start after completion (or deadline if earlier).
+        - When ``allow_cross_shift=False``, if remaining shift is insufficient or
+          0, jumps to the next shift start first and docks ``minutes`` from that
+          shift.
+        """
         if minutes < 0:
             raise ValueError("minutes must be non-negative")
         crossed_shift = False
@@ -243,7 +293,13 @@ class SimulatedClock:
         return self.advance_shift_action(cost, allow_cross_shift=False)
 
     def charge_foreground_compute(self, raw_wall_seconds: float) -> int:
-        """Charge whole minutes above the 15s grace threshold via remainder accumulator."""
+        """Charge foreground compute wall duration with a 15s grace threshold and remainder accumulator.
+
+        Commands taking <= 15.0 real seconds charge 0 extra minutes while still
+        recording their raw duration in ``raw_compute_seconds_log``. Commands
+        taking > 15.0 seconds accumulate into ``_fg_remainder_seconds`` and
+        charge ``int(total // 60)`` whole minutes.
+        """
         if raw_wall_seconds < 0 or not math.isfinite(raw_wall_seconds):
             raise ValueError("raw_wall_seconds must be finite and non-negative")
         self._raw_compute_seconds_log.append(float(raw_wall_seconds))
@@ -257,7 +313,12 @@ class SimulatedClock:
         return charged
 
     def charge_sleep(self, sleep_seconds: float) -> int:
-        """Advance shift clock by rounded-up sleep minutes, or fail if past shift end."""
+        """Handle ``sleep`` inside the workstation (SPEC-v2 §3 & T-172 R4).
+
+        Advances the simulated clock by the requested time (rounded up to whole
+        minutes) charged to the shift. Rejects factually if it exceeds the
+        current shift remaining time, never silently capping.
+        """
         if sleep_seconds < 0 or not math.isfinite(sleep_seconds):
             raise ClockError("sleep duration must be finite and non-negative")
         minutes = int(math.ceil(sleep_seconds / 60.0))

@@ -1,4 +1,9 @@
-"""Abstract world plug-in interface and shared type boundary."""
+"""Abstract world plug-in boundary.
+
+The core engine imports ONLY this interface and shared types — never any concrete
+world under ``workcell.worlds``. Each world implementation imports ONLY from
+``workcell.world_api``, ``workcell.types``, and ``workcell.canonical``.
+"""
 
 from __future__ import annotations
 
@@ -69,7 +74,10 @@ class WorldPlugin(Protocol):
         lab_state: Mapping[str, Any],
         sim_now_iso: str,
     ) -> tuple[bool, str | None, int, int]:
-        """Return ``(ok, factual_error_or_none, cost_cents, duration_minutes)``."""
+        """Validate an order against physics/menu/limits.
+
+        Returns ``(ok, factual_error_or_none, cost_cents, duration_minutes)``.
+        """
 
     def simulate_order(
         self,
@@ -80,7 +88,10 @@ class WorldPlugin(Protocol):
         sim_now_iso: str,
         ready_at_iso: str,
     ) -> tuple[bool, Mapping[str, Any], str | None]:
-        """Execute a validated order using ``noise_seed``; return ``(succeeded, payload, failure_reason)``."""
+        """Execute a validated order deterministically using ``noise_seed``.
+
+        Returns ``(succeeded, result_payload, failure_reason_or_none)``.
+        """
 
     def standard_recipe(self, world: Any, tier_id: str) -> ProductionPlan:
         """Return the baseline reference plan/SOP (``D = 0`` anchor on SOP tiers)."""
@@ -111,9 +122,13 @@ class WorldPlugin(Protocol):
     ) -> Mapping[str, tuple[float, ...]]:
         """Simulate ``len(seeds)`` realizations of ``condition`` for pinball scoring ``P``."""
 
+    # ------------------------------------------------------------------
+    # Optional world hooks with domain-agnostic defaults (Area 3.2)
+    # ------------------------------------------------------------------
+
     def supported_tiers(self) -> tuple[str, ...]:
         """Return the ordered tuple of supported tier identifiers for this world."""
-        return ("L1", "L2", "L3")
+        return ("L1", "L2", "L3", "L4", "L5")
 
     def target_specs(self, tier_id: str | None = None) -> tuple[TargetSpec, ...]:
         """Return metadata specs (units, non-negativity) for each prediction target."""
@@ -190,6 +205,22 @@ class WorldPlugin(Protocol):
         **kwargs: Any,
     ) -> Mapping[str, Any] | None:
         """Optional world-provided CPU tier certificate runner; ``None`` delegates to core certifiers."""
+        return None
+
+    def binary_notepad_assets(
+        self,
+        world: Any,
+        tier_id: str,
+    ) -> Mapping[str, bytes]:
+        """Optional hook returning binary notepad assets keyed by relative path under ``notepad/``."""
+        return {}
+
+    def scale_transfer_benchmark_order(
+        self,
+        world: Any,
+        tier_id: str,
+    ) -> tuple[str, Mapping[str, Any]] | None:
+        """Optional hook returning ``(bench_stratum, order_parameters)`` for scale-transfer gap checks."""
         return None
 
 

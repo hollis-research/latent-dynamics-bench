@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone as dt_timezone
@@ -637,12 +638,18 @@ class VirtioGuestAgentClient:
         op: str,
         rel_path: str,
         content: str | None = None,
+        content_b64: str | None = None,
+        allow_binary: bool = False,
         sim_ns: int | None = None,
         readonly: bool = False,
     ) -> Mapping[str, Any]:
         msg: dict[str, Any] = {"op": op, "path": rel_path}
         if content is not None:
             msg["content"] = content
+        if content_b64 is not None:
+            msg["content_b64"] = content_b64
+        if allow_binary:
+            msg["allow_binary"] = True
         if sim_ns is not None:
             msg["sim_ns"] = int(sim_ns)
         if readonly:
@@ -919,7 +926,11 @@ class QEMUWorkstationBackend:
                 ]
             )
         elif transport == "http_fwd":
-            # SLIRP restrict=on blocks internet; cmd:nc opens a fresh host TCP connection per request.
+            # SLIRP restrict=on blocks internet while guestfwd routes guest 10.0.2.2:<guest_port>
+            # to the host's trusted LabHTTPServer on 127.0.0.1:<host_port>.
+            # Using cmd:nc spawns a fresh host TCP connection per guest HTTP request (unlike a
+            # static -tcp: chardev, which binds a single connection at QEMU startup and hangs on
+            # subsequent connections).
             netdev_arg = "user,id=net0,restrict=on"
             if self._config.lab_http_host_port > 0:
                 netdev_arg += (
@@ -1132,21 +1143,54 @@ class QEMUWorkstationBackend:
                 self._agent.sync_file(
                     op="write_file",
                     rel_path=rel_posix,
-                    content=dst.read_text(encoding="utf-8", errors="replace"),
                     sim_ns=ready_ns,
+                    **self._host_file_sync_kwargs(dst),
                 )
         for op, rel_posix, stamp_ns in pending_file_ops:
             if op == "delete_file":
                 self._agent.sync_file(op="delete_file", rel_path=rel_posix)
+            elif op == "write_binary_file":
+                dst = self._workspace_dir / rel_posix
+                if dst.is_file():
+                    self._agent.sync_file(
+                        op="write_file",
+                        rel_path=rel_posix,
+                        content_b64=base64.b64encode(dst.read_bytes()).decode("ascii"),
+                        sim_ns=stamp_ns,
+                    )
             else:
                 dst = self._workspace_dir / rel_posix
                 if dst.is_file():
                     self._agent.sync_file(
                         op="write_file",
                         rel_path=rel_posix,
-                        content=dst.read_text(encoding="utf-8", errors="replace"),
                         sim_ns=stamp_ns,
+                        **self._host_file_sync_kwargs(dst),
                     )
+
+    @staticmethod
+    def _host_file_sync_kwargs(path: Path) -> dict[str, str]:
+        raw = path.read_bytes()
+        if b"\x00" not in raw and b"\r" not in raw:
+            try:
+                return {"content": raw.decode("utf-8")}
+            except UnicodeDecodeError:
+                pass
+        return {"content_b64": base64.b64encode(raw).decode("ascii")}
+
+    @staticmethod
+    def _write_guest_sync_response(dst: Path, fresp: Mapping[str, Any]) -> bool:
+        raw_b64 = fresp.get("content_b64")
+        if isinstance(raw_b64, str):
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(base64.b64decode(raw_b64))
+            return True
+        content = fresp.get("content")
+        if isinstance(content, str):
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(content, encoding="utf-8")
+            return True
+        return False
 
     def thaw(self) -> None:
         if not self._started:
@@ -1420,13 +1464,10 @@ class QEMUWorkstationBackend:
                 if self._is_protected_lab_order(resolved):
                     continue
                 try:
-                    fresp = self._agent.sync_file(op="read_file", rel_path=rel_str)
+                    fresp = self._agent.sync_file(op="read_file", rel_path=rel_str, allow_binary=True)
                 except (OSError, RuntimeError):
                     continue
-                content = fresp.get("content")
-                if isinstance(content, str):
-                    resolved.parent.mkdir(parents=True, exist_ok=True)
-                    resolved.write_text(content, encoding="utf-8")
+                if self._write_guest_sync_response(resolved, fresp):
                     if self._sim_ns > 0:
                         os.utime(resolved, ns=(self._sim_ns, self._sim_ns))
             self._synced_exec_counter = self._exec_counter
@@ -1652,15 +1693,12 @@ class QEMUWorkstationBackend:
                     for rel_posix in resp["output_paths"]:
                         rel_s = str(rel_posix)
                         try:
-                            fresp = self._agent.sync_file(op="read_file", rel_path=rel_s)
+                            fresp = self._agent.sync_file(op="read_file", rel_path=rel_s, allow_binary=True)
                         except (OSError, RuntimeError):
                             continue
-                        content = fresp.get("content")
-                        if isinstance(content, str):
-                            dst_w = (job_work / rel_s).resolve()
-                            if job_work in dst_w.parents:
-                                dst_w.parent.mkdir(parents=True, exist_ok=True)
-                                dst_w.write_text(content, encoding="utf-8")
+                        dst_w = (job_work / rel_s).resolve()
+                        if job_work in dst_w.parents:
+                            self._write_guest_sync_response(dst_w, fresp)
 
         post_manifest = _snapshot_tree_manifest(job_work)
         changed_rel_paths: list[str] = []
@@ -1798,6 +1836,28 @@ class QEMUWorkstationBackend:
                 self._pending_file_sync_ops.append(("write_file", rel_posix, stamp_ns))
             else:
                 self._agent.sync_file(op="write_file", rel_path=rel_posix, content=content, sim_ns=stamp_ns)
+
+    def write_binary_file(self, path: str, data: bytes, *, sim_ns: int | None = None) -> None:
+        resolved = self._resolve_path(path)
+        if self._is_protected_lab_order(resolved):
+            raise PermissionError(f"cannot overwrite protected order file: {self._lab_order_filename}")
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        raw = bytes(data)
+        resolved.write_bytes(raw)
+        stamp_ns = sim_ns if sim_ns is not None else self._sim_ns
+        if stamp_ns > 0:
+            os.utime(resolved, ns=(stamp_ns, stamp_ns))
+        if not self._config.dry_run_local and self._started:
+            rel_posix = resolved.relative_to(self._workspace_dir).as_posix()
+            if self._frozen:
+                self._pending_file_sync_ops.append(("write_binary_file", rel_posix, stamp_ns))
+            else:
+                self._agent.sync_file(
+                    op="write_file",
+                    rel_path=rel_posix,
+                    content_b64=base64.b64encode(raw).decode("ascii"),
+                    sim_ns=stamp_ns,
+                )
 
     def edit_file(self, path: str, target: str, replacement: str, *, sim_ns: int | None = None) -> None:
         resolved = self._resolve_path(path)

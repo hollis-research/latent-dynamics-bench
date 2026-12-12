@@ -1,4 +1,4 @@
-"""Command-line entry points for the workcell engine."""
+"""Command-line entry points for the v2 workcell engine (no files under scripts/)."""
 
 from __future__ import annotations
 
@@ -6,8 +6,9 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
-from typing import Any, Sequence
+from typing import Sequence
 
 from .registry import list_registered_worlds, load_world
 from .visible_registry import audit_all_model_visible_text
@@ -16,10 +17,13 @@ from .visible_registry import audit_all_model_visible_text
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 FROZEN_CONTRACT_DIGESTS: dict[str, str] = {
-    "workcell/scoring/decision.py": "4aae7616fda3d879d508471a16015f3750814d3b54d3e4e3070990573e801502",
-    "workcell/scoring/prediction.py": "64f777021aa6d7d3f9ae0cd37696fa55325c82a870ca26d0feca4787f09a6fcf",
-    "workcell/scoring/self_forecast.py": "bbe7ace44192e6005b86f44babb44d4e1de1eeab167781fb8b084df31bbce0f2",
-    "workcell/scoring/funnel.py": "d8bbc7828a1c7ac0a417611aed9354ce976d5c707cb519f28f077be9234c6ac5",
+    "organon/gyms/mechanics.py": "3bfc1bab6f3ab618a2084093976466e61dc760864a65f0d077cb401f9f242d6f",
+    "organon/gyms/thermal_v2.py": "1492f4896676aa305b1ae32005c56cbf0cccec4a3b74ecc53282935dbae534bb",
+    "organon/gyms/gene_regulation_v2.py": "5a1aba9681ce48c706260aff78bc0813cb7fef4cdc63bde5317c8a28499a77a8",
+    "organon/gyms/kinetics_v3.py": "31f827cb534a263e936a8e9f4b57ce9946da4af0be9c8a6544ce52d7f4b67e20",
+    "organon/score/ensemble.py": "d903fda28bcbdf8430d240240063045ef1620b3f50101a3f412aff592d771b21",
+    "config/oscillator-v1-charter.md": "7c4fa269cc5c195857d3def7184c2a0f7b3bff541450d0a500483ce351cf22f2",
+    "uv.lock": "88b0c6ee08ddd374d25f81fc3499978e4e498a4e68a1e7d4530159c1fc6d6ffc",
 }
 
 
@@ -30,7 +34,19 @@ def _cmd_info(_args: argparse.Namespace) -> int:
 
 
 def _expected_frozen_digests() -> dict[str, str]:
-    return dict(FROZEN_CONTRACT_DIGESTS)
+    digests = dict(FROZEN_CONTRACT_DIGESTS)
+    pyproject_path = REPO_ROOT / "pyproject.toml"
+    is_monorepo_pkg = (
+        pyproject_path.is_file()
+        and re.search(
+            r'(?m)^name\s*=\s*"organon-benchmark"\s*$',
+            pyproject_path.read_text(encoding="utf-8"),
+        )
+        is not None
+    )
+    if not is_monorepo_pkg:
+        digests.pop("uv.lock", None)
+    return digests
 
 
 def _cmd_verify_digests(_args: argparse.Namespace) -> int:
@@ -175,7 +191,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_info = sub.add_parser("info", help="List registered worlds")
     p_info.set_defaults(func=_cmd_info)
 
-    p_dig = sub.add_parser("verify-digests", help="Verify frozen scoring core SHA-256 digests")
+    p_dig = sub.add_parser("verify-digests", help="Verify frozen v1 contract SHA-256 digests")
     p_dig.set_defaults(func=_cmd_verify_digests)
 
     p_vis = sub.add_parser("audit-visible", help="Audit all model-visible strings for a world")

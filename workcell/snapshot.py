@@ -13,7 +13,7 @@ from typing import Any, Callable, Mapping, Sequence
 import uuid
 
 from .canonical import canonical_json, canonical_sha256
-from .clock import SimulatedClock
+from .clock import SimulatedClock, resolve_clock_timing
 from .events import EventQueue, HookRegistry
 from .seeds import TIER_REVISION
 from .types import (
@@ -83,7 +83,7 @@ def metadata_to_dict(metadata: RunMetadata) -> dict[str, Any]:
 
 
 def metadata_from_dict(data: Mapping[str, Any]) -> RunMetadata:
-    """Deserialize ``RunMetadata`` from a snapshot dictionary with backward compatibility."""
+    """Deserialize ``RunMetadata`` from a snapshot dictionary with legacy backward compatibility."""
     conc_raw = data.get("concurrency", {})
     concurrency = ConcurrencyConfig(
         max_concurrent_runs=int(conc_raw.get("max_concurrent_runs", 4)),
@@ -124,7 +124,7 @@ def metadata_from_dict(data: Mapping[str, Any]) -> RunMetadata:
 
 @dataclass(frozen=True)
 class ActionLogEntry:
-    """One recorded action or turn event for deterministic replay."""
+    """One recorded action or turn event for SPEC §4(a) deterministic replay."""
 
     seq: int
     turn_index: int
@@ -787,8 +787,14 @@ def replay_action_log(
     lab_order_filename: str = "work_order.md",
     strict: bool = True,
 ) -> ReplayReport:
-    """Deterministically replay a recorded action log and verify byte-identical outputs."""
-    from .runtime import WorkcellRuntime  # lazy import avoids cycle
+    """Deterministically replay a recorded action log per SPEC-v2 §4(a).
+
+    Replays with recorded foreground compute durations and workstation outputs,
+    re-executing lab operations, simulated clock, event queue, hook registry,
+    ledger, and harness formatting live, then verifying byte-identical equality
+    across lab responses, simulated clock, ledger, and harness text.
+    """
+    from .runtime import WorkcellRuntime  # lazy to avoid module-import cycle
 
     entries = [
         entry if isinstance(entry, ActionLogEntry) else ActionLogEntry.from_dict(entry)
@@ -813,6 +819,7 @@ def replay_action_log(
         deadline_iso=deadline_iso,
         timezone=world_plugin.site_timezone,
         hours_allocated=hours_allocated,
+        **resolve_clock_timing(tier_spec),
     )
     event_queue = EventQueue(run_seed=metadata.run_seed)
     hook_registry = HookRegistry()
@@ -903,7 +910,8 @@ def replay_action_log(
                     sleep_charged_seconds=entry.sleep_charged_seconds,
                 )
                 is_final = entry.kind == "final_window_tool"
-                # Supply recorded predictor validation when no custom validator is given.
+                # If a predictor validation occurred in live run, supply recorded validation
+                # when no custom validator is supplied.
                 if (
                     entry.tool_name in {"validate_predictor", "submit_predictor"}
                     and entry.recorded_exec is not None

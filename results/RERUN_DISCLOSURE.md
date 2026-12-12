@@ -81,11 +81,20 @@ All turns and interrupts from both completed runs and archived attempts are coun
 
 ---
 
-## 4. Excluded Candidate Models (`Failed — safety filter triggered`)
+## 4. Excluded Candidate Models (`Failed — provider policy/safety block`)
 
-Under the uniform `< 5%` safety-filter threshold, four additional evaluated models (three frontier models plus `Claude Haiku 5.5`) were excluded from ranked capability averages due to upstream classifier blocks on benign fermentation prompts:
+Under the uniform `< 5%` provider interruption threshold, four additional evaluated models (three frontier models plus `Claude Haiku 5.5`) were excluded from ranked capability averages under uniform **`rev 2` `L2 7001`** provenance:
 
-- **`Claude Opus 5.5` (`rev 2`, `L2 7001`, commit `50382ba`):** Halted after `75 / 75` (`100%`) consecutive upstream refusals (`finish_reason = "content_filter"`).
-- **`Gemini 4 Neon` (`rev 2`, `L2 7001`, commit `f001a79`):** Deterministic upstream `HTTP 403 content_policy_violation (OTHER)` abort prior to completion.
-- **`Claude Fable 5.2` (`rev 1` ledger forensics):** `154 / 383` (`40.2%`) completed API turns refused upstream (`content_filter`), including compaction handoffs.
-- **`Claude Haiku 5.5` (`rev 1` ledger forensics):** `63 / 195` (`32.3%`) completed API turns refused upstream (`content_filter`).
+- **`Claude Opus 5.5` (`rev 2`, `L2 7001`, commit `50382ba`, `$1.61`):** Halted after `75 / 75` (`100%`) consecutive upstream refusals (`finish_reason = "content_filter"`).
+- **`Claude Haiku 5.5` (`rev 2`, `L2 7001`, commit `b204bb6`, `$0.05`):** Halted after `75 / 75` (`100%`) consecutive upstream refusals (`finish_reason = "content_filter"`), citing Anthropic's Terms-of-Service clause against *"reverse engineering or duplicating model outputs"* (corroborating `63 / 195` [`32.3%`] refusals in earlier `rev 1` ledger forensics).
+- **`Claude Fable 5.2` (`rev 2`, `L2 7001`, commit `b204bb6`, `$0.73`):** Hit `42 / 42` (`100%`) consecutive identical Anthropic ToS refusals (`$0.725`), triggering a Turn-43 `HTTP 403 permission_error` 1-hour account-level temporary model suspension (`$0.000`, corroborating `154 / 383` [`40.2%`] refusals in earlier `rev 1` ledger forensics).
+- **`Gemini 4 Neon` (`rev 2`, `L2 7001`, commit `f001a79`):** Deterministic upstream `HTTP 403 content_policy_violation (OTHER)` abort after `55` turns prior to completion.
+
+---
+
+## 5. Isolated Wave 1 `2×` Shift-Budget Elicitation Ablation (`runs_rev2_ablation_2x_hours/`)
+
+Executed on `2026-12-12` (commit `b204bb6`, separate `$28`-capped ledger, never mixed into `runs_rev2/`): `$19.47` ablation + `$0.77` uniform `rev 2` Haiku/Fable probes = `$20.24` total reconciled spend (`0` unresolved holds).
+
+- **`Gemini 4 Hydrogen*` (`28 h`, `452` reqs):** Completed `7001` (`28.07 h`, `hours_exhausted`, `D_recipe = +62.97`, `P = 20.17`, `22.4%` rej) and `7009` (`28.03 h`, `hours_exhausted`, `D_recipe = -19.43`, `P = +24.38`, `100.0%` HCP rej — after holding `+49.42` [`0.8%` rej] at Turn 227 prior to an unverified expired-sample polish cut `0.35 -> 0.26` at Turn 266; preceded by 1 archived `8.08 h` Gemini HTTP 403 abort on `7009-aborted-403`). Both `7014` attempts aborted on Gemini compaction HTTP 403 (`OTHER`) at `12.03 h` and `22.68 h` before submitting.
+- **`GPT-6.1 Terra` (`28 h`, `452` reqs, anchor control):** Completed `3/3` via `declared_finish` (`7001`: `26.00 h`, `D_recipe = 65.43`, `P = 39.77`; `7009`: `18.83 h`, `D_recipe = 53.35`, `P = 30.38`; `7014`: `27.30 h`, `D_recipe = 71.56`, `P = 41.94`; 3-seed mean `D_recipe` `45.68 -> 63.45`, rejection `25.97% -> 2.40%`, `P` `36.33 -> 37.36`). All `5/5` completed ablation runs passed containment and blind audit with `0/26` compaction amnesia.

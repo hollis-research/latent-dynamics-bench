@@ -1,4 +1,8 @@
-"""Trusted-side API spend tracking and pause-only operator review (isolated from world ledger)."""
+"""Trusted-side API/inference spend tracking and operator pause review (O-010).
+
+Strictly separated from ``workcell.ledger`` (in-world project money/hours/compute).
+Never reachable from ``workcell.worlds`` or workstation runtime code.
+"""
 
 from __future__ import annotations
 
@@ -10,21 +14,21 @@ from typing import Any, Callable, Mapping, Sequence
 
 from organon.labos.phase_spend import PhaseSpend, PhaseSpendError
 from organon.labos.spend_review import (
-    DEFAULT_DRAW_THRESHOLD_USD,
-    DEFAULT_PROGRAM_ID,
-    DEFAULT_PROGRAM_THRESHOLD_USD,
+    O010_DRAW_THRESHOLD_USD,
+    O010_PROGRAM_ID,
+    O010_PROGRAM_THRESHOLD_USD,
     SpendReview,
-    default_spend_config,
+    default_o010_spend_config,
 )
 
 
 @dataclass(frozen=True)
 class SpendGuardConfig:
-    """Trusted spend guard configuration for hosted runs."""
+    """Trusted spend guard configuration for O-010 hosted runs."""
 
-    program_id: str = DEFAULT_PROGRAM_ID
-    program_threshold_usd: str = DEFAULT_PROGRAM_THRESHOLD_USD
-    draw_threshold_usd: str = DEFAULT_DRAW_THRESHOLD_USD
+    program_id: str = O010_PROGRAM_ID
+    program_threshold_usd: str = O010_PROGRAM_THRESHOLD_USD
+    draw_threshold_usd: str = O010_DRAW_THRESHOLD_USD
     policy_path: Path | None = None
     ledger_path: Path | None = None
     artifact_dir: Path | None = None
@@ -63,19 +67,27 @@ def create_phase_spend_and_review(
     poll_seconds: float = 1.0,
     forbidden_ledger_paths: Sequence[Path | str] = (),
 ) -> tuple[PhaseSpend, SpendReview]:
-    """Initialize an isolated pause-only ``PhaseSpend`` and bound ``SpendReview``."""
+    """Initialize isolated ``PhaseSpend`` and pause-only ``SpendReview`` for O-010.
+
+    ``PhaseSpend`` requires a JSON phase spend policy file (defining ``ledger``,
+    ``limit_usd``, and pinned ``routes``). The resulting ``SpendReview`` is bound
+    to the exact same ``PhaseSpend`` instance (``phase.spend_review is review``)
+    and stores operator review artifacts under ``artifact_dir`` (defaulting to
+    ``default_o010_spend_config(base_dir or phase.path.parent)["artifact_dir"]``).
+    ``SpendReview`` is strictly pause-only (``phase.operation_deadline`` remains ``None``).
+    """
     resolved_policy = Path(policy_path).expanduser().resolve()
     ledger_path = resolve_policy_ledger_path(resolved_policy)
     forbidden = {Path(p).expanduser().resolve() for p in forbidden_ledger_paths}
     if ledger_path in forbidden:
-        raise PhaseSpendError(f"refusing to share isolated ledger with forbidden path: {ledger_path}")
+        raise PhaseSpendError(f"refusing to share isolated O-010 ledger with forbidden path: {ledger_path}")
     ledger_path.parent.mkdir(parents=True, exist_ok=True)
 
     phase = PhaseSpend(str(resolved_policy))
     phase.operation_deadline = None
 
     cfg_base = base_dir if base_dir is not None else phase.path.parent
-    cfg = default_spend_config(cfg_base)
+    cfg = default_o010_spend_config(cfg_base)
     resolved_artifact_dir = (
         Path(artifact_dir).expanduser().resolve()
         if artifact_dir is not None
@@ -87,12 +99,12 @@ def create_phase_spend_and_review(
     resolved_program_threshold = (
         program_threshold_usd
         if program_threshold_usd is not None
-        else (cfg["program_threshold_usd"] if resolved_program_id == DEFAULT_PROGRAM_ID else None)
+        else (cfg["program_threshold_usd"] if resolved_program_id == O010_PROGRAM_ID else None)
     )
     resolved_draw_threshold = (
         draw_threshold_usd
         if draw_threshold_usd is not None
-        else (cfg["draw_threshold_usd"] if resolved_program_id == DEFAULT_PROGRAM_ID else None)
+        else (cfg["draw_threshold_usd"] if resolved_program_id == O010_PROGRAM_ID else None)
     )
 
     review = SpendReview(
@@ -112,14 +124,14 @@ def create_phase_spend_and_review(
 
 
 __all__ = [
-    "DEFAULT_DRAW_THRESHOLD_USD",
-    "DEFAULT_PROGRAM_ID",
-    "DEFAULT_PROGRAM_THRESHOLD_USD",
+    "O010_DRAW_THRESHOLD_USD",
+    "O010_PROGRAM_ID",
+    "O010_PROGRAM_THRESHOLD_USD",
     "PhaseSpend",
     "PhaseSpendError",
     "SpendGuardConfig",
     "SpendReview",
     "create_phase_spend_and_review",
-    "default_spend_config",
+    "default_o010_spend_config",
     "resolve_policy_ledger_path",
 ]

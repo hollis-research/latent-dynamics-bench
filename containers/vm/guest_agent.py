@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
-"""In-guest virtio-serial clock, filesystem, and execution daemon for the VM."""
+"""In-guest virtio-serial clock, filesystem, and execution agent for the VM workstation.
+
+Designed to run as PID 1 (or a root daemon) inside an isolated Linux VM booted
+with a virtio-serial port named ``org.workstation.agent``. Because the guest
+kernel owns ``CLOCK_REALTIME`` directly, ``clock_settime`` sets both wall-clock
+syscalls and ext4 filesystem timestamps natively without any userspace time shim.
+"""
 
 from __future__ import annotations
 
+import base64
 from collections import deque
 import ctypes
 import errno
@@ -45,12 +52,13 @@ MAX_INLINE_SYNC_FILE_BYTES = 4 * 1024 * 1024
 MAX_MANIFEST_CRC_BYTES = 1024 * 1024
 MAX_EXEC_OUTPUT_BYTES = 32 * 1024 * 1024
 
-# Linux ioctl constants (RTC, immutable flag, NIC/route bringup) and mount flags.
+# Linux ioctl constants for RTC, immutable file flags, and minimal NIC bringup.
 RTC_SET_TIME = 0x4024700A
 FS_IOC_GETFLAGS = 0x80086601
 FS_IOC_SETFLAGS = 0x40086602
 FS_IMMUTABLE_FL = 0x00000010
 
+# Linux ioctl constants for minimal loopback + SLIRP NIC bringup (no iproute2 needed).
 SIOCSIFFLAGS = 0x8914
 SIOCGIFFLAGS = 0x8913
 SIOCSIFADDR = 0x8916
@@ -61,6 +69,7 @@ IFF_RUNNING = 0x40
 RTF_UP = 0x0001
 RTF_GATEWAY = 0x0002
 
+# Linux mount constants
 MS_BIND = 4096
 MS_RDONLY = 1
 
@@ -274,19 +283,35 @@ def _configure_iface(ifname: str, ip_addr: str, netmask: str, gateway: str | Non
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         name_bytes = ifname.encode("ascii")[:15]
+        # Set IPv4 address
         addr_pack = struct.pack("16sH2s4s8s", name_bytes, socket.AF_INET, b"\x00\x00", socket.inet_aton(ip_addr), b"\x00" * 8)
         fcntl.ioctl(sock.fileno(), SIOCSIFADDR, addr_pack)
+        # Set netmask
         mask_pack = struct.pack("16sH2s4s8s", name_bytes, socket.AF_INET, b"\x00\x00", socket.inet_aton(netmask), b"\x00" * 8)
         fcntl.ioctl(sock.fileno(), SIOCSIFNETMASK, mask_pack)
+        # Bring interface UP
         ifreq = struct.pack("16sH14s", name_bytes, 0, b"\x00" * 14)
         res = fcntl.ioctl(sock.fileno(), SIOCGIFFLAGS, ifreq)
         flags = struct.unpack("16sH14s", res)[1]
         flags |= IFF_UP | IFF_RUNNING
         fcntl.ioctl(sock.fileno(), SIOCSIFFLAGS, struct.pack("16sH14s", name_bytes, flags, b"\x00" * 14))
+        # Optional default route (aarch64/x86_64 64-bit struct rtentry)
         if gateway:
             sockaddr_zero = struct.pack("H2s4s8s", socket.AF_INET, b"\x00\x00", socket.inet_aton("0.0.0.0"), b"\x00" * 8)
             sockaddr_gw = struct.pack("H2s4s8s", socket.AF_INET, b"\x00\x00", socket.inet_aton(gateway), b"\x00" * 8)
-            # 64-bit Linux struct rtentry layout (x86_64/aarch64)
+            # struct rtentry on 64-bit Linux:
+            # unsigned long rt_pad1 (8)
+            # struct sockaddr rt_dst (16)
+            # struct sockaddr rt_gateway (16)
+            # struct sockaddr rt_genmask (16)
+            # unsigned short rt_flags (2)
+            # short rt_pad2 (2)
+            # unsigned long rt_pad3 (8, aligned to 8 -> 4 bytes padding before)
+            # unsigned char rt_tos (1), rt_class (1), short rt_pad4[3] (6)
+            # short rt_metric (2)
+            # char *rt_dev (8, aligned to 8 -> 6 bytes padding before)
+            # unsigned long rt_mtu (8), rt_window (8)
+            # unsigned short rt_irtt (2) + 6 bytes tail pad
             rtentry = struct.pack(
                 "Q16s16s16sHH4xQBB6sh6xQQQ8s",
                 0,
@@ -323,7 +348,7 @@ def _setup_network() -> None:
     net_dir = Path("/sys/class/net")
     if not net_dir.is_dir():
         return
-    # Prefer hardware/virtio NICs over virtual interfaces.
+    # Prefer real PCI/virtio NICs (entries with a `device` symlink, skipping virtual bond0/dummy0/sit0).
     candidates = [
         entry.name
         for entry in sorted(net_dir.iterdir())
@@ -436,6 +461,7 @@ class _BoundedOutputBuffer:
                 self._head_chunks.append(chunk)
                 self._head_bytes += chunk_bytes
                 return
+            # Split across head boundary by character proportion so head stays bounded.
             split_idx = min(len(chunk), max(0, avail))
             while split_idx > 0 and len(chunk[:split_idx].encode("utf-8", errors="replace")) > avail:
                 split_idx = max(0, split_idx - max(1, (len(chunk[:split_idx].encode("utf-8", errors="replace")) - avail) // 4 + 1))
@@ -460,6 +486,7 @@ class _BoundedOutputBuffer:
                     self._tail_chunks.popleft()
                     self._tail_bytes -= old_bytes
                 else:
+                    # Single oversized chunk in tail: trim prefix to fit tail_limit.
                     keep_chars = min(len(old_text), self.tail_limit)
                     trimmed = old_text[-keep_chars:] if keep_chars > 0 else ""
                     while trimmed and len(trimmed.encode("utf-8", errors="replace")) > self.tail_limit:
@@ -975,13 +1002,17 @@ class GuestAgent:
 
     def _handle_write_file(self, req: dict[str, Any]) -> dict[str, Any]:
         target = self._resolve_workspace_path(str(req["path"]))
+        raw_b64 = req.get("content_b64")
         content = str(req.get("content", ""))
         sim_ns = req.get("sim_ns")
         readonly = bool(req.get("readonly", False))
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
             _set_immutable_flag(target, False)
-        target.write_text(content, encoding="utf-8")
+        if raw_b64 is not None:
+            target.write_bytes(base64.b64decode(str(raw_b64), validate=True))
+        else:
+            target.write_text(content, encoding="utf-8")
         try:
             cur = target.parent
             ws_real = WORKSPACE_ROOT.resolve()
@@ -1007,6 +1038,14 @@ class GuestAgent:
         target = self._resolve_workspace_path(str(req["path"]))
         if not target.is_file():
             return {"error": f"file not found: {req['path']}"}
+        if bool(req.get("allow_binary", False)):
+            raw = target.read_bytes()
+            if b"\x00" not in raw and b"\r" not in raw:
+                try:
+                    return {"ok": True, "content": raw.decode("utf-8")}
+                except UnicodeDecodeError:
+                    pass
+            return {"ok": True, "content_b64": base64.b64encode(raw).decode("ascii")}
         return {"ok": True, "content": target.read_text(encoding="utf-8", errors="replace")}
 
     def _handle_delete_file(self, req: dict[str, Any]) -> dict[str, Any]:

@@ -68,21 +68,21 @@ def test_crossing_waits_then_doubles_without_dollar_refusal(policy):
         assert not future.done()
         assert approve(gate, review) == 2_000_000
         second = future.result(timeout=3)
-    assert second > first  # Phase cap and draw guard pause only; they do not stop runs.
+    assert second > first  # Historical phase cap and draw guard do not stop v1.
     assert gate.pause_seconds > 0
     assert gate.report()["pauses"][0]["duration"] > 0
     restarted = attach(PhaseSpend(str(policy)), policy)
     assert restarted.report()["reviews"][0]["next_threshold"] == 2_000_000
 
 
-def test_program_threshold_serializes_concurrent_draws_and_excludes_prior(policy):
+def test_program_threshold_serializes_concurrent_draws_and_excludes_legacy(policy):
     phase = PhaseSpend(str(policy))
-    prior = phase.reserve(MODEL, 1_200_000)
-    phase.settle(prior, "0.0012", "prior")
+    legacy = phase.reserve(MODEL, 1_200_000)
+    phase.settle(legacy, "0.0012", "legacy")
     a = attach(phase, policy, threshold="1", program="0.001")
     bphase = PhaseSpend(str(policy))
     b = attach(bphase, policy, draw="draw-b", threshold="1", program="0.001")
-    first = phase.reserve(MODEL, 1_100_000)  # Prior $0.0012 is excluded.
+    first = phase.reserve(MODEL, 1_100_000)  # Legacy $0.0012 is excluded.
     with ThreadPoolExecutor() as pool:
         future = pool.submit(bphase.reserve, MODEL, 100)
         review = pending(b)[0]

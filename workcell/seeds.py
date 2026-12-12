@@ -52,7 +52,13 @@ def enforce_seed_pool_policy(
     mode: str = "benchmark",
     allow_dev_seed: bool = False,
 ) -> str:
-    """Enforce benchmark vs. dev seed pool separation and return the pool label."""
+    """Enforce benchmark/dev seed pool separation and return the resolved pool label.
+
+    In ``mode="benchmark"``, development seeds are rejected with ``ValueError`` unless
+    ``allow_dev_seed=True`` (returning ``"dev_unscored"``).
+    In ``mode="dev"``, sealed leaderboard seeds are always rejected with ``ValueError``
+    so development work never contaminates leaderboard seeds.
+    """
     s = _normalize_seed(seed)
     normalized_mode = str(mode).strip().lower()
     if normalized_mode not in _VALID_MODES:
@@ -69,7 +75,7 @@ def enforce_seed_pool_policy(
             )
         return pool
 
-    # Prevent dev contamination of sealed seeds.
+    # normalized_mode == "dev"
     if pool == "sealed_leaderboard":
         raise ValueError(
             f"seed {s} belongs to SEALED_LEADERBOARD_SEEDS and cannot be used in dev mode"
@@ -78,7 +84,13 @@ def enforce_seed_pool_policy(
 
 
 def compute_world_physics_sha256(world_pkg_dir: Path | str) -> str:
-    """Compute deterministic SHA-256 over world ``.py``/``.c``/``.h`` sources and frozen core scoring modules."""
+    """Compute a deterministic SHA-256 over world ``.py``/``.c``/``.h`` sources and scoring modules.
+
+    Hashes every ``.py``, ``.c``, and ``.h`` file under ``world_pkg_dir`` (sorted by
+    POSIX relative path, excluding ``__pycache__`` and compiled binaries) together with
+    ``workcell/scoring/{decision,prediction,self_forecast,funnel}.py`` so any physics or
+    scoring change automatically invalidates cached ``V*`` and sealed-truth artifacts.
+    """
     pkg_root = Path(world_pkg_dir).expanduser().resolve()
     if not pkg_root.is_dir():
         raise FileNotFoundError(f"world package directory does not exist: {pkg_root}")

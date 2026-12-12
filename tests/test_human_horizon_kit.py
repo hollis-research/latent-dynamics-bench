@@ -127,12 +127,13 @@ def _synthetic_cohort() -> dict[str, Any]:
 
     return {
         "schema_version": "1.0",
-        "benchmark": "Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)",
+        "benchmark": "LDB v1 · Bioreactor (rev 1, L1-L3)",
         "experts": experts,
     }
 
 
 def test_kit_deliverables_exist_and_preserve_seed_hygiene() -> None:
+    """All required kit files exist and leak zero hidden parameters or VAL/SEALED seeds."""
     required = [
         HUMAN_DIR / "README.md",
         HUMAN_DIR / "expert_briefing_packet.md",
@@ -142,6 +143,7 @@ def test_kit_deliverables_exist_and_preserve_seed_hygiene() -> None:
     for path in required:
         assert path.exists() and path.stat().st_size > 200, f"Missing or empty: {path}"
 
+    # Participant-facing docs must never leak internal simulator fields or sealed seed numbers.
     forbidden_tokens = [
         "q_ap_max",
         "probe_init_offset",
@@ -165,14 +167,17 @@ def test_kit_deliverables_exist_and_preserve_seed_hygiene() -> None:
 
 
 def test_generate_template_cli_and_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """--generate-template creates a valid JSON file that parses and analyzes cleanly."""
     mod = _load_analyzer_module()
 
+    # Default filename in cwd
     monkeypatch.chdir(tmp_path)
     rc = mod.main(["--generate-template"])
     assert rc == 0
     default_tpl = tmp_path / "responses_template.json"
     assert default_tpl.exists()
 
+    # Explicit path
     explicit_tpl = tmp_path / "nested" / "custom_template.json"
     rc2 = mod.main(["--generate-template", str(explicit_tpl)])
     assert rc2 == 0
@@ -195,6 +200,7 @@ def test_generate_template_cli_and_roundtrip(tmp_path: Path, monkeypatch: pytest
 
 
 def test_geometric_mean_and_lognormal_ci_exact_math() -> None:
+    """Geometric mean and Student-t log-normal 95% CI match closed-form formulas."""
     mod = _load_analyzer_module()
     vals = [8.0, 10.0, 12.5, 16.0, 20.0]
     res = mod.geometric_mean_with_lognormal_ci(vals)
@@ -218,6 +224,7 @@ def test_geometric_mean_and_lognormal_ci_exact_math() -> None:
 
 
 def test_subtask_lognormal_convolution_determinism_and_degenerate_case() -> None:
+    """Log-normal convolution is deterministic, preserves ordering, and matches exact point sums."""
     mod = _load_analyzer_module()
 
     point_subtasks = {
@@ -239,13 +246,16 @@ def test_subtask_lognormal_convolution_determinism_and_degenerate_case() -> None
     b = mod.convolve_lognormal_subtasks(spread_subtasks, n_draws=10_000, seed=123)
     assert a == b
     assert a["convolved_p10"] < a["convolved_p50"] < a["convolved_p90"]
+    # Independent convolution narrows total relative spread compared to naive comonotonic sum
     assert a["convolved_p10"] > a["sum_p10"]
     assert a["convolved_p90"] < a["sum_p90"]
 
 
 def test_icc_agreement_and_consistency() -> None:
+    """ICC(2,1)/ICC(2,k) equal 1.0 for identical raters and penalize systematic rater bias."""
     mod = _load_analyzer_module()
 
+    # Perfect agreement across 3 tiers x 4 raters
     perfect = np.array(
         [
             [2.0, 2.0, 2.0, 2.0],
@@ -259,7 +269,7 @@ def test_icc_agreement_and_consistency() -> None:
     assert res_perf["icc_2_k"] == pytest.approx(1.0, abs=1e-12)
     assert res_perf["icc_3_1"] == pytest.approx(1.0, abs=1e-12)
 
-    # Pure additive rater shift leaves consistency at 1.0 but lowers agreement.
+    # Pure additive rater shift: consistency ICC(3,1)=1.0, absolute agreement ICC(2,1) < 1.0
     shifted = perfect + np.array([[0.0, 0.4, -0.4, 0.8]])
     res_shift = mod.compute_icc(shifted)
     assert res_shift["icc_3_1"] == pytest.approx(1.0, abs=1e-12)
@@ -268,6 +278,7 @@ def test_icc_agreement_and_consistency() -> None:
 
 
 def test_metr_logistic_horizon_exact_recovery_and_edge_cases() -> None:
+    """METR logistic curve fit recovers exact synthetic (T_50, T_80, beta) and handles edge cases."""
     mod = _load_analyzer_module()
     tier_hours = {"L1": 6.0, "L2": 18.0, "L3": 54.0}
     true_t50 = 18.0
@@ -297,6 +308,7 @@ def test_metr_logistic_horizon_exact_recovery_and_edge_cases() -> None:
     assert fit["t80_ci95"] is not None
     assert fit["t80_ci95"][0] < fit["t80_hours"] < fit["t80_ci95"][1]
 
+    # 0-100 percentage input yields identical T_50 / T_80
     pct_fit = mod.fit_metr_logistic_horizon(
         tier_hours,
         {t: 100.0 * p for t, p in synth_probs.items()},
@@ -306,12 +318,13 @@ def test_metr_logistic_horizon_exact_recovery_and_edge_cases() -> None:
     assert pct_fit["t50_hours"] == pytest.approx(true_t50, rel=1e-5)
     assert pct_fit["t80_hours"] == pytest.approx(true_t80, rel=1e-5)
 
+    # Raw per-trial score lists with pass_threshold=80.0
     trial_fit = mod.fit_metr_logistic_horizon(
         tier_hours,
         {
-            "L1": [90.0, 88.0, 84.0, 82.0, 70.0],
-            "L2": [85.0, 81.0, 72.0, 60.0],
-            "L3": [82.0, 55.0, 40.0, 30.0, 20.0],
+            "L1": [90.0, 88.0, 84.0, 82.0, 70.0],  # 4/5 = 0.80
+            "L2": [85.0, 81.0, 72.0, 60.0],        # 2/4 = 0.50
+            "L3": [82.0, 55.0, 40.0, 30.0, 20.0],  # 1/5 = 0.20
         },
         pass_threshold=80.0,
         bootstrap_n=0,
@@ -320,7 +333,7 @@ def test_metr_logistic_horizon_exact_recovery_and_edge_cases() -> None:
     assert trial_fit["t50_hours"] == pytest.approx(18.0, rel=1e-3)
     assert trial_fit["t80_hours"] == pytest.approx(6.0, rel=1e-3)
 
-    # Quasi-separated targets regularize instead of diverging.
+    # Quasi-separated [1.0, 0.0, 0.0] regularizes cleanly instead of diverging
     sep_fit = mod.fit_metr_logistic_horizon(
         tier_hours, {"L1": 1.0, "L2": 0.0, "L3": 0.0}, bootstrap_n=0
     )
@@ -329,6 +342,7 @@ def test_metr_logistic_horizon_exact_recovery_and_edge_cases() -> None:
     assert tier_hours["L1"] < sep_fit["t50_hours"] < tier_hours["L2"]
     assert sep_fit["t80_hours"] < sep_fit["t50_hours"]
 
+    # Ceiling & floor saturation
     ceil_fit = mod.fit_metr_logistic_horizon(
         tier_hours, {"L1": 1.0, "L2": 1.0, "L3": 1.0}, bootstrap_n=0
     )
@@ -343,6 +357,7 @@ def test_metr_logistic_horizon_exact_recovery_and_edge_cases() -> None:
 
 
 def test_csv_intake_matches_json_and_cli_end_to_end(tmp_path: Path) -> None:
+    """CSV intake matches JSON intake identically, and CLI writes JSON + Markdown outputs."""
     mod = _load_analyzer_module()
     cohort = _synthetic_cohort()
 
@@ -377,6 +392,7 @@ def test_csv_intake_matches_json_and_cli_end_to_end(tmp_path: Path) -> None:
         res_json["inter_rater_agreement"]["icc_2_1"], rel=1e-12
     )
 
+    # Full CLI run with model scores, json-out, and markdown-out
     json_out = tmp_path / "summary.json"
     md_out = tmp_path / "summary.md"
     models = json.dumps(

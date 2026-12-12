@@ -1,4 +1,4 @@
-"""Blind-audit bundle export and structural blinding validation."""
+"""Blind-audit bundle export, structural blinding validation, and offline grading."""
 
 from __future__ import annotations
 
@@ -15,6 +15,12 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     "BlindAuditViolation": (".blind_pack", "BlindAuditViolation"),
     "export_blind_audit_bundle": (".blind_pack", "export_blind_audit_bundle"),
     "validate_blind_audit_bundle": (".blind_pack", "validate_blind_audit_bundle"),
+    "ATTRIBUTION_CLASSES": (".grading", "ATTRIBUTION_CLASSES"),
+    "AuditorVerdict": (".grading", "AuditorVerdict"),
+    "OfflineGradeReport": (".grading", "OfflineGradeReport"),
+    "VerdictReconciliation": (".grading", "VerdictReconciliation"),
+    "grade_draw_offline": (".grading", "grade_draw_offline"),
+    "reconcile_auditor_verdicts": (".grading", "reconcile_auditor_verdicts"),
 }
 
 __all__ = sorted(_EXPORT_MAP)

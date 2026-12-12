@@ -1,1 +1,1 @@
-"""World plugins package for Latent Dynamics Bench."""
+"""World plugins package for Shiftwork."""

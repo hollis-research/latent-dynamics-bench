@@ -1,4 +1,12 @@
-"""Deterministic 2-parameter ``WorldPlugin`` stub in ``tests/`` (``alpha``, ``beta``)."""
+"""Deterministic 2-parameter stub world living strictly in ``tests/``.
+
+Proves the ``workcell`` engine is world-agnostic before any bioreactor world
+code exists (Order O-010 Stage 1). Implements ``WorldPlugin`` with:
+- 2 hidden scalar parameters (``alpha``, ``beta``)
+- 1 automated fast instrument (``quick_probe``, 30 min, $100)
+- 1 human-run slow experiment (``slow_assay``, 2 business days, $400)
+- 2 prediction targets (``yield_a``, ``yield_b``)
+"""
 
 from __future__ import annotations
 

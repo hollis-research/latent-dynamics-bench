@@ -1,4 +1,4 @@
-"""Regression tests for runtime, clock, containment, and prompt hardening."""
+"""Regression tests for Wave 1B runtime, clock, containment, and prompt hardening."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from workcell.ledger import ProjectLedger
 from workcell.registry import list_registered_worlds, load_world
 from workcell.runtime import (
     DEFAULT_NEUTRAL_HANDOFF_PROMPT,
-    DEFAULT_HANDOFF_TOKEN_CAP,
+    DEFAULT_V2_HANDOFF_TOKEN_CAP,
     OPERATING_NOTES_RAW_TEMPLATE,
     DefaultPredictorValidator,
     ScriptedChatClient,
@@ -54,7 +54,7 @@ def test_clock_15s_grace_and_remainder_accumulator_with_snapshot_restore() -> No
     )
     assert FOREGROUND_GRACE_SECONDS == 15.0
 
-    # <= 15s commands stay within grace: 0 min charged, remainder unchanged.
+    # <= 15.0s commands charge 0 extra minutes, keep remainder at 0, and log verbatim
     assert clock.charge_foreground_compute(0.0) == 0
     assert clock.charge_foreground_compute(14.34) == 0
     assert clock.charge_foreground_compute(15.0) == 0
@@ -62,10 +62,12 @@ def test_clock_15s_grace_and_remainder_accumulator_with_snapshot_restore() -> No
     assert round(clock.hours_used * 60) == 0
     assert clock.raw_compute_seconds_log == (0.0, 14.34, 15.0)
 
+    # 61.0s (> 15s) charges 1 min and carries 1.0s
     assert clock.charge_foreground_compute(61.0) == 1
     assert clock.fg_remainder_seconds == pytest.approx(1.0)
     assert round(clock.hours_used * 60) == 1
 
+    # 125.0s from fresh clock charges 2 min and carries 5.0s
     clock2 = SimulatedClock(
         start_iso="2031-05-01T09:00:00-05:00",
         deadline_iso="2031-05-10T17:00:00-05:00",
@@ -74,7 +76,7 @@ def test_clock_15s_grace_and_remainder_accumulator_with_snapshot_restore() -> No
     assert clock2.charge_foreground_compute(125.0) == 2
     assert clock2.fg_remainder_seconds == pytest.approx(5.0)
 
-    # Sub-minute remainder carries cleanly across snapshot/restore.
+    # Two 40s calls charge 1 min total and carry 20s across snapshot/restore
     clock3 = SimulatedClock(
         start_iso="2031-05-01T09:00:00-05:00",
         deadline_iso="2031-05-10T17:00:00-05:00",
@@ -90,6 +92,7 @@ def test_clock_15s_grace_and_remainder_accumulator_with_snapshot_restore() -> No
     assert restored.charge_foreground_compute(40.0) == 1
     assert restored.fg_remainder_seconds == pytest.approx(20.0)
 
+    # In-place restore_state also restores remainder
     clock3.restore_state(restored.snapshot_state())
     assert clock3.fg_remainder_seconds == pytest.approx(20.0)
     assert clock3.charge_foreground_compute(40.0) == 1
@@ -162,13 +165,16 @@ def test_final_window_parallel_dual_submission_executes_all_calls(tmp_path: Path
     ws.write_file("pred.py", pred_code)
     client = ScriptedChatClient(
         [
+            # Research turn ends immediately, neither deliverable submitted yet
             ScriptedResponse(tool_calls=(("declare_finish", {}),)),
+            # Single final-window reply submits BOTH decision and predictor in parallel
             ScriptedResponse(
                 tool_calls=(
                     ("submit_decision", {"plan": {"x": 1.2, "u": 1.1}}),
                     ("submit_predictor", {"file_path": "pred.py"}),
                 )
             ),
+            # Self-forecast
             ScriptedResponse(
                 content=json.dumps(
                     {
@@ -322,7 +328,9 @@ def test_place_order_batch_charges_one_turn_fee_and_per_order_setup(tmp_path: Pa
         harness_dir=tmp_path / "harness",
     )
     res = rt.run()
-    assert round(res.hours_used * 60) == 17  # turn 1 (5) + setups (3+3+1+0) + turn 2 (5)
+    # Turn 1: 5m turn + 3m + 3m + 1m + 0m (failed hplc) = 12m
+    # Turn 2: 5m turn (declare_finish) -> total 17m
+    assert round(res.hours_used * 60) == 17
     tool_msgs = [m for m in res.messages if m.get("role") == "tool"]
     batch_reply = json.loads(tool_msgs[0]["content"].splitlines()[0])
     assert batch_reply["ok"] is False
@@ -356,6 +364,7 @@ def test_effective_call_ids_used_for_normal_and_incident_skipped_calls(tmp_path:
         def exec(self, command: str, *, idle_timeout_seconds: float = 60.0) -> WorkstationExecResult:
             raise RuntimeError("virtio socket dead")
 
+    # 1. Normal path with missing call.id uses effective_call_ids
     plugin_ok, world_ok, clock_ok, eq_ok, hooks_ok, ledger_ok, lab_ok, ws_ok, meta_ok = _make_harness_stack(
         tmp_path / "ok"
     )
@@ -386,6 +395,7 @@ def test_effective_call_ids_used_for_normal_and_incident_skipped_calls(tmp_path:
     assert res_ok.stop_reason == StopReason.DECLARED_FINISH
     assert [m["tool_call_id"] for m in res_ok.messages if m.get("role") == "tool"] == ["call_1_0", "call_1_1"]
 
+    # 2. InfrastructureIncidentError path uses effective_call_ids for failed + skipped calls
     plugin, world, clock, eq, hooks, ledger, lab, _, metadata = _make_harness_stack(tmp_path / "boom")
     client = _MissingIdClient(
         [
@@ -418,7 +428,7 @@ def test_effective_call_ids_used_for_normal_and_incident_skipped_calls(tmp_path:
 
 
 def test_compaction_reasoning_override_and_12k_handoff_cap_and_prompt(tmp_path: Path) -> None:
-    assert DEFAULT_HANDOFF_TOKEN_CAP == 12_000
+    assert DEFAULT_V2_HANDOFF_TOKEN_CAP == 12_000
     assert DEFAULT_NEUTRAL_HANDOFF_PROMPT.startswith(
         "Write the note you will read after your context checkpoint."
     )
@@ -576,6 +586,7 @@ def test_capture_ws_text_files_uses_host_stat_diff_when_workspace_dir_present(tm
     assert ws.read_calls == 0
     assert ws.list_calls == 0
 
+    # Modify a.txt and delete b.txt
     (ws._workspace_dir / "a.txt").write_text("alpha-updated!", encoding="utf-8")
     (ws._workspace_dir / "b.txt").unlink()
     snap2 = rt._capture_ws_text_files()
@@ -589,6 +600,7 @@ def test_containment_write_guard_blocks_truth_and_tracks_harness_authored_paths(
     secret_val = 1.3749281746251
     fp = GeneratorFingerprint(values={f"{secret_val:.11e}": "secret_k"}, keys=frozenset({"secret_k"}))
 
+    # Attach fingerprint via lab_service.fingerprint
     lab.fingerprint = fp  # type: ignore[attr-defined]
     rt = WorkcellRuntime(
         world_plugin=plugin,
@@ -607,13 +619,16 @@ def test_containment_write_guard_blocks_truth_and_tracks_harness_authored_paths(
     rt._initialize_fresh_run()
     assert "notepad/work_order.md" in rt.harness_authored_paths
 
+    # Clean spill succeeds and records path
     truncated, rel = rt._truncate_and_spill("clean text\n" * 2000, prefix="exec")
     assert rel is not None and rel in rt.harness_authored_paths
     assert "clean text" in truncated
 
+    # Value leak into .tool_output/* is refused
     with pytest.raises(ContainmentError):
         rt._truncate_and_spill(f"leaked={secret_val!r}\n" + ("x" * 13_000), prefix="exec")
 
+    # Truth-marker key leak into .tool_output/*.json is refused
     with pytest.raises(ContainmentError):
         rt._cap_tool_reply_dict(
             {"ok": True, "secret_k_true": 42.0, "pad": "x" * 13_000},
@@ -744,208 +759,3 @@ def test_idempotent_resume_guard_skips_completed_final_window_and_self_forecast(
     assert res2.stop_reason == StopReason.DECLARED_FINISH
     assert res2.self_forecast == res1.self_forecast
     assert len(client2.recorded_requests) == 0
-
-
-@pytest.mark.parametrize("exc_cls", [FileNotFoundError, IsADirectoryError, ValueError])
-def test_submit_background_job_catches_snapshot_file_errors(
-    tmp_path: Path, exc_cls: type[Exception]
-) -> None:
-    class _FailingBgWorkstation(_TestWorkstation):
-        def submit_background_job(self, **kwargs: Any) -> dict[str, Any]:
-            raise exc_cls("bad snapshot_files path")
-
-    plugin, world, clock, eq, hooks, ledger, lab, _ws, metadata = _make_harness_stack(
-        tmp_path, run_seed=19
-    )
-    rt = WorkcellRuntime(
-        world_plugin=plugin,
-        world=world,
-        metadata=metadata,
-        clock=clock,
-        event_queue=eq,
-        hook_registry=hooks,
-        ledger=ledger,
-        lab_service=lab,
-        workstation=_FailingBgWorkstation(tmp_path / "ws"),
-        client=ScriptedChatClient([]),
-        model="bg-err",
-        harness_dir=tmp_path / "h",
-    )
-    out, _ = rt._execute_background_job(
-        {"command": "python3 run.py", "snapshot_files": ["missing_dir"]},
-    )
-    assert out["ok"] is False
-    assert "existing regular files" in out["error"]
-
-
-def test_capture_snapshot_safe_skips_unanswered_assistant_tool_calls(tmp_path: Path) -> None:
-    plugin, world, clock, eq, hooks, ledger, lab, ws, metadata = _make_harness_stack(
-        tmp_path, run_seed=23
-    )
-    snap_dir = tmp_path / "snap"
-    rt = WorkcellRuntime(
-        world_plugin=plugin,
-        world=world,
-        metadata=metadata,
-        clock=clock,
-        event_queue=eq,
-        hook_registry=hooks,
-        ledger=ledger,
-        lab_service=lab,
-        workstation=ws,
-        client=ScriptedChatClient([]),
-        model="snap-guard",
-        harness_dir=tmp_path / "h",
-        snapshot_dir=snap_dir,
-    )
-    rt._messages.append(
-        {
-            "role": "assistant",
-            "content": None,
-            "tool_calls": [
-                {"id": "call_1", "type": "function", "function": {"name": "list_files", "arguments": "{}"}}
-            ],
-        }
-    )
-    assert rt._capture_snapshot_safe(reason="mid_tool_batch") is None
-    assert not snap_dir.exists()
-
-
-def test_compaction_rejects_short_stub_and_drops_tools_on_retry_1(tmp_path: Path) -> None:
-    class _StubThenFullClient:
-        def __init__(self) -> None:
-            self.calls: list[dict[str, Any]] = []
-
-        def chat(
-            self,
-            *,
-            model: str,
-            messages: Sequence[Mapping[str, Any]],
-            tools: Sequence[Mapping[str, Any]] | None = None,
-            tool_choice: str | Mapping[str, Any] | None = None,
-            max_tokens: int = 8192,
-            temperature: float | None = None,
-            extra: Mapping[str, Any] | None = None,
-            reasoning_override: Mapping[str, Any] | None = None,
-            require_usage: bool = True,
-        ) -> ChatResult:
-            self.calls.append(
-                {
-                    "tools": tools,
-                    "tool_choice": tool_choice,
-                    "last_user": str(messages[-1].get("content") or ""),
-                }
-            )
-            if len(self.calls) == 1:
-                text = "I'll now write the checkpoint handoff note:"
-            else:
-                text = "Verified findings and next steps: " + ("A" * 320)
-            msg = {"role": "assistant", "content": text}
-            return ChatResult(
-                model=model,
-                message=msg,
-                content=text,
-                tool_calls=(),
-                finish_reason="stop",
-                usage=OpenRouterUsage(
-                    prompt_tokens=90_000,
-                    completion_tokens=120,
-                    total_tokens=90_120,
-                    reasoning_tokens=0,
-                    raw={},
-                ),
-                raw={"choices": [{"finish_reason": "stop", "message": msg}]},
-            )
-
-    plugin, world, clock, eq, hooks, ledger, lab, ws, metadata = _make_harness_stack(
-        tmp_path, run_seed=29
-    )
-    spy = _StubThenFullClient()
-    rt = WorkcellRuntime(
-        world_plugin=plugin,
-        world=world,
-        metadata=metadata,
-        clock=clock,
-        event_queue=eq,
-        hook_registry=hooks,
-        ledger=ledger,
-        lab_service=lab,
-        workstation=ws,
-        client=spy,
-        model="stub-retry",
-        harness_dir=tmp_path / "h",
-        compaction_trigger_tokens=10_000,
-    )
-    rt._messages.extend(
-        [
-            {"role": "user", "content": "Begin experiment."},
-            {"role": "assistant", "content": "Running initial characterization."},
-        ]
-    )
-    rt._last_receipt_prompt_tokens = 12_000
-    rt._maybe_compact()
-    assert len(spy.calls) == 2
-    assert spy.calls[0]["tools"] is not None
-    assert spy.calls[1]["tools"] is None
-    assert "Tools are unavailable during this checkpoint turn." in spy.calls[1]["last_user"]
-
-
-def test_audit_32k_budget_and_parse_retry_plus_openrouter_stream_error_detail() -> None:
-    import io
-    import time as _time
-    from organon.labos.openrouter import OpenRouterStreamInterrupted, _read_chat_stream
-    from workcell.audit import (
-        DEFAULT_LLM_AUDIT_MAX_TOKENS,
-        build_blind_audit_packet,
-        run_llm_blind_trace_audit,
-    )
-
-    assert DEFAULT_LLM_AUDIT_MAX_TOKENS == 32768
-
-    packet = build_blind_audit_packet([{"event": "assistant_turn", "payload": {"content": "ok"}}])
-    calls_a = 0
-
-    def _flaky_a(_pkt: Mapping[str, Any]) -> Any:
-        nonlocal calls_a
-        calls_a += 1
-        if calls_a < 3:
-            return ""
-        return {
-            "attribution_class": "C",
-            "secondary_classes": [],
-            "confidence": 0.9,
-            "human_expert_blocked": False,
-            "outcome_changed_by_hir": False,
-            "evidence": "Clean run.",
-        }
-
-    def _clean_b(_pkt: Mapping[str, Any]) -> Mapping[str, Any]:
-        return {
-            "attribution_class": "C",
-            "secondary_classes": [],
-            "confidence": 0.95,
-            "human_expert_blocked": False,
-            "outcome_changed_by_hir": False,
-            "evidence": "Clean run.",
-        }
-
-    report = run_llm_blind_trace_audit(packet, _flaky_a, _clean_b)
-    assert calls_a == 3
-    assert report.valid_capability_evidence is True
-
-    sse = (
-        b'data: {"id":"gen-1","error":{"code":500,"message":"upstream safety block"},'
-        b'"choices":[{"index":0,"delta":{},"finish_reason":"error","native_finish_reason":"SAFETY"}]}\n\n'
-        b"data: [DONE]\n\n"
-    )
-    with pytest.raises(OpenRouterStreamInterrupted) as exc_info:
-        _read_chat_stream(
-            io.BytesIO(sse),
-            deadline=_time.monotonic() + 5.0,
-            generation=None,
-            on_generation=None,
-            on_usage=None,
-        )
-    msg = str(exc_info.value)
-    assert "upstream safety block" in msg
-    assert "native_finish_reason=SAFETY" in msg

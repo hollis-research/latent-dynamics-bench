@@ -144,7 +144,11 @@ class HookRegistry:
         created_at_iso: str,
         already_terminal_payload: Mapping[str, Any] | None = None,
     ) -> tuple[WakeHook | None, Mapping[str, Any] | None]:
-        """Queue a wake hook, or return ``(None, payload)`` immediately if already terminal."""
+        """Register a hook or return immediately if the target already finished/failed.
+
+        Returns ``(hook, None)`` when queued, or ``(None, payload)`` when the
+        target is already complete/failed (0-minute immediate wake per T-172 R5).
+        """
         if already_terminal_payload is not None:
             return None, dict(already_terminal_payload)
         if len(self._hooks) >= self._max_active_hooks:

@@ -202,7 +202,7 @@ def test_world_authoring_kit_helpers_and_base_plugin() -> None:
     with pytest.raises(ValueError, match="Unresolved template placeholder"):
         render_markdown_template("Hello {{who}} and {{missing}}!", {"who": "world"})
 
-    # Canonical tier specs
+    # Canonical LDB-v2.0 specs
     tspec = default_tier_spec(
         "l1",
         budget_dollars=10_000.0,
@@ -213,7 +213,7 @@ def test_world_authoring_kit_helpers_and_base_plugin() -> None:
         n_batches=4,
     )
     assert tspec["tier_id"] == "L1"
-    assert tspec["tier_revision"] == TIER_REVISION
+    assert tspec["tier_revision"] == TIER_REVISION == "LDB-v2.0"
     with pytest.raises(ValueError, match="tier_revision"):
         default_tier_spec(
             "L1",
@@ -223,7 +223,7 @@ def test_world_authoring_kit_helpers_and_base_plugin() -> None:
             deadline_iso="2031-06-11T09:00:00-05:00",
             start_iso="2031-06-01T09:00:00-05:00",
             n_batches=4,
-            extra={"tier_revision": "LDB-invalid"},
+            extra={"tier_revision": "LDB-v1"},
         )
 
     env = default_envelope_spec("L1", space=space, targets=("a", "b", "c"))

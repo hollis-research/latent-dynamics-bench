@@ -93,6 +93,11 @@ def _sse_response(chunks: list[bytes], *, header: str | None = None) -> MagicMoc
     return response
 
 
+# --------------------------------------------------------------------------- #
+# 1. Zero-cost multi-provider policy & provider switching on HTTP 429
+# --------------------------------------------------------------------------- #
+
+
 def test_zero_cost_multi_provider_policy_and_paid_pin_enforcement(tmp_path: Path) -> None:
     policy_path = _write_multi_free_policy(tmp_path)
     phase = PhaseSpend(str(policy_path))
@@ -114,6 +119,7 @@ def test_zero_cost_multi_provider_policy_and_paid_pin_enforcement(tmp_path: Path
     assert priced["provider"]["ignore"] == ["google-vertex/global"]
     assert priced["provider"]["max_price"] == {"prompt": 0.0, "completion": 0.0, "request": 0}
 
+    # Wildcard pin="*" / provider="*" policy also allowed for zero-cost models.
     wildcard_dir = tmp_path / "wildcard"
     wildcard_dir.mkdir()
     wildcard_policy = _write_multi_free_policy(
@@ -124,7 +130,7 @@ def test_zero_cost_multi_provider_policy_and_paid_pin_enforcement(tmp_path: Path
     assert FREE_MODEL in wildcard_phase.free_models
     assert wildcard_phase.allowed_providers[FREE_MODEL] == ("*",)
 
-    # Paid models must still reject allow_fallbacks=True and wildcard pins.
+    # Paid models MUST still reject allow_fallbacks=True and wildcard pins.
     paid_dir = tmp_path / "paid"
     paid_dir.mkdir()
     paid_endpoints = [
@@ -236,14 +242,17 @@ def test_multi_provider_free_switches_provider_on_429_and_accepts_stripped_free_
     assert result.provider == "Meta"
     assert len(sent_payloads) == 2
 
+    # First attempt used initial order without ignore.
     assert sent_payloads[0]["provider"]["order"] == ["google-vertex/global", "meta"]
     assert "ignore" not in sent_payloads[0]["provider"]
     assert sent_payloads[0]["provider"]["allow_fallbacks"] is True
 
+    # Second attempt immediately switched to 'meta' and ignored 'google-vertex/global'.
     assert sent_payloads[1]["provider"]["order"] == ["meta", "google-vertex/global"]
     assert sent_payloads[1]["provider"]["ignore"] == ["google-vertex/global"]
     assert sent_payloads[1]["provider"]["allow_fallbacks"] is True
 
+    # Immediate switch used short 1.5s delay (instead of 45s) and did NOT pause shared ledger.
     assert sleeps == [1.5]
     assert client.phase_spend.admission_delay(FREE_MODEL) == 0.0
 
@@ -314,21 +323,31 @@ def test_exhausting_all_providers_falls_back_to_backoff_and_pause_dispatch(
     )
     assert result.content == "recovered"
     assert len(sent_payloads) == 3
+    # 1st switch: 1.5s; 2nd (both cooled down -> no alternative): 12.0s via pause_dispatch.
     assert sleeps == [1.5, 12.0]
-    # When all providers are cooled, ignore must not block all candidates.
+    # On 3rd attempt (all cooled), ignore must NOT block all providers.
     assert "ignore" not in sent_payloads[2]["provider"]
+
+
+# --------------------------------------------------------------------------- #
+# 2. Retry-After, X-RateLimit-Reset (epoch ms), and JSON metadata parsing
+# --------------------------------------------------------------------------- #
 
 
 def test_retry_after_and_x_ratelimit_reset_headers_and_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(openrouter.time, "time", lambda: 1_765_240_000.0)
 
+    # Top-level X-RateLimit-Reset in epoch milliseconds (> 1e11).
     assert _retry_after_seconds({"X-RateLimit-Reset": "1765240014500"}) == pytest.approx(14.5)
+    # Epoch seconds also supported.
     assert _retry_after_seconds({"x-ratelimit-reset": "1765240010"}) == pytest.approx(10.0)
+    # Clamped to [0.5, 180.0].
     assert _retry_after_seconds({"x-ratelimit-reset": "1765240000100"}) == 0.5
     assert _retry_after_seconds({"x-ratelimit-reset": "1765249999000"}) == 180.0
     assert _retry_after_seconds({"retry-after": "0.1"}) == 0.5
     assert _retry_after_seconds({"retry-after": "9999"}) == 180.0
 
+    # Fallback to error.metadata.headers when top-level headers omit retry info.
     body_reset = {
         "error": {
             "code": 429,
@@ -341,6 +360,11 @@ def test_retry_after_and_x_ratelimit_reset_headers_and_metadata(monkeypatch: pyt
         {"error": {"code": 429, "metadata": {"headers": {"Retry-After": "19"}}}}
     )
     assert _retry_after_seconds({}, body_retry) == pytest.approx(19.0)
+
+
+# --------------------------------------------------------------------------- #
+# 3. Adaptive pacing slowdown & decay + on_rate_limit_wait heartbeats
+# --------------------------------------------------------------------------- #
 
 
 def test_adaptive_pacing_ramps_on_429_paces_subsequent_calls_and_decays_on_200(
@@ -411,21 +435,30 @@ def test_adaptive_pacing_ramps_on_429_paces_subsequent_calls_and_decays_on_200(
 
     res1 = client.chat(model=FREE_MODEL, max_tokens=64, messages=[{"role": "user", "content": "t1"}])
     assert res1.content == "turn1"
+    # Two 429s: 4.0 -> 7.0, then clean 200 decays 7.0 * 0.80 = 5.6.
     assert client._consecutive_rate_limits == 0
     assert client._adaptive_pace_seconds == pytest.approx(5.6)
 
+    # Immediate next turn must sleep adaptive pace ~5.6s before dispatching, with heartbeat!
     sleeps.clear()
     heartbeats.clear()
-    now[0] += 0.6
+    now[0] += 0.6  # 0.6s elapsed since last request -> 5.0s remaining pace
     res2 = client.chat(model=FREE_MODEL, max_tokens=64, messages=[{"role": "user", "content": "t2"}])
     assert res2.content == "turn2"
     assert sleeps == [pytest.approx(5.0)]
     assert any("adaptive_pace" in msg for _, _, msg in heartbeats)
+    # Second clean 200 decays 5.6 * 0.80 = 4.48.
     assert client._adaptive_pace_seconds == pytest.approx(4.48)
 
+    # Decaying below 1.5 resets adaptive pace to 0.0.
     client._adaptive_pace_seconds = 1.4
     client._record_rate_limit_success()
     assert client._adaptive_pace_seconds == 0.0
+
+
+# --------------------------------------------------------------------------- #
+# 4. Retry budget up to 24, zero-cost 429 handling, and admission deadline
+# --------------------------------------------------------------------------- #
 
 
 def test_stream_rate_limit_retries_20_and_zero_cost_429_with_gen_id_and_long_wait(
@@ -464,7 +497,7 @@ def test_stream_rate_limit_retries_20_and_zero_cost_429_with_gen_id_and_long_wai
         sleeps.append(seconds)
         clock[0] += seconds
 
-    # Zero-cost 429 with x-generation-id must still retry.
+    # Zero-cost 429 WITH x-generation-id and wrapped non-choices body must still retry cleanly!
     err_429_with_gen = urllib.error.HTTPError(
         "http://offline",
         429,
@@ -484,7 +517,7 @@ def test_stream_rate_limit_retries_20_and_zero_cost_429_with_gen_id_and_long_wai
     opener.open.side_effect = [err_429_with_gen, ok_stream]
     monkeypatch.setattr("urllib.request.build_opener", lambda *_: opener)
 
-    # Extended admission deadline prevents false abort when Retry-After > socket timeout.
+    # Notice timeout=10.0 < 120s Retry-After: extended admission_deadline (900s) prevents false abort!
     client = OpenRouterClient(
         api_key="fixture",
         timeout=10.0,
@@ -503,7 +536,7 @@ def test_stream_rate_limit_retries_20_and_zero_cost_429_with_gen_id_and_long_wai
     res = client.chat(model=FREE_MODEL, max_tokens=64, messages=[{"role": "user", "content": "hi"}])
     assert res.content == "ok"
     assert sum(sleeps) == pytest.approx(120.0)
-    assert len(heartbeats) == 12
+    assert len(heartbeats) == 12  # 120s chunked into 10s heartbeats
     assert all(msg.startswith("dispatch_paused:") for _, _, msg in heartbeats)
 
     with sqlite3.connect(client.phase_spend.path) as db:

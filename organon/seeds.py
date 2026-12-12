@@ -1,4 +1,11 @@
-"""Deterministic consecutive seed plans starting at a base seed."""
+"""Deterministic universe-seed plans for multi-seed runs.
+
+A `--seeds N` run must name exactly the same universes every time it is invoked
+with the same base seed, so the plan is consecutive integers rather than
+anything drawn from a generator. `--seeds 5 --seed 1701` is therefore the five
+seeds 1701 through 1705, and a later `--seed 1701` single run reproduces the
+first of them exactly.
+"""
 
 from __future__ import annotations
 
