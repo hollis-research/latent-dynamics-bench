@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Export sanitized public showcase traces and a static HTML viewer for LDB v1.
 
-Target benchmark: Latent Dynamics Bench v1 (`LDB v1 · Bioreactor`, rev 1).
+Target benchmark: Latent Dynamics Bench v1 (`LDB v1 · Bioreactor`, Levels 1–3, rev 2).
 
 Reads completed run directories (never touching `snapshot/manifest.json` or
 sealed generator internals), scrubs host paths, API keys, environment dumps,
@@ -31,7 +31,7 @@ if str(REPO_ROOT) not in sys.path:
 from organon.leak_audit import audit_agent_visible
 from workcell.lab_service import _AGENT_AUTHORED_EXEMPT_LEAK_TERMS
 
-BENCHMARK_LABEL = "LDB v1 · Bioreactor (rev 1)"
+BENCHMARK_LABEL = "Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)"
 SCHEMA_VERSION = "ldb_public_trace_v1"
 SANITIZER_VERSION = "1.0"
 

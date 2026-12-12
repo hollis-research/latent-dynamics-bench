@@ -1,6 +1,6 @@
 # Technical Report
 
-- **Preprint PDF:** [`ldb_v1_preprint.pdf`](./ldb_v1_preprint.pdf) (17 pages — *Latent Dynamics Bench v1: Evaluating Autonomous Scientific Discovery Under Realistic Bioprocess Constraints*, Bioreactor rev 2, Levels 1–3, $n = 84$ certified runs).
+- **Preprint PDF:** [`ldb_v1_preprint.pdf`](./ldb_v1_preprint.pdf) (14 pages — *Latent Dynamics Bench v1: Evaluating Autonomous Scientific Discovery and Scale-Up Under Sealed Realities*, Bioreactor rev 2, Levels 1–3, 112 certified runs + Wave 1 2× shift-budget ablation).
 - **Official Statistics & ECI Exports:** [`../results/`](../results/)
 - **Sanitized Official Trajectories & Viewer:** [`../traces/`](../traces/)
 

@@ -8,7 +8,7 @@ To provide **Epoch AI "Verified"** and **METR-rigorous** transparency without al
 
 ## 1. Repository Boundary
 
-### Public Repository (`hollis-research/latent-dynamics-bench`, `--mode harness-only`)
+### Public Repository (`idlandes04/latent-dynamics-bench`, `--mode harness-only`)
 Published under Apache-2.0 for full scientific, runtime, and scoring auditability:
 - **Open Harness (`workcell/`):** World-agnostic runtime, QEMU ARM64 / container workstation backends (`containers/`), `LabService`, `SimulatedClock`, `ProjectLedger`, `BaseWorldPlugin` authoring kit (`workcell/worlds/base.py`), entry-point registry (`workcell/registry.py`), containment scanner (`visible_registry.py`), deterministic + 2-LLM blind trace auditor (`audit.py`), and hardened predictor runner (`multi_horizon_p.py`).
 - **Adapters, Evaluation & Methodology Protocols:** `MEASUREMENT_INVARIANTS.md`, `research/BENCHMARK-PILLARS.md`, `research/EPOCH-METR-EVAL-CARD.md`, `research/HUMAN-TIME-HORIZON-PROTOCOL.md`, `docs/WORLD_AUTHORING.md`, `adapters/inspect_ai/`, `human_baseline/`, and scoring implementations (`D_recipe` + `P`).
@@ -48,7 +48,7 @@ version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
   # Pin to an immutable public release tag or commit SHA in CI/production:
-  "latent-dynamics-bench @ git+https://github.com/hollis-research/latent-dynamics-bench.git@ldb-v1.0.0",
+  "latent-dynamics-bench @ git+https://github.com/idlandes04/latent-dynamics-bench.git@ldb-v1.0.0",
 ]
 
 [project.entry-points."workcell.worlds"]
@@ -67,7 +67,7 @@ packages = ["ldb_sealed_worlds"]
 ### Step 1: Clone both repositories side by side
 ```bash
 mkdir -p ~/src/hollis-research && cd ~/src/hollis-research
-git clone https://github.com/hollis-research/latent-dynamics-bench.git
+git clone https://github.com/idlandes04/latent-dynamics-bench.git
 git clone git@github.com:hollis-research/ldb-sealed-worlds.git
 ```
 
@@ -103,7 +103,7 @@ workcell certify --world bioreactor --tier L1 --seed 1003
 
 ## 4. Exporting & Auditing a Clean Public Snapshot
 
-Before syncing changes from the internal monorepo to `hollis-research/latent-dynamics-bench`, run the export dry-run and automated leak checks:
+Before syncing changes from the internal monorepo to `idlandes04/latent-dynamics-bench`, run the export dry-run and automated leak checks:
 
 ```bash
 # 1. Dry-run canonical public export (harness-only: zero concrete world code; entry-point worlds only):
@@ -115,7 +115,7 @@ uv run pytest -q \
   tests/test_v2_physics_hash_lock.py \
   tests/workcell/test_world_authoring_and_multiworld.py
 
-# 3. Materialize a clean export directory for pushing to hollis-research/latent-dynamics-bench:
+# 3. Materialize a clean export directory for pushing to idlandes04/latent-dynamics-bench:
 uv run python scripts/export_public_repo.py \
   --dest /tmp/ldb-public-release \
   --mode harness-only \
@@ -131,7 +131,7 @@ uv run python scripts/export_public_repo.py \
 
 ## 5. Clean CI Sync & Release Pinning
 
-1. **Public Repo CI (`hollis-research/latent-dynamics-bench`):**
+1. **Public Repo CI (`idlandes04/latent-dynamics-bench`):**
    - Runs `pytest -q`, `tests/workcell/test_architecture_boundaries.py`, `workcell audit-visible`, and `gitleaks` on every push/PR to `main`.
    - Cuts immutable Git tags (`ldb-v1.0.0`, `ldb-v1.0.1`, …) only when `world_physics_sha256` and scoring invariants pass.
 2. **Private Repo CI (`hollis-research/ldb-sealed-worlds`):**

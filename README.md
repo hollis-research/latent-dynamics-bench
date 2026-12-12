@@ -63,7 +63,7 @@ Certified official evaluation cohort: **112 completed runs** across **7 models**
 
 ### Upstream Safety-Filter Policy (`< 5%` Interrupt Threshold)
 
-Under the official LDB v1 evaluation policy, models whose upstream safety filter interrupts fewer than 5% of turns remain eligible with disclosure; models exceeding 5% or hitting deterministic upstream blocks are excluded from capability ranking and reported as **`Failed — safety filter triggered`**.
+Under the official LDB v1 evaluation policy, models whose upstream provider policy or safety filters interrupt fewer than 5% of turns remain eligible with disclosure; models exceeding 5% or hitting deterministic upstream blocks are excluded from capability ranking and reported as **`Failed — provider policy/safety block`**.
 
 - **\*Gemini 4 Hydrogen:** Eligible under the `< 5%` threshold (`1.04%`, `16 / 1,538` turns across 16 completed runs; `3.70%`, `68 / 1,837` turns attempt-inclusive across 16 completed + 4 archived attempts; all 6 other ranked models recorded `0.00%` across `9,233` turns; see [`results/RERUN_DISCLOSURE.md`](results/RERUN_DISCLOSURE.md)).
 - **Excluded (`Failed — provider policy/safety block`, all verified on `rev 2` L2 seed `7001`):**
