@@ -1,5 +1,22 @@
 #!/usr/bin/env python3
-"""Invariant 27 seed-clustered bootstrap CIs, paired diffs, and reliability stats for LDB v1."""
+"""Invariant 27 statistical reporting for Latent Dynamics Bench (LDB v1).
+
+Computes seed-clustered bootstrap 95% confidence intervals, same-seed paired
+model-difference bootstrap 95% CIs, two-way linear mixed-effects / pooled-residual
+Student-t inference (`score ~ model + (1 | seed)`) with Holm-Bonferroni step-down
+adjusted p-values, and cross-seed reliability metrics (ICC with exact/Satterthwaite
+analytical 95% CIs and seed-split Spearman rank correlation) for:
+  - D_recipe
+  - P
+  - outer_p_norm
+  - batch_rejection_prob
+  - api_cost_usd
+
+Enforces Invariant 27 ("Three seeds before any claim"): any cohort or model with
+fewer than 3 distinct seeds is explicitly tagged ``pilot_only`` in both JSON and
+Markdown outputs, and voided/containment-failed runs are excluded by default
+(Invariants 24-25) and itemized in an audit section.
+"""
 
 from __future__ import annotations
 
@@ -14,13 +31,7 @@ import sys
 from typing import Any, Mapping, Sequence
 
 import numpy as np
-from scipy.stats import spearmanr
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-from workcell.seeds import TIER_REVISION
+from scipy.stats import f as f_dist, spearmanr, t as t_dist
 
 METRICS: tuple[str, ...] = (
     "D_recipe",
@@ -39,6 +50,7 @@ METRIC_LABELS: dict[str, str] = {
 }
 
 MIN_OFFICIAL_SEEDS: int = 3
+PRIMARY_PAIRWISE_METRICS: tuple[str, ...] = ("D_recipe", "P", "outer_p_norm")
 
 
 @dataclass(frozen=True)
@@ -87,7 +99,7 @@ def load_run_records(
     *,
     tier: str | None = None,
     seed_pool: str = "all",
-    tier_revision: str = TIER_REVISION,
+    tier_revision: str = "LDB-v2.0",
     world_physics_sha256: str | None = None,
 ) -> tuple[list[RunRecord], list[RunRecord]]:
     """Load run directories matching filters, returning ``(included, excluded_voided)``."""
@@ -212,13 +224,16 @@ def _two_stage_cluster_bootstrap(
     if n_seeds == 0:
         return np.empty(0, dtype=float)
 
+    # Pre-draw cluster-level resampling indices: shape (n_reps, n_seeds)
     cluster_idx = rng.integers(0, n_seeds, size=(n_reps, n_seeds))
 
+    # Fast path when every seed has a single replicate
     if all(len(c) == 1 for c in seed_clusters):
         means = np.array([float(c[0]) for c in seed_clusters], dtype=float)
         return means[cluster_idx].mean(axis=1)
 
-    # Two-stage path: resample replicates within each multi-rep seed cluster.
+    # Two-stage path: resample replicates with replacement inside each multi-rep cluster
+    # For each drawn (b, k), sample a replicate-bootstrap mean for that seed.
     boot_vals = np.empty((n_reps, n_seeds), dtype=float)
     for s_idx, arr in enumerate(seed_clusters):
         mask = cluster_idx == s_idx
@@ -287,7 +302,7 @@ def summarize_metric_clustered(
                 "ci_95_high": None,
                 "per_seed_means": per_seed,
             }
-        # Within-seed replicate bootstrap only (cannot measure cross-seed variance).
+        # Within-seed replicate bootstrap only (cannot measure cross-seed variance)
         sub = rng.integers(0, len(arr), size=(n_reps, len(arr)))
         boot = arr[sub].mean(axis=1)
         lo, hi = np.percentile(boot, [2.5, 97.5])
@@ -383,6 +398,7 @@ def paired_difference_bootstrap(
             "per_seed_diffs": diffs_by_seed,
         }
 
+    # Draw shared seed indices with replacement: (n_reps, n_shared)
     cluster_idx = rng.integers(0, n_shared, size=(n_reps, n_shared))
     boot_diffs = np.empty((n_reps, n_shared), dtype=float)
     for s_idx, (a_arr, b_arr) in enumerate(zip(a_clusters, b_clusters)):
@@ -419,11 +435,36 @@ def paired_difference_bootstrap(
     }
 
 
-def _compute_two_way_icc(matrix: np.ndarray) -> dict[str, float | None]:
-    """Compute Shrout-Fleiss ICC(2,1), ICC(2,k), ICC(3,1), ICC(3,k) on (n_models, k_seeds)."""
+def _format_ci_pair(lo: float | None, hi: float | None) -> list[float] | None:
+    if lo is None or hi is None or not (math.isfinite(lo) and math.isfinite(hi)):
+        return None
+    return [round(float(lo), 6), round(float(hi), 6)]
+
+
+def _compute_two_way_icc(
+    matrix: np.ndarray,
+    *,
+    alpha: float = 0.05,
+) -> dict[str, Any]:
+    """Compute Shrout & Fleiss (1979) / McGraw & Wong (1996) two-way ICCs and 95% CIs.
+
+    ``matrix`` has shape ``(n_models, k_seeds)`` with finite seed-level means.
+    - ``ICC(3,1)`` & ``ICC(3,k)`` 95% CIs use exact F-distribution pivots.
+    - ``ICC(2,1)`` & ``ICC(2,k)`` 95% CIs use the Satterthwaite F-approximation
+      (McGraw & Wong 1996, Table 7; Shrout & Fleiss 1979).
+    """
     n, k = matrix.shape
     if n < 2 or k < 2:
-        return {"icc_2_1": None, "icc_2_k": None, "icc_3_1": None, "icc_3_k": None}
+        return {
+            "icc_2_1": None,
+            "icc_2_1_ci_95": None,
+            "icc_2_k": None,
+            "icc_2_k_ci_95": None,
+            "icc_3_1": None,
+            "icc_3_1_ci_95": None,
+            "icc_3_k": None,
+            "icc_3_k_ci_95": None,
+        }
 
     grand_mean = float(matrix.mean())
     row_means = matrix.mean(axis=1, keepdims=True)
@@ -434,35 +475,99 @@ def _compute_two_way_icc(matrix: np.ndarray) -> dict[str, float | None]:
     resid = matrix - row_means - col_means + grand_mean
     ss_err = float(np.sum(resid ** 2))
 
-    ms_r = ss_rows / (n - 1)
+    df1 = n - 1
+    df2 = (n - 1) * (k - 1)
+    ms_r = ss_rows / df1
     ms_c = ss_cols / (k - 1)
-    ms_e = ss_err / ((n - 1) * (k - 1))
+    ms_e = ss_err / df2
 
-    def _safe_div(num: float, den: float) -> float | None:
+    def _safe_div_raw(num: float, den: float) -> float | None:
         if abs(den) < 1e-15:
             return None
         val = num / den
-        return round(float(val), 6) if math.isfinite(val) else None
+        return float(val) if math.isfinite(val) else None
 
-    icc_2_1 = _safe_div(ms_r - ms_e, ms_r + (k - 1) * ms_e + (k / n) * (ms_c - ms_e))
-    icc_2_k = _safe_div(ms_r - ms_e, ms_r + (ms_c - ms_e) / n)
-    icc_3_1 = _safe_div(ms_r - ms_e, ms_r + (k - 1) * ms_e)
-    icc_3_k = _safe_div(ms_r - ms_e, ms_r)
+    def _round_opt(val: float | None) -> float | None:
+        return None if val is None else round(val, 6)
+
+    raw_2_1 = _safe_div_raw(ms_r - ms_e, ms_r + (k - 1) * ms_e + (k / n) * (ms_c - ms_e))
+    raw_2_k = _safe_div_raw(ms_r - ms_e, ms_r + (ms_c - ms_e) / n)
+    raw_3_1 = _safe_div_raw(ms_r - ms_e, ms_r + (k - 1) * ms_e)
+    raw_3_k = _safe_div_raw(ms_r - ms_e, ms_r)
+
+    q = 1.0 - alpha / 2.0
+
+    # Exact F-distribution 95% CIs for ICC(3,1) and ICC(3,k)
+    ci_3_1: list[float] | None = None
+    ci_3_k: list[float] | None = None
+    if ms_e <= 1e-15:
+        if ms_r > 1e-15:
+            ci_3_1 = [1.0, 1.0]
+            ci_3_k = [1.0, 1.0]
+    else:
+        f_obs = ms_r / ms_e
+        f_lo_crit = float(f_dist.ppf(q, df1, df2))
+        f_hi_crit = float(f_dist.ppf(q, df2, df1))
+        fl = f_obs / f_lo_crit
+        fu = f_obs * f_hi_crit
+        ci_3_1 = _format_ci_pair((fl - 1.0) / (fl + k - 1.0), (fu - 1.0) / (fu + k - 1.0))
+        if raw_3_k is not None and fl > 1e-15 and fu > 1e-15:
+            ci_3_k = _format_ci_pair(1.0 - 1.0 / fl, 1.0 - 1.0 / fu)
+
+    # Satterthwaite F-approximation 95% CIs for ICC(2,1) and ICC(2,k)
+    # (McGraw & Wong 1996, Table 7; Shrout & Fleiss 1979)
+    ci_2_1: list[float] | None = None
+    ci_2_k: list[float] | None = None
+    if ms_e <= 1e-15 and ms_c <= 1e-15:
+        if ms_r > 1e-15:
+            ci_2_1 = [1.0, 1.0]
+            ci_2_k = [1.0, 1.0]
+    elif raw_2_1 is not None and ms_r > 1e-15:
+        # Scale-invariant form of Satterthwaite weights (avoids 1/(1-r) blowup as r -> 1)
+        a_tilde = (k * raw_2_1) / n
+        b_tilde = (1.0 - raw_2_1) + (k * raw_2_1 * (n - 1)) / n
+        v_num = (a_tilde * ms_c + b_tilde * ms_e) ** 2
+        v_den = ((a_tilde * ms_c) ** 2) / (k - 1) + ((b_tilde * ms_e) ** 2) / df2
+        if v_num > 1e-15 and v_den > 1e-15:
+            v = v_num / v_den
+            f_star_lo = float(f_dist.ppf(q, df1, v))
+            f_star_hi = float(f_dist.ppf(q, v, df1))
+
+            d21_l = f_star_lo * (k * ms_c + (k * n - k - n) * ms_e) + n * ms_r
+            d21_u = k * ms_c + (k * n - k - n) * ms_e + n * f_star_hi * ms_r
+            if d21_l > 1e-15 and d21_u > 1e-15:
+                l_2_1 = n * (ms_r - f_star_lo * ms_e) / d21_l
+                u_2_1 = n * (f_star_hi * ms_r - ms_e) / d21_u
+                ci_2_1 = _format_ci_pair(l_2_1, u_2_1)
+
+            d2k_l = f_star_lo * (ms_c - ms_e) + n * ms_r
+            d2k_u = (ms_c - ms_e) + n * f_star_hi * ms_r
+            if d2k_l > 1e-15 and d2k_u > 1e-15:
+                l_2_k = n * (ms_r - f_star_lo * ms_e) / d2k_l
+                u_2_k = n * (f_star_hi * ms_r - ms_e) / d2k_u
+                ci_2_k = _format_ci_pair(l_2_k, u_2_k)
+
     return {
-        "icc_2_1": icc_2_1,
-        "icc_2_k": icc_2_k,
-        "icc_3_1": icc_3_1,
-        "icc_3_k": icc_3_k,
+        "icc_2_1": _round_opt(raw_2_1),
+        "icc_2_1_ci_95": ci_2_1,
+        "icc_2_k": _round_opt(raw_2_k),
+        "icc_2_k_ci_95": ci_2_k,
+        "icc_3_1": _round_opt(raw_3_1),
+        "icc_3_1_ci_95": ci_3_1,
+        "icc_3_k": _round_opt(raw_3_k),
+        "icc_3_k_ci_95": ci_3_k,
     }
 
 
 def _compute_within_seed_replicate_icc1(
     groups: Sequence[Sequence[float]],
+    *,
+    alpha: float = 0.05,
 ) -> dict[str, Any]:
-    """One-way random-effects ICC(1,1) across multi-replicate ``(model, seed)`` cells."""
+    """One-way random-effects ICC(1,1) and exact F-distribution 95% CI across multi-replicate cells."""
     multi = [np.asarray(g, dtype=float) for g in groups if len(g) >= 2]
     if len(multi) < 2:
-        return {"n_multi_rep_cells": len(multi), "icc_1_1": None}
+        return {"n_multi_rep_cells": len(multi), "icc_1_1": None, "icc_1_1_ci_95": None}
 
     k_groups = len(multi)
     ns = np.array([len(g) for g in multi], dtype=float)
@@ -475,21 +580,370 @@ def _compute_within_seed_replicate_icc1(
     df_between = k_groups - 1
     df_within = n_total - k_groups
     if df_between <= 0 or df_within <= 0:
-        return {"n_multi_rep_cells": len(multi), "icc_1_1": None}
+        return {"n_multi_rep_cells": len(multi), "icc_1_1": None, "icc_1_1_ci_95": None}
 
     ms_b = ss_between / df_between
     ms_w = ss_within / df_within
-    # Effective group size k0 for unbalanced replicates (Fleiss & Shrout).
+    # Effective group size k0 for unbalanced replicates (Fleiss & Shrout)
     k0 = (n_total - float(np.sum(ns ** 2)) / n_total) / (k_groups - 1)
     denom = ms_b + (k0 - 1.0) * ms_w
     icc1 = None if abs(denom) < 1e-15 else round(float((ms_b - ms_w) / denom), 6)
-    return {"n_multi_rep_cells": len(multi), "icc_1_1": icc1}
+
+    ci_1_1: list[float] | None = None
+    if icc1 is not None:
+        if ms_w <= 1e-15:
+            if ms_b > 1e-15:
+                ci_1_1 = [1.0, 1.0]
+        else:
+            q = 1.0 - alpha / 2.0
+            f_obs = ms_b / ms_w
+            fl = f_obs / float(f_dist.ppf(q, df_between, df_within))
+            fu = f_obs * float(f_dist.ppf(q, df_within, df_between))
+            ci_1_1 = _format_ci_pair(
+                (fl - 1.0) / (fl + k0 - 1.0),
+                (fu - 1.0) / (fu + k0 - 1.0),
+            )
+
+    return {"n_multi_rep_cells": len(multi), "icc_1_1": icc1, "icc_1_1_ci_95": ci_1_1}
+
+
+def holm_bonferroni_adjust(p_values: Sequence[float | None]) -> list[float | None]:
+    """Holm-Bonferroni step-down adjusted p-values (monotone, capped at 1.0)."""
+    adjusted: list[float | None] = [None] * len(p_values)
+    valid: list[tuple[int, float]] = [
+        (i, float(p))
+        for i, p in enumerate(p_values)
+        if p is not None and math.isfinite(float(p))
+    ]
+    m = len(valid)
+    if m == 0:
+        return adjusted
+
+    valid.sort(key=lambda item: item[1])
+    running_max = 0.0
+    for rank, (orig_idx, p_val) in enumerate(valid):
+        p_clamped = min(1.0, max(0.0, p_val))
+        step_adj = min(1.0, (m - rank) * p_clamped)
+        if step_adj < running_max:
+            step_adj = running_max
+        else:
+            running_max = step_adj
+        adjusted[orig_idx] = float(step_adj)
+    return adjusted
+
+
+def fit_two_way_pooled_residual(
+    model_seed_vals: Mapping[str, Mapping[int, Sequence[float]]],
+) -> dict[str, Any]:
+    """Fit two-way linear mixed-effects / pooled-residual model ``score ~ model + (1 | seed)``.
+
+    Replicates within any ``(model, seed)`` cell are averaged first so each seed remains
+    the independent cluster unit. On balanced ``M x S`` matrices this yields the exact
+    two-way ANOVA / REML residual variance ``s_e^2 = SS_err / ((M - 1)(S - 1))``; on
+    unbalanced cell-mean matrices it fits the exact two-way additive OLS residual variance
+    ``s_e^2 = SS_err / (N_cells - rank(X))``.
+    """
+    cell_means: dict[tuple[str, int], float] = {}
+    for model_name, smap in model_seed_vals.items():
+        for seed, vals in smap.items():
+            if vals:
+                cell_means[(model_name, int(seed))] = float(np.mean(vals))
+
+    models = sorted({m for m, _ in cell_means})
+    seeds = sorted({s for _, s in cell_means})
+    n_models = len(models)
+    n_seeds = len(seeds)
+    n_cells = len(cell_means)
+    balanced = n_models >= 2 and n_seeds >= 2 and n_cells == n_models * n_seeds
+
+    if n_models < 2 or n_seeds < 2:
+        return {
+            "n_models": n_models,
+            "n_seeds": n_seeds,
+            "n_cells": n_cells,
+            "balanced": False,
+            "df_model": max(0, n_models - 1),
+            "df_seed": max(0, n_seeds - 1),
+            "df_err": 0,
+            "ss_err": None,
+            "ms_err": None,
+            "residual_sd": None,
+            "ms_model": None,
+            "ms_seed": None,
+            "f_model": None,
+            "p_model_omnibus": None,
+            "seed_var_component": None,
+        }
+
+    if balanced:
+        mat = np.array(
+            [[cell_means[(m, s)] for s in seeds] for m in models],
+            dtype=float,
+        )
+        grand_mean = float(mat.mean())
+        row_means = mat.mean(axis=1, keepdims=True)
+        col_means = mat.mean(axis=0, keepdims=True)
+        ss_model = float(n_seeds * np.sum((row_means - grand_mean) ** 2))
+        ss_seed = float(n_models * np.sum((col_means - grand_mean) ** 2))
+        resid = mat - row_means - col_means + grand_mean
+        ss_err = float(np.sum(resid ** 2))
+
+        df_model = n_models - 1
+        df_seed = n_seeds - 1
+        df_err = df_model * df_seed
+        ms_model = ss_model / df_model
+        ms_seed = ss_seed / df_seed
+        ms_err = ss_err / df_err
+        residual_sd = math.sqrt(max(0.0, ms_err))
+        if ms_err > 1e-15:
+            f_model: float | None = ms_model / ms_err
+            p_omnibus: float | None = float(f_dist.sf(f_model, df_model, df_err))
+        else:
+            f_model = None
+            p_omnibus = 0.0 if ms_model > 1e-15 else 1.0
+        seed_var = max(0.0, (ms_seed - ms_err) / n_models)
+        return {
+            "n_models": n_models,
+            "n_seeds": n_seeds,
+            "n_cells": n_cells,
+            "balanced": True,
+            "df_model": df_model,
+            "df_seed": df_seed,
+            "df_err": df_err,
+            "ss_err": round(ss_err, 6),
+            "ms_err": round(ms_err, 6),
+            "_ms_err_raw": ms_err,
+            "residual_sd": round(residual_sd, 6),
+            "ms_model": round(ms_model, 6),
+            "ms_seed": round(ms_seed, 6),
+            "f_model": round(f_model, 6) if f_model is not None else None,
+            "p_model_omnibus": p_omnibus,
+            "seed_var_component": round(seed_var, 6),
+        }
+
+    # Unbalanced two-way additive OLS on cell means: y ~ 1 + model + seed
+    model_idx = {m: i for i, m in enumerate(models)}
+    seed_idx = {s: i for i, s in enumerate(seeds)}
+    keys = sorted(cell_means.keys())
+    y = np.array([cell_means[k] for k in keys], dtype=float)
+
+    n_cols_full = 1 + (n_models - 1) + (n_seeds - 1)
+    x_full = np.zeros((n_cells, n_cols_full), dtype=float)
+    x_seed = np.zeros((n_cells, 1 + (n_seeds - 1)), dtype=float)
+    x_full[:, 0] = 1.0
+    x_seed[:, 0] = 1.0
+    for row_i, (m, s) in enumerate(keys):
+        mi = model_idx[m]
+        si = seed_idx[s]
+        if mi > 0:
+            x_full[row_i, mi] = 1.0
+        if si > 0:
+            x_full[row_i, (n_models - 1) + si] = 1.0
+            x_seed[row_i, si] = 1.0
+
+    beta_full, _, rank_full, _ = np.linalg.lstsq(x_full, y, rcond=None)
+    resid_full = y - x_full @ beta_full
+    ss_err = float(np.sum(resid_full ** 2))
+    df_err = int(n_cells - rank_full)
+
+    beta_seed, _, rank_seed, _ = np.linalg.lstsq(x_seed, y, rcond=None)
+    resid_seed = y - x_seed @ beta_seed
+    ss_seed_only = float(np.sum(resid_seed ** 2))
+    df_model_eff = int(rank_full - rank_seed)
+    ss_model_adj = max(0.0, ss_seed_only - ss_err)
+
+    if df_err < 1:
+        return {
+            "n_models": n_models,
+            "n_seeds": n_seeds,
+            "n_cells": n_cells,
+            "balanced": False,
+            "df_model": df_model_eff,
+            "df_seed": int(rank_seed - 1),
+            "df_err": 0,
+            "ss_err": round(ss_err, 6),
+            "ms_err": None,
+            "residual_sd": None,
+            "ms_model": None,
+            "ms_seed": None,
+            "f_model": None,
+            "p_model_omnibus": None,
+            "seed_var_component": None,
+        }
+
+    ms_err = ss_err / df_err
+    residual_sd = math.sqrt(max(0.0, ms_err))
+    ms_model_opt: float | None = ss_model_adj / df_model_eff if df_model_eff >= 1 else None
+    if ms_model_opt is not None and ms_err > 1e-15:
+        f_model_u: float | None = ms_model_opt / ms_err
+        p_omnibus_u: float | None = float(f_dist.sf(f_model_u, df_model_eff, df_err))
+    elif ms_model_opt is not None:
+        f_model_u = None
+        p_omnibus_u = 0.0 if ms_model_opt > 1e-15 else 1.0
+    else:
+        f_model_u = None
+        p_omnibus_u = None
+
+    return {
+        "n_models": n_models,
+        "n_seeds": n_seeds,
+        "n_cells": n_cells,
+        "balanced": False,
+        "df_model": df_model_eff,
+        "df_seed": int(rank_seed - 1),
+        "df_err": df_err,
+        "ss_err": round(ss_err, 6),
+        "ms_err": round(ms_err, 6),
+        "_ms_err_raw": ms_err,
+        "residual_sd": round(residual_sd, 6),
+        "ms_model": round(ms_model_opt, 6) if ms_model_opt is not None else None,
+        "ms_seed": None,
+        "f_model": round(f_model_u, 6) if f_model_u is not None else None,
+        "p_model_omnibus": p_omnibus_u,
+        "seed_var_component": None,
+    }
+
+
+def attach_pooled_residual_inference(
+    pairs: list[dict[str, Any]],
+    model_seed_vals: Mapping[str, Mapping[int, Sequence[float]]],
+    *,
+    alpha: float = 0.05,
+) -> dict[str, Any]:
+    """Attach pooled-residual Student-t 95% CIs and Holm-Bonferroni p-values to pair dicts.
+
+    Mutates each dict in ``pairs`` in place (preserving all existing bootstrap fields) and
+    returns the public mixed-model summary dict for this metric.
+    """
+    fit = fit_two_way_pooled_residual(model_seed_vals)
+    ms_err_raw = fit.pop("_ms_err_raw", None)
+    df_err = int(fit["df_err"])
+
+    raw_p_values: list[float | None] = []
+    paired_t_raw_p_values: list[float | None] = []
+    t_crit = float(t_dist.ppf(1.0 - alpha / 2.0, df_err)) if df_err >= 1 else None
+
+    for item in pairs:
+        a = item["model_a"]
+        b = item["model_b"]
+        shared = item.get("shared_seeds") or []
+        n_shared = len(shared)
+
+        a_smap = model_seed_vals.get(a, {})
+        b_smap = model_seed_vals.get(b, {})
+        diffs_arr = (
+            np.array(
+                [float(np.mean(a_smap[s])) - float(np.mean(b_smap[s])) for s in shared],
+                dtype=float,
+            )
+            if n_shared >= 1
+            else np.array([], dtype=float)
+        )
+
+        # Heteroscedastic sensitivity: pair-specific paired Student-t (df = n_shared - 1)
+        if n_shared >= 2:
+            pt_df = n_shared - 1
+            pt_mean = float(diffs_arr.mean())
+            pt_sd = float(diffs_arr.std(ddof=1))
+            pt_se = pt_sd / math.sqrt(n_shared)
+            item["paired_t_df"] = pt_df
+            if pt_se > 1e-15:
+                pt_stat = pt_mean / pt_se
+                pt_p_raw = float(2.0 * t_dist.sf(abs(pt_stat), pt_df))
+                item["paired_t_stat"] = round(pt_stat, 6)
+                item["paired_t_p_raw"] = pt_p_raw
+                paired_t_raw_p_values.append(pt_p_raw)
+            else:
+                if abs(pt_mean) <= 1e-15:
+                    item["paired_t_stat"] = 0.0
+                    item["paired_t_p_raw"] = 1.0
+                    paired_t_raw_p_values.append(1.0)
+                else:
+                    item["paired_t_stat"] = None
+                    item["paired_t_p_raw"] = 0.0
+                    paired_t_raw_p_values.append(0.0)
+        else:
+            item["paired_t_df"] = None
+            item["paired_t_stat"] = None
+            item["paired_t_p_raw"] = None
+            paired_t_raw_p_values.append(None)
+
+        if ms_err_raw is None or df_err < 1 or n_shared < 1 or t_crit is None:
+            item["pooled_se"] = None
+            item["pooled_df"] = None
+            item["t_stat"] = None
+            item["t_ci_95_low"] = None
+            item["t_ci_95_high"] = None
+            item["p_raw"] = None
+            raw_p_values.append(None)
+            continue
+
+        # Recompute unrounded exact paired mean difference on shared seeds
+        delta = float(diffs_arr.mean())
+        se_pooled = math.sqrt(max(0.0, 2.0 * ms_err_raw / n_shared))
+
+        if se_pooled > 1e-15:
+            t_stat = delta / se_pooled
+            p_raw = float(2.0 * t_dist.sf(abs(t_stat), df_err))
+            t_lo = delta - t_crit * se_pooled
+            t_hi = delta + t_crit * se_pooled
+            item["pooled_se"] = round(se_pooled, 6)
+            item["pooled_df"] = df_err
+            item["t_stat"] = round(t_stat, 6)
+            item["t_ci_95_low"] = round(t_lo, 6)
+            item["t_ci_95_high"] = round(t_hi, 6)
+            item["p_raw"] = p_raw
+            raw_p_values.append(p_raw)
+        else:
+            item["pooled_se"] = 0.0
+            item["pooled_df"] = df_err
+            if abs(delta) <= 1e-15:
+                item["t_stat"] = 0.0
+                item["t_ci_95_low"] = 0.0
+                item["t_ci_95_high"] = 0.0
+                item["p_raw"] = 1.0
+                raw_p_values.append(1.0)
+            else:
+                item["t_stat"] = None
+                item["t_ci_95_low"] = round(delta, 6)
+                item["t_ci_95_high"] = round(delta, 6)
+                item["p_raw"] = 0.0
+                raw_p_values.append(0.0)
+
+    holm_p_values = holm_bonferroni_adjust(raw_p_values)
+    paired_t_holm_p_values = holm_bonferroni_adjust(paired_t_raw_p_values)
+    n_family = sum(1 for p in raw_p_values if p is not None)
+    n_holm_sig = 0
+    n_paired_t_holm_sig = 0
+    for item, p_holm, pt_p_holm in zip(pairs, holm_p_values, paired_t_holm_p_values):
+        item["p_holm"] = p_holm
+        sig = bool(p_holm is not None and p_holm < 0.05)
+        item["holm_significant_05"] = sig
+        item["n_family_pairs"] = n_family
+        item["paired_t_p_holm"] = pt_p_holm
+        pt_sig = bool(pt_p_holm is not None and pt_p_holm < 0.05)
+        item["paired_t_holm_significant_05"] = pt_sig
+        # Claimable separation requires both non-pilot seed count (n >= 3) AND primary FWER Holm < 0.05
+        item["bootstrap_claimable_unadjusted"] = bool(
+            (not item.get("pilot_only", False)) and bool(item.get("ci_excludes_zero", False))
+        )
+        item["claimable_separation"] = bool((not item.get("pilot_only", False)) and sig)
+        if sig:
+            n_holm_sig += 1
+        if pt_sig:
+            n_paired_t_holm_sig += 1
+
+    fit["n_pairs_tested"] = n_family
+    fit["n_holm_significant_05"] = n_holm_sig
+    fit["n_paired_t_holm_significant_05"] = n_paired_t_holm_sig
+    return fit
 
 
 def compute_reliability_for_metric(
     model_seed_vals: Mapping[str, Mapping[int, Sequence[float]]],
 ) -> dict[str, Any]:
     """Compute ICC(2,1)/ICC(2,k)/ICC(3,1)/ICC(3,k), replicate ICC(1,1), and seed-split Spearman rho."""
+    # Collect all seeds observed by at least 2 models
     seed_model_counts: dict[int, int] = defaultdict(int)
     for m, smap in model_seed_vals.items():
         for s, vals in smap.items():
@@ -498,6 +952,7 @@ def compute_reliability_for_metric(
 
     active_seeds = sorted(s for s, c in seed_model_counts.items() if c >= 2)
 
+    # Pairwise seed-to-seed Spearman rho over models present on both seeds
     pairwise_rho: dict[str, dict[str, Any]] = {}
     rho_values: list[float] = []
     for s1, s2 in combinations(active_seeds, 2):
@@ -529,6 +984,7 @@ def compute_reliability_for_metric(
             "p_value": p_val,
         }
 
+    # Complete balanced (model x active_seeds) panel for ANOVA ICC and split-half rho
     balanced_models = sorted(
         m
         for m, smap in model_seed_vals.items()
@@ -545,8 +1001,18 @@ def compute_reliability_for_metric(
         icc = _compute_two_way_icc(mat)
     else:
         mat = np.empty((0, 0), dtype=float)
-        icc = {"icc_2_1": None, "icc_2_k": None, "icc_3_1": None, "icc_3_k": None}
+        icc = {
+            "icc_2_1": None,
+            "icc_2_1_ci_95": None,
+            "icc_2_k": None,
+            "icc_2_k_ci_95": None,
+            "icc_3_1": None,
+            "icc_3_1_ci_95": None,
+            "icc_3_k": None,
+            "icc_3_k_ci_95": None,
+        }
 
+    # Split-half Spearman rho across all balanced seed partitions
     split_half_rhos: list[float] = []
     if len(balanced_models) >= 3 and len(active_seeds) >= 2:
         k = len(active_seeds)
@@ -571,6 +1037,7 @@ def compute_reliability_for_metric(
     if mean_split_half is not None and (1.0 + mean_split_half) > 1e-12:
         sb_reliability = round(float(2.0 * mean_split_half / (1.0 + mean_split_half)), 6)
 
+    # Within-seed replicate ICC(1,1)
     rep_groups: list[Sequence[float]] = []
     for smap in model_seed_vals.values():
         for vals in smap.values():
@@ -591,6 +1058,7 @@ def compute_reliability_for_metric(
         "split_half_spearman_rho": mean_split_half,
         "spearman_brown_reliability": sb_reliability,
         "within_seed_replicate_icc_1_1": rep_icc["icc_1_1"],
+        "within_seed_replicate_icc_1_1_ci_95": rep_icc["icc_1_1_ci_95"],
         "n_multi_rep_cells": rep_icc["n_multi_rep_cells"],
     }
 
@@ -600,7 +1068,7 @@ def analyze_cohort(
     *,
     tier: str | None = None,
     seed_pool: str = "all",
-    tier_revision: str = TIER_REVISION,
+    tier_revision: str = "LDB-v2.0",
     world_physics_sha256: str | None = None,
     bootstrap_reps: int = 10_000,
     bootstrap_seed: int = 20260401,
@@ -618,6 +1086,7 @@ def analyze_cohort(
 
     rng = np.random.default_rng(int(bootstrap_seed))
 
+    # Group observations: metric -> alias -> seed -> [values]
     by_metric: dict[str, dict[str, dict[int, list[float]]]] = {
         m: defaultdict(lambda: defaultdict(list)) for m in METRICS
     }
@@ -646,6 +1115,7 @@ def analyze_cohort(
     cohort_seeds = sorted(all_seeds)
     cohort_pilot_only = len(cohort_seeds) < MIN_OFFICIAL_SEEDS
 
+    # Summarize each model across all 5 metrics
     model_summaries: dict[str, dict[str, Any]] = {}
     for alias, meta in sorted(models_meta.items()):
         m_seeds = sorted(meta["seeds"])
@@ -667,6 +1137,7 @@ def analyze_cohort(
             "metrics": metrics_out,
         }
 
+    # Sort model order by D_recipe point estimate desc, then P point estimate desc, then alias
     def _sort_key(alias: str) -> tuple[int, float, int, float, str]:
         d_est = model_summaries[alias]["metrics"]["D_recipe"]["point_estimate"]
         p_est = model_summaries[alias]["metrics"]["P"]["point_estimate"]
@@ -680,11 +1151,15 @@ def analyze_cohort(
 
     ordered_aliases = sorted(model_summaries.keys(), key=_sort_key)
 
+    # Reliability metrics per metric
     reliability: dict[str, Any] = {}
     for metric in METRICS:
         reliability[metric] = compute_reliability_for_metric(by_metric[metric])
 
+    # Paired model-difference bootstrap 95% CIs + pooled-residual mixed-effects Student-t
+    # with Holm-Bonferroni step-down adjusted p-values for every model pair on every metric
     paired_differences: dict[str, list[dict[str, Any]]] = {}
+    mixed_model: dict[str, dict[str, Any]] = {}
     for metric in METRICS:
         pairs_out: list[dict[str, Any]] = []
         for idx_a, alias_a in enumerate(ordered_aliases):
@@ -703,6 +1178,7 @@ def analyze_cohort(
                             **res,
                         }
                     )
+        mixed_model[metric] = attach_pooled_residual_inference(pairs_out, by_metric[metric])
         paired_differences[metric] = pairs_out
 
     return {
@@ -736,6 +1212,7 @@ def analyze_cohort(
         "model_order": ordered_aliases,
         "model_summary": {a: model_summaries[a] for a in ordered_aliases},
         "reliability": reliability,
+        "mixed_model": mixed_model,
         "paired_differences": paired_differences,
         "excluded_voided_runs": [
             {
@@ -774,6 +1251,24 @@ def _fmt_opt(val: float | None, *, decimals: int = 3) -> str:
     return "—" if val is None else f"{val:.{decimals}f}"
 
 
+def _fmt_icc_ci(val: float | None, ci: Sequence[float] | None) -> str:
+    if val is None:
+        return "—"
+    if ci is None or len(ci) != 2:
+        return f"{val:.3f}"
+    return f"{val:.3f} [{ci[0]:.2f}, {ci[1]:.2f}]"
+
+
+def _fmt_pval(p: float | None) -> str:
+    if p is None:
+        return "—"
+    if p < 1e-16:
+        return "< 1e-16"
+    if p < 1e-3:
+        return f"{p:.2e}"
+    return f"{p:.4f}"
+
+
 def render_markdown(report: Mapping[str, Any]) -> str:
     """Render clean METR/Epoch AI style Markdown tables from ``analyze_cohort`` output."""
     meta = report["metadata"]
@@ -798,8 +1293,22 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         f"- **Bootstrap Parameters:** `B={meta['bootstrap_reps']}` two-stage seed-clustered resamples, "
         f"`seed={meta['bootstrap_seed']}`"
     )
+    n_seeds_cohort = int(meta.get("n_seeds_cohort") or 0)
+    if 1 <= n_seeds_cohort <= 4:
+        n_ordered = n_seeds_cohort ** n_seeds_cohort
+        n_multisets = math.comb(2 * n_seeds_cohort - 1, n_seeds_cohort)
+        lines.append("")
+        lines.append(
+            f"> **Small-Seed Bootstrap Caveat (`S = {n_seeds_cohort} <= 4`):** "
+            f"Nonparametric seed-clustered bootstrap over `S = {n_seeds_cohort}` seeds has coarse "
+            f"discrete support (`S^S = {n_ordered}` ordered resamples; `{n_multisets}` distinct "
+            f"seed-mean combinations). Interpret bootstrap percentile CIs alongside the parametric "
+            f"two-way pooled-residual Student-t 95% CIs and Holm-Bonferroni adjusted p-values "
+            f"(`p_holm`) from `score ~ model + (1 | seed)` in Section 3."
+        )
     lines.append("")
 
+    # Table 1: Model Summary
     lines.append("## 1. Seed-Clustered Bootstrap 95% CIs by Model")
     lines.append("")
     lines.append(
@@ -820,42 +1329,85 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         )
     lines.append("")
 
+    # Table 2: Reliability Metrics
     lines.append("## 2. Cross-Seed & Replicate Reliability")
     lines.append("")
     lines.append(
-        "| Metric | Balanced Models × Seeds | Tag | ICC(2,1) | ICC(2,k) | ICC(3,1) | ICC(3,k) | Seed-Split Spearman ρ | Replicate ICC(1,1) (cells) |"
+        "| Metric | Balanced Models × Seeds | Tag | ICC(2,1) [95% CI] | ICC(2,k) [95% CI] | ICC(3,1) [95% CI] | ICC(3,k) [95% CI] | Seed-Split Spearman ρ | Replicate ICC(1,1) [95% CI] (cells) |"
     )
     lines.append("|---|---:|---|---:|---:|---:|---:|---:|---:|")
     for metric in METRICS:
         rel = report["reliability"][metric]
         tag = "`pilot_only`" if rel["pilot_only"] else "`official`"
+        rep_val = rel["within_seed_replicate_icc_1_1"]
+        rep_ci = rel.get("within_seed_replicate_icc_1_1_ci_95")
         rep_str = (
-            f"{rel['within_seed_replicate_icc_1_1']:.3f} ({rel['n_multi_rep_cells']})"
-            if rel["within_seed_replicate_icc_1_1"] is not None
+            f"{_fmt_icc_ci(rep_val, rep_ci)} ({rel['n_multi_rep_cells']})"
+            if rep_val is not None
             else f"— ({rel['n_multi_rep_cells']})"
         )
         lines.append(
             f"| `{metric}` | {rel['n_models_balanced']} × {rel['n_seeds_balanced']} | {tag} | "
-            f"{_fmt_opt(rel['icc_2_1'])} | {_fmt_opt(rel['icc_2_k'])} | "
-            f"{_fmt_opt(rel['icc_3_1'])} | {_fmt_opt(rel['icc_3_k'])} | "
+            f"{_fmt_icc_ci(rel['icc_2_1'], rel.get('icc_2_1_ci_95'))} | "
+            f"{_fmt_icc_ci(rel['icc_2_k'], rel.get('icc_2_k_ci_95'))} | "
+            f"{_fmt_icc_ci(rel['icc_3_1'], rel.get('icc_3_1_ci_95'))} | "
+            f"{_fmt_icc_ci(rel['icc_3_k'], rel.get('icc_3_k_ci_95'))} | "
             f"{_fmt_opt(rel['split_half_spearman_rho'])} | {rep_str} |"
         )
     lines.append("")
-
-    lines.append("## 3. Same-Seed Paired Model-Difference Bootstrap 95% CIs (`D_recipe` & `P`)")
+    lines.append(
+        "_Notes: `ICC(2,1)` and `ICC(2,k)` 95% CIs use the Satterthwaite F-approximation "
+        "(McGraw & Wong 1996, Table 7; Shrout & Fleiss 1979); `ICC(3,1)`, `ICC(3,k)`, and "
+        "replicate `ICC(1,1)` 95% CIs use exact F-distribution pivots._"
+    )
     lines.append("")
-    for metric in ("D_recipe", "P"):
+
+    # Table 3: Paired Model-Difference CIs + Pooled-Residual Mixed-Effects Student-t + Holm-Bonferroni
+    lines.append(
+        "## 3. Same-Seed Paired Model Comparisons: Bootstrap & Mixed-Effects (`D_recipe`, `P`, `outer_p_norm`)"
+    )
+    lines.append("")
+    if 1 <= n_seeds_cohort <= 4:
+        n_ordered = n_seeds_cohort ** n_seeds_cohort
+        lines.append(
+            f"_Small-seed note (`S = {n_seeds_cohort} <= 4`): seed-clustered bootstrap has coarse "
+            f"discrete support (`S^S = {n_ordered}` resamples); primary parametric inference uses "
+            f"the pooled-residual Student-t test from `score ~ model + (1 | seed)` with "
+            f"Holm-Bonferroni step-down adjustment across all pairs within each metric._"
+        )
+        lines.append("")
+
+    mixed_summary = report.get("mixed_model") or {}
+    for metric in PRIMARY_PAIRWISE_METRICS:
         pairs = report["paired_differences"][metric]
+        mm = mixed_summary.get(metric) or {}
         lines.append(f"### `{metric}` Paired Differences (`model_a - model_b`)")
         lines.append("")
+        if mm.get("df_err", 0) >= 1 and mm.get("residual_sd") is not None:
+            design_label = "balanced" if mm.get("balanced") else "unbalanced cell-mean OLS"
+            f_part = (
+                f", omnibus F={mm['f_model']:.2f} (p={_fmt_pval(mm.get('p_model_omnibus'))})"
+                if mm.get("f_model") is not None
+                else ""
+            )
+            lines.append(
+                f"_Mixed-effects `score ~ model + (1 | seed)` ({design_label}, "
+                f"`M={mm['n_models']}` × `S={mm['n_seeds']}`): "
+                f"`s_e={mm['residual_sd']:.3f}`, `df_err={mm['df_err']}`{f_part}, "
+                f"Primary pooled-residual Holm-significant (`p_holm < 0.05`): "
+                f"`{mm.get('n_holm_significant_05', 0)}/{mm.get('n_pairs_tested', len(pairs))}` "
+                f"| Heteroscedastic pair-specific paired-t sensitivity (`p_holm_pt < 0.05`): "
+                f"`{mm.get('n_paired_t_holm_significant_05', 0)}/{mm.get('n_pairs_tested', len(pairs))}`._"
+            )
+            lines.append("")
         if not pairs:
             lines.append("_No model pairs with shared seeds._")
             lines.append("")
             continue
         lines.append(
-            "| Pair (`A - B`) | Shared Seeds | Tag | Mean Δ | 95% Bootstrap CI | P(A > B) | CI Excludes 0 | Claimable (`n>=3`) |"
+            "| Pair (`A - B`) | Shared Seeds | Tag | Mean Δ | 95% Bootstrap CI | P(A > B) | CI Excludes 0 | 95% Pooled-t CI | t (df) | p_raw | p_holm | p_holm (paired-t) | Holm < 0.05 | Claimable (`Holm, n>=3`) |"
         )
-        lines.append("|---|---:|---|---:|---:|---:|---|---|")
+        lines.append("|---|---:|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---|---|")
         for item in pairs:
             tag = "`pilot_only`" if item["pilot_only"] else "`official`"
             ci_str = (
@@ -865,14 +1417,29 @@ def render_markdown(report: Mapping[str, Any]) -> str:
                 else "—"
             )
             p_gt = f"{item['p_a_gt_b']:.3f}" if item["p_a_gt_b"] is not None else "—"
+            t_ci_str = (
+                f"[{item['t_ci_95_low']:.2f}, {item['t_ci_95_high']:.2f}]"
+                if item.get("t_ci_95_low") is not None and item.get("t_ci_95_high") is not None
+                else "—"
+            )
+            if item.get("t_stat") is not None and item.get("pooled_df") is not None:
+                t_df_str = f"{item['t_stat']:+.2f} ({item['pooled_df']})"
+            else:
+                t_df_str = "—"
+            p_raw_str = _fmt_pval(item.get("p_raw"))
+            p_holm_str = _fmt_pval(item.get("p_holm"))
+            pt_holm_str = _fmt_pval(item.get("paired_t_p_holm"))
+            holm_sig_str = "yes" if item.get("holm_significant_05") else "no"
             lines.append(
                 f"| `{item['model_a']}` − `{item['model_b']}` | {item['n_shared_seeds']} | {tag} | "
                 f"{item['mean_diff']:+.2f} | {ci_str} | {p_gt} | "
                 f"{'yes' if item['ci_excludes_zero'] else 'no'} | "
+                f"{t_ci_str} | {t_df_str} | {p_raw_str} | {p_holm_str} | {pt_holm_str} | {holm_sig_str} | "
                 f"{'yes' if item['claimable_separation'] else 'no'} |"
             )
         lines.append("")
 
+    # Table 4: Excluded Voided Runs Audit
     excluded = report["excluded_voided_runs"]
     lines.append("## 4. Containment & Voided-Run Audit")
     lines.append("")
@@ -901,7 +1468,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--runs-dir",
         type=Path,
-        default=Path("results/runs"),
+        default=Path("results/phase2/o010-shiftwork/ladder/runs"),
         help="Directory containing per-run subdirectories with run_summary.json",
     )
     parser.add_argument(
@@ -920,8 +1487,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--tier-revision",
         type=str,
-        default=TIER_REVISION,
-        help="Filter by tier_revision (default: current TIER_REVISION; pass 'all' to disable)",
+        default="LDB-v2.0",
+        help="Filter by tier_revision (default: LDB-v2.0; pass 'all' to disable)",
     )
     parser.add_argument(
         "--world-physics-sha256",

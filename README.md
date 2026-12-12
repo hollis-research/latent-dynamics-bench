@@ -7,9 +7,23 @@
 - **Website & interactive leaderboard:** [https://hollisresearch.org](https://hollisresearch.org)
 - **Public harness repository:** [https://github.com/idlandes04/latent-dynamics-bench](https://github.com/idlandes04/latent-dynamics-bench)
 
+## Independent Auditor Index (Epoch AI Rubric v1 / METR)
+
+Direct links to every inspectable harness, scoring, statistical, and provenance artifact for external review:
+
+| Audit Area | Public Artifact(s) | Notes |
+|---|---|---|
+| **Task Prompt & Workspace** | [`samples/dev_task_packet/`](samples/dev_task_packet/) | Verbatim `L2` `DEV_SEED 1001` system prompt, `work_order.md`, `equipment_manual.md`, `sdk_reference.md` (`0` audit findings; no simulator equations or sealed seeds). |
+| **Sanitized Trajectories** | [`traces/`](traces/) & [`traces/index.html`](traces/index.html) | 6 leak-audited official `rev 2` trajectories (`Astra`, `Sol`, `Terra`, `Hydrogen*`, `Sonnet 5.5`, `DeepSeek V4.1 Flash`, seed `7001`). |
+| **Scoring & Containment Code** | [`workcell/scoring/`](workcell/scoring/) & [`workcell/audit.py`](workcell/audit.py) | Deterministic mechanistic/quantile scoring (`0` LLM judges); `GeneratorFingerprint` containment checks; `< 5%` upstream safety-filter rule. |
+| **Tier & Gate Provenance** | [`results/tier_specifications.json`](results/tier_specifications.json), [`results/pre_run_gate_summary.json`](results/pre_run_gate_summary.json), [`results/RERUN_DISCLOSURE.md`](results/RERUN_DISCLOSURE.md) | Frozen tier budgets, 12 anti-shortcut certification gates (`S1`–`S6`), exact commit hashes, and full attempt-inclusive rerun/refusal disclosure. |
+| **Statistical & ECI Exports** | [`results/bootstrap_L1.md`](results/bootstrap_L1.md) / [`L2`](results/bootstrap_L2.md) / [`L3`](results/bootstrap_L3.md), [`results/ldb_v1_epoch_eci.csv`](results/ldb_v1_epoch_eci.csv) & [`.json`](results/ldb_v1_epoch_eci.json) | Seed-clustered bootstrap CIs (`B = 10,000`), primary pooled-residual Holm FWER + heteroscedastic pair-specific paired-t sensitivity, and ECI rows (`n = 9` runs per model on headline `L3`; `16` runs total per model across `L1–L3`). |
+| **Preprint & Eval Card** | [`paper/ldb_v1_preprint.pdf`](paper/ldb_v1_preprint.pdf), [`research/EPOCH-METR-EVAL-CARD.md`](research/EPOCH-METR-EVAL-CARD.md), [`MEASUREMENT_INVARIANTS.md`](MEASUREMENT_INVARIANTS.md) | Full methodology, pinned serving stack (Table 4), and validity invariants. |
+| **Sealed Worlds NDA Access** | Private repo `ldb-sealed-worlds` | Independent evaluation bodies (e.g., Epoch AI, METR) may request read-only NDA access to the private `workcell.worlds.bioreactor` physics simulator and sealed seeds (`7001+`) via [hollisresearch.org](https://hollisresearch.org). |
+
 ## Official `Bioreactor` (`rev 2`) Results (`L1–L3`)
 
-Certified official evaluation cohort: **112 completed runs** across **7 models** and **3 tiers** (`L1`: 21 runs over 3 sealed seeds; `L2`: 28 runs over 4 sealed seeds; `L3`: 63 runs over 8 sealed seeds with seed `7001` replicated twice per model; `$278.60` total API spend). **`GPT-6.2 Astra`** ranks #1 on both `D_recipe` and `P` across all three tiers (`L3`: `62.26` / `62.74`), with strong `L3` cross-seed reliability (`ICC(2,k) = 0.894` on `D_recipe`, `0.938` on `P`) and `8/21` Holm–Bonferroni significant pairwise contrasts on `L3` `D_recipe` (`10/21` on `L3` `P`). All runs executed in isolated QEMU ARM64 microVMs under frozen physics digest `1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`, with 0 containment breaches and 0 voided runs. Confidence intervals are seed-clustered 95% bootstrap intervals (`B = 10,000`; full tables, paired differences, pre-run gate summaries, and rerun provenance in [`results/`](results/)).
+Certified official evaluation cohort: **112 completed runs** across **7 models** and **3 tiers** (`L1`: 21 runs over 3 sealed seeds; `L2`: 28 runs over 4 sealed seeds; `L3`: 63 runs over 8 sealed seeds with seed `7001` replicated twice per model; `$278.60` total API spend). **`GPT-6.2 Astra`** ranks #1 on both `D_recipe` and `P` across all three tiers (`L3`: `62.26` / `62.74`), with strong `L3` cross-seed reliability (`ICC(2, k=8) = 0.894` on `D_recipe`, `0.938` on `P`; single-seed `ICC(2,1) = 0.512` / `0.655`) and `8/21` primary pooled-residual Holm–Bonferroni significant pairwise contrasts on `L3` `D_recipe` (`10/21` on `L3` `P`; `13/21` under heteroscedastic paired-t sensitivity). All runs executed in isolated QEMU ARM64 microVMs under frozen physics digest `1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`, with 0 containment breaches and 0 voided runs. Confidence intervals are seed-clustered 95% bootstrap intervals (`B = 10,000`; full tables, paired differences, pre-run gate summaries, and rerun provenance in [`results/`](results/)).
 
 ### L1 — Baseline Scale-Up (`21` runs, seeds `7001`, `7002`, `7004`)
 
@@ -52,11 +66,18 @@ Certified official evaluation cohort: **112 completed runs** across **7 models**
 Under the official LDB v1 evaluation policy, models whose upstream safety filter interrupts fewer than 5% of turns remain eligible with disclosure; models exceeding 5% or hitting deterministic upstream blocks are excluded from capability ranking and reported as **`Failed — safety filter triggered`**.
 
 - **\*Gemini 4 Hydrogen:** Eligible under the `< 5%` threshold (`1.04%`, `16 / 1,538` turns across 16 completed runs; `3.70%`, `68 / 1,837` turns attempt-inclusive across 16 completed + 4 archived attempts; all 6 other ranked models recorded `0.00%` across `9,233` turns; see [`results/RERUN_DISCLOSURE.md`](results/RERUN_DISCLOSURE.md)).
-- **Excluded (`Failed — safety filter triggered`):**
-  - `Claude Opus 5.5` — `100%` (Failed — safety filter triggered)
-  - `Claude Fable 5.2` — `40.2%` (Failed — safety filter triggered)
-  - `Claude Haiku 5.5` — `32.3%` (Failed — safety filter triggered)
-  - `Gemini 4 Neon` — deterministic upstream HTTP 403 block on `L2 7001` (Failed — safety filter triggered)
+- **Excluded (`Failed — safety filter triggered`, all verified on `rev 2` L2 seed `7001`):**
+  - `Claude Opus 5.5` — `75/75` (100%) consecutive refusals on `rev 2` L2 `7001` (Failed — safety filter triggered)
+  - `Claude Haiku 5.5` — `75/75` (100%) consecutive refusals on `rev 2` L2 `7001` (citing Anthropic's ToS anti-distillation/reverse-engineering classifier; `32.3%` on `rev 1`) (Failed — safety filter triggered)
+  - `Claude Fable 5.2` — turn-1 HTTP 403 temporary account-level model suspension on `rev 2` L2 `7001` (following `40.2%` refusals on `rev 1`) (Failed — safety filter triggered)
+  - `Gemini 4 Neon` — deterministic upstream HTTP 403 block on `rev 2` L2 `7001` (Failed — safety filter triggered)
+
+### 2× Shift-Budget Elicitation Ablation (`L3`, `28 h` / `452` requests)
+
+To test whether `Gemini 4 Hydrogen*`'s `16/16` `hours_exhausted` terminations reflected a tight harness wall, we ran an isolated `2×` shift-budget ablation (`28 h`, `452` requests; `$20.24` total ablation spend across all Wave 1 runs) on `L3` seeds `7001`, `7009`, and `7014` alongside `GPT-6.1 Terra` as an anchor control (`0/26` compaction amnesia, `5/5` completed runs passed containment and blind audit):
+
+- **Gemini 4 Hydrogen\* (`28 h`):** Still hit `hours_exhausted` on `2/2` completed seeds (`7001`: `28.07 h`, `D_recipe` `-7.3 -> +63.0`, rejection `88.3% -> 22.4%`, `P` `39.2 -> 20.2`; `7009`: `28.03 h`, `D_recipe` `-19.4` at `100.0%` rejection, `P` `-16.1 -> +24.4`); both `7014` attempts hit Gemini compaction HTTP 403 interrupts at `12.0 h` and `22.7 h` before submitting.
+- **GPT-6.1 Terra (`28 h` control):** Voluntarily declared finish on `3/3` seeds (`18.8–27.3 h`), raising 3-seed mean `D_recipe` from `45.7 -> 63.5` (`+17.8` pts; `7001`: `65.4`, `7009`: `53.4`, `7014`: `71.6`) and cutting batch rejection from `26.0% -> 2.4%` while leaving `P` nearly flat (`36.3 -> 37.4`).
 
 ### Published Artifacts & Sanitized Traces
 
@@ -117,6 +138,7 @@ Once installed alongside this package (`pip install -e .`), `workcell.registry.l
 
 - `workcell/` — World-agnostic `LDB` runtime, VM/container workstation backends, asynchronous lab service, clock, ledger, scoring, containment, CLI, `registry.py`, and `worlds/base.py`.
 - `results/` — Official 112-run `Bioreactor` (`rev 2`) Epoch AI ECI exports (`ldb_v1_epoch_eci.{json,csv}`), seed-clustered bootstrap reports (`bootstrap_L{1,2,3}.{json,md}`), sanitized pre-run gate summary (`pre_run_gate_summary.json`), and commit/rerun provenance (`RERUN_DISCLOSURE.md`).
+- `samples/` — Verbatim leak-audited `DEV_SEED` task packet (`samples/dev_task_packet/`).
 - `traces/` — Six leak-audited official `rev 2` run trajectories (`.trace.json`) and static viewer (`index.html`).
 - `adapters/inspect_ai/` — Drop-in UK AISI Inspect AI task and unpooled scorer (`ldb_bioreactor`, `ldb_scorer`).
 - `human_baseline/` — METR-style human expert time-horizon elicitation kit and Cooke/IDEA analysis tooling.
