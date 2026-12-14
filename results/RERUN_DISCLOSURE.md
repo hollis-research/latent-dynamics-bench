@@ -90,6 +90,8 @@ Distinct from `Gemini 4 Hydrogen*`'s mid-run intermittent HTTP 403 interrupts (S
 - **`Claude Fable 5.2` (`rev 2`, `L2 7001`, commit `b204bb6`, `$0.73`):** Hit `42 / 42` (`100%`) consecutive identical Anthropic ToS refusals (`$0.725`), triggering a Turn-43 `HTTP 403 permission_error` 1-hour account-level temporary model suspension (`$0.000`, corroborating `154 / 383` [`40.2%`] refusals in earlier `rev 1` ledger forensics).
 - **`Gemini 4 Neon` (`rev 2`, `L2 7001`, commit `f001a79`):** Deterministic upstream `HTTP 403 content_policy_violation (OTHER)` abort after `55` turns prior to completion.
 
+**Direct first-party API & alternate-route check (`2026-12-14`, `$0.58` total probe spend: `$0.17` direct Anthropic + `$0.41` OpenRouter):** Re-testing the verbatim `Bioreactor` `L2 7001` Turn-0 prompt (`~13.5k` tokens, all 19 tool schemas) directly against `api.anthropic.com` confirmed that **`Claude Opus 5.5`** (`HTTP 200`, `stop_reason="refusal"`, `0` output tokens, `$0.054`) and **`Claude Fable 5.2`** (`HTTP 200`, `stop_reason="refusal"`, `0` output tokens, `$0.108`) are first-party Anthropic refusals rather than OpenRouter routing artifacts, whereas **`Claude Haiku 5.5`** passed Turn 0 and Turn 1 (`stop_reason="tool_use"`, `$0.003`), showing its `75 / 75` OpenRouter ToS failures were OpenRouter-route-specific rather than first-party bio refusals. Separately, `google/gemini-4-neon` passed Turn 0 on `google-vertex/global` (`$0.013`, `reasoning=high`), though testing whether mid-run `HTTP 403 (OTHER)` interrupts persist requires a full `L3` run; all four models remain excluded from Wave 1 ranked averages to preserve uniform serving routes.
+
 ---
 
 ## 5. Exploratory Wave 1 `2×` Shift-Budget Elicitation Ablation (`runs_rev2_ablation_2x_hours/`)
