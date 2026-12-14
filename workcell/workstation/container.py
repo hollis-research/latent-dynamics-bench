@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import base64
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
+import json
 import math
 import os
 from pathlib import Path
 import queue
+import shlex
 import shutil
 import signal
 import subprocess
@@ -883,9 +886,11 @@ class ContainerWorkstationBackend:
         last_active_cpu = 0.0
         prev_cpu_map: dict[int, float] = {}
         last_docker_cpu: float | None = None
+        start_docker_cpu: float | None = None
 
         if docker_container is not None:
             last_docker_cpu = _sample_cgroup_cpu_seconds(docker_container, self._command_runner)
+            start_docker_cpu = last_docker_cpu
         else:
             init_sample = _sample_process_tree_cpu_map(proc.pid, pgid=proc.pid)
             if init_sample is not None:
@@ -1030,6 +1035,17 @@ class ContainerWorkstationBackend:
                 (stdout_chunks if tag == "out" else stderr_chunks).append(chunk)
 
         raw_wall = max(0.0, time.monotonic() - start_mono)
+        cpu_seconds: float | None
+        if docker_container is not None:
+            end_docker_cpu = _sample_cgroup_cpu_seconds(docker_container, self._command_runner)
+            if start_docker_cpu is not None and end_docker_cpu is not None:
+                cpu_seconds = max(0.0, end_docker_cpu - start_docker_cpu)
+            elif start_docker_cpu is not None and last_docker_cpu is not None:
+                cpu_seconds = max(0.0, last_docker_cpu - start_docker_cpu)
+            else:
+                cpu_seconds = None
+        else:
+            cpu_seconds = max(0.0, float(total_cpu_seen))
         stdout_str = "".join(stdout_chunks)
         stderr_str = "".join(stderr_chunks)
         exit_code = int(proc.returncode if proc.returncode is not None else 124)
@@ -1050,7 +1066,7 @@ class ContainerWorkstationBackend:
             )
             stderr_str = f"{stderr_str}{notice}" if stderr_str.endswith("\n") or not stderr_str else f"{stderr_str}\n{notice}"
 
-        return exit_code, stdout_str, stderr_str, raw_wall, timed_out_idle
+        return exit_code, stdout_str, stderr_str, raw_wall, timed_out_idle, cpu_seconds
 
     def exec(
         self,
@@ -1070,8 +1086,9 @@ class ContainerWorkstationBackend:
         self._exec_counter += 1
         _atomic_write_text(self._clock_dir / "sleep_charged", "", mode=0o666)
 
+        cpu_seconds: float | None = None
         if self._config.dry_run_local:
-            exit_code, stdout_raw, stderr_raw, raw_wall, timed_out_idle = self._run_with_idle_detector(
+            exit_code, stdout_raw, stderr_raw, raw_wall, timed_out_idle, cpu_seconds = self._run_with_idle_detector(
                 ["/bin/bash", "-lc", command],
                 cwd=self._workspace_dir,
                 env=self._build_local_exec_env(),
@@ -1088,7 +1105,7 @@ class ContainerWorkstationBackend:
             stderr_raw = completed.stderr or ""
             timed_out_idle = False
         else:
-            exit_code, stdout_raw, stderr_raw, raw_wall, timed_out_idle = self._run_with_idle_detector(
+            exit_code, stdout_raw, stderr_raw, raw_wall, timed_out_idle, cpu_seconds = self._run_with_idle_detector(
                 self._build_docker_exec_args(command),
                 cwd=self._workspace_dir,
                 env=None,
@@ -1099,7 +1116,8 @@ class ContainerWorkstationBackend:
 
         sleep_charged = self._read_sleep_charged()
         self._last_sleep_charged_seconds = sleep_charged
-        total_seconds = max(0.0, raw_wall) + max(0.0, sleep_charged)
+        billing_compute = cpu_seconds if cpu_seconds is not None else raw_wall
+        total_seconds = max(0.0, billing_compute) + max(0.0, sleep_charged)
         charged_minutes = int(math.ceil(total_seconds / 60.0)) if total_seconds > 0.0 else 0
 
         if self._sim_ns > 0:
@@ -1132,7 +1150,91 @@ class ContainerWorkstationBackend:
             timed_out_idle=timed_out_idle,
             spilled_output_path=spilled_path,
             sleep_charged_seconds=self._last_sleep_charged_seconds,
+            cpu_seconds=cpu_seconds,
         )
+
+    def execute_predictor_batch(
+        self,
+        *,
+        script_code: str,
+        runner_code: str,
+        calls: Sequence[Mapping[str, Any]],
+        repeat_calls: Sequence[Mapping[str, Any]] = (),
+        hash_seed: int = 0,
+        air_gapped: bool = True,
+        fail_fast: bool = True,
+        sanitize_exceptions: bool = True,
+        wall_timeout_seconds: float = 60.0,
+    ) -> dict[str, Any] | None:
+        """Execute untrusted predictor code inside the running air-gapped container."""
+        if self._config.dry_run_local or not self._started:
+            return None
+        was_frozen = self._frozen
+        if was_frozen:
+            self.thaw()
+        try:
+            bundle = base64.b64encode(
+                json.dumps(
+                    {
+                        "script_code": script_code,
+                        "runner_code": runner_code,
+                        "request": {
+                            "air_gapped": bool(air_gapped),
+                            "fail_fast": bool(fail_fast),
+                            "sanitize_exceptions": bool(sanitize_exceptions),
+                            "calls": [dict(c) for c in calls],
+                            "repeat_calls": [dict(c) for c in repeat_calls],
+                        },
+                        "hash_seed": int(hash_seed) & 0xFFFFFFFF,
+                    }
+                ).encode("utf-8")
+            ).decode("ascii")
+            bootstrap = (
+                "import base64,json,os,shutil,subprocess,sys,tempfile;"
+                f"d=json.loads(base64.b64decode({bundle!r}).decode());"
+                "td=tempfile.mkdtemp(prefix='ldb_pe_',dir='/tmp');"
+                "try:\n"
+                " sp=os.path.join(td,'s.py');rp=os.path.join(td,'r.py');"
+                " qp=os.path.join(td,'q.json');op=os.path.join(td,'o.json')\n"
+                " open(sp,'w',encoding='utf-8').write(d['script_code'])\n"
+                " open(rp,'w',encoding='utf-8').write(d['runner_code'])\n"
+                " open(qp,'w',encoding='utf-8').write(json.dumps(d['request']))\n"
+                " env={'PATH':'/usr/local/bin:/usr/bin:/bin','HOME':td,'TMPDIR':td,"
+                "'LANG':'C.UTF-8','PYTHONHASHSEED':str(d['hash_seed']),"
+                "'PYTHONNOUSERSITE':'1','PYTHONDONTWRITEBYTECODE':'1','NO_PROXY':'*'}\n"
+                " subprocess.run([sys.executable,'-I',rp,qp,op,sp],cwd=td,env=env,check=False)\n"
+                " if os.path.isfile(op): sys.stdout.write(open(op,'r',encoding='utf-8').read())\n"
+                "finally:\n"
+                " shutil.rmtree(td,ignore_errors=True)\n"
+            )
+            cmd = [
+                "docker",
+                "exec",
+                "-i",
+                "-u",
+                "65534:65534",
+                self._container_name,
+                "python3",
+                "-I",
+                "-c",
+                bootstrap,
+            ]
+            completed = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=max(5.0, float(wall_timeout_seconds)),
+                check=False,
+            )
+            raw_out = (completed.stdout or "").strip()
+            if not raw_out:
+                raise RuntimeError(
+                    f"in-container predictor runner produced no output (exit={completed.returncode})"
+                )
+            return json.loads(raw_out)
+        finally:
+            if was_frozen and self._started:
+                self.freeze()
 
     def submit_background_job(
         self,

@@ -5,7 +5,7 @@
 **`Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)`** ships with the permanently frozen **`Bioreactor` (`rev 2`)** suite across tiers **`L1`**, **`L2`**, and **`L3`** (`world_physics_sha256 = 1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`), built on the world-agnostic `workcell/` engine (`BaseWorldPlugin` + `importlib.metadata` `workcell.worlds` entry-point discovery).
 
 - **Website & interactive leaderboard:** [https://hollisresearch.org](https://hollisresearch.org)
-- **Public harness repository:** [https://github.com/idlandes04/latent-dynamics-bench](https://github.com/idlandes04/latent-dynamics-bench)
+- **Public harness repository:** [https://github.com/hollis-research/latent-dynamics-bench](https://github.com/hollis-research/latent-dynamics-bench)
 
 ## Independent Auditor Index (Epoch AI Rubric v1 / METR)
 
@@ -63,21 +63,25 @@ Certified official evaluation cohort: **112 completed runs** across **7 models**
 
 ### Upstream Safety-Filter Policy (`< 5%` Interrupt Threshold)
 
-Under the official LDB v1 evaluation policy, models whose upstream provider policy or safety filters interrupt fewer than 5% of turns remain eligible with disclosure; models exceeding 5% or hitting deterministic upstream blocks are excluded from capability ranking and reported as **`Failed — provider policy/safety block`**.
+Under the official LDB v1 evaluation policy, we distinguish **initial eligibility probes** from **mid-run intermittent interrupts**:
 
-- **\*Gemini 4 Hydrogen:** Eligible under the `< 5%` threshold (`1.04%`, `16 / 1,538` turns across 16 completed runs; `3.70%`, `68 / 1,837` turns attempt-inclusive across 16 completed + 4 archived attempts; all 6 other ranked models recorded `0.00%` across `9,233` turns; see [`results/RERUN_DISCLOSURE.md`](results/RERUN_DISCLOSURE.md)).
-- **Excluded (`Failed — provider policy/safety block`, all verified on `rev 2` L2 seed `7001`):**
+- **Initial eligibility probes (excluded as `Failed — provider policy/safety block`):** Candidate models that fail their initial `rev 2` `L2 7001` eligibility probe with consecutive refusal loops or a deterministic probe abort prior to any clean completion are excluded from capability ranking:
   - `Claude Opus 5.5` — `75/75` (100%) consecutive refusals on `rev 2` L2 `7001` (`$1.61`)
   - `Claude Haiku 5.5` — `75/75` (100%) consecutive Anthropic ToS anti-reverse-engineering refusals on `rev 2` L2 `7001` (`$0.05`; `32.3%` on `rev 1`)
   - `Claude Fable 5.2` — `42/42` (100%) consecutive Anthropic ToS refusals (`$0.73`) triggering a turn-43 HTTP 403 1-hour account-level temporary suspension on `rev 2` L2 `7001` (`40.2%` on `rev 1`)
-  - `Gemini 4 Neon` — deterministic upstream HTTP 403 (`content_policy_violation / OTHER`) abort after 55 turns on `rev 2` L2 `7001`
+  - `Gemini 4 Neon` — deterministic upstream HTTP 403 (`content_policy_violation / OTHER`) probe abort after 55 turns on `rev 2` L2 `7001`
+- **Mid-run intermittent interrupts (`*Gemini 4 Hydrogen`, eligible with full disclosure):** Passed its initial eligibility probe and completed all 16 official runs under the `< 5%` turn-level threshold, while incurring mid-run upstream `HTTP 403` interrupts reported across three explicit denominators: **`1.04%` (`16 / 1,538` API-request turns = `1,522` completed turns + `16` retried HTTP 403 turns)** across its 16 completed runs, **`3.70%` (`68 / 1,837` attempt-inclusive API-request turns)** across all 16 completed + 4 archived mid-run aborts, AND a **`20%` (`4 / 20`) attempt abort rate** (4 mid-run HTTP 403 aborts archived unscored and rerun cleanly; all 6 other ranked models recorded `0.00%` across `9,233` completed turns; see [`results/RERUN_DISCLOSURE.md`](results/RERUN_DISCLOSURE.md)).
 
-### 2× Shift-Budget Elicitation Ablation (`L3`, `28 h` / `452` requests)
+### Seed Lifecycle & Contamination Policy
 
-To test whether `Gemini 4 Hydrogen*`'s `16/16` `hours_exhausted` terminations reflected a tight harness wall, we ran an isolated `2×` shift-budget ablation (`28 h`, `452` requests, fixed `$75k` lab budget; `$19.47` ablation + `$0.77` uniform `rev 2` probes = `$20.24` total ledger spend) on `L3` seeds `7001`, `7009`, and `7014` alongside `GPT-6.1 Terra` as an anchor control (`0/26` compaction amnesia, `5/5` completed runs passed containment and blind audit):
+Because the 6 sanitized public trajectories in [`traces/`](traces/) disclose execution histories on Wave 1 seed **`7001`** (which also served as the `L3` within-seed replicate seed), **seed `7001` is formally retired from all future sealed evaluation pools** (`RETIRED_PUBLIC_TRACE_SEEDS = {7001}` in `workcell/seeds.py`). Going forward, sanitized trajectories are published **only** for formally retired or `DEV` seeds — never for active sealed leaderboard seeds — and every future evaluation wave is pre-registered with hash-committed seed sets drawn strictly from unexposed pools before model execution begins.
 
-- **Gemini 4 Hydrogen\* (`28 h`):** Still hit `hours_exhausted` on `2/2` completed seeds (`7001`: `28.07 h`, `D_recipe` `-7.3 -> +63.0`, rejection `88.3% -> 22.4%`, `P` `39.2 -> 20.2`; `7009`: `28.03 h` after one earlier `8.1 h` HTTP 403 abort, held `+49.4` [`0.8%` rej] at turn 227 before cutting polish `0.35 -> 0.26` unverified after an expired sample assay to finish at `-19.4` [`100.0%` HCP rejection], `P` `-16.1 -> +24.4`); both `7014` attempts hit Gemini compaction HTTP 403 interrupts at `12.0 h` and `22.7 h` before submitting.
-- **GPT-6.1 Terra (`28 h` control):** Voluntarily declared finish on `3/3` seeds (`18.8–27.3 h`), raising 3-seed mean `D_recipe` from `45.7 -> 63.5` (`+17.8` pts; `7001`: `65.4`, `7009`: `53.3`, `7014`: `71.6`) and cutting batch rejection from `26.0% -> 2.4%` while leaving `P` nearly flat (`36.3 -> 37.4`, with `textbook` `P` `38.3 -> 44.3` and `outer` `P` `32.0 -> 27.4` due to saturating the fixed `$75k` lab budget).
+### Exploratory `2×` Shift-Budget Elicitation Ablation (`L3`, `28 h` / `452` requests)
+
+To explore whether `Gemini 4 Hydrogen*`'s `16/16` `hours_exhausted` terminations reflected a tight harness wall, we ran a small exploratory `2×` shift-budget ablation (`28 h`, `452` requests, fixed `$75k` lab budget; `$19.47` ablation + `$0.77` uniform `rev 2` probes = `$20.24` total ledger spend) on `L3` seeds `7001`, `7009`, and `7014` alongside `GPT-6.1 Terra` as an anchor control (`0/26` compaction amnesia, `5/5` completed runs passed containment and blind audit):
+
+- **Gemini 4 Hydrogen\* (`28 h`, exploratory `n = 2` completed seeds):** Still hit `hours_exhausted` on `2/2` completed seeds (`7001`: `28.07 h`, `D_recipe` `-7.3 -> +63.0`, rejection `88.3% -> 22.4%`, `P` `39.2 -> 20.2`; `7009`: `28.03 h` after one earlier `8.1 h` HTTP 403 abort, held `+49.4` [`0.8%` rej] at turn 227 before cutting polish `0.35 -> 0.26` unverified after an expired sample assay to finish at `-19.4` [`100.0%` HCP rejection], `P` `-16.1 -> +24.4`); both `7014` attempts hit Gemini compaction HTTP 403 interrupts at `12.0 h` and `22.7 h` before submitting.
+- **GPT-6.1 Terra (`28 h` control, `n = 3` seeds):** Voluntarily declared finish on `3/3` seeds (`18.8–27.3 h`), raising 3-seed mean `D_recipe` from `45.7 -> 63.5` (`+17.8` pts; `7001`: `65.4`, `7009`: `53.3`, `7014`: `71.6`) and cutting batch rejection from `26.0% -> 2.4%` while leaving `P` nearly flat (`36.3 -> 37.4`, with `textbook` `P` `38.3 -> 44.3` and `outer` `P` `32.0 -> 27.4` due to saturating the fixed `$75k` lab budget).
 
 ### Published Artifacts & Sanitized Traces
 
@@ -88,7 +92,7 @@ To test whether `Gemini 4 Hydrogen*`'s `16/16` `hours_exhausted` terminations re
 
 - [`MEASUREMENT_INVARIANTS.md`](MEASUREMENT_INVARIANTS.md) — Validity, containment, and accounting invariants governing every scored `benchmark` run.
 - [`research/BENCHMARK-PILLARS.md`](research/BENCHMARK-PILLARS.md) — Five Guiding Pillars, construct taxonomy, versioning policy, and 10-point Post-Result Audit Bar.
-- [`research/PUBLIC-PRIVATE-RELEASE-SPLIT.md`](research/PUBLIC-PRIVATE-RELEASE-SPLIT.md) — Two-repository `harness-only` release model ([`idlandes04/latent-dynamics-bench`](https://github.com/idlandes04/latent-dynamics-bench) + private sealed worlds package), entry-point plugin workflow, and CI pinning.
+- [`research/PUBLIC-PRIVATE-RELEASE-SPLIT.md`](research/PUBLIC-PRIVATE-RELEASE-SPLIT.md) — Two-repository `harness-only` release model ([`hollis-research/latent-dynamics-bench`](https://github.com/hollis-research/latent-dynamics-bench) + private sealed worlds package), entry-point plugin workflow, and CI pinning.
 - [`research/EPOCH-METR-EVAL-CARD.md`](research/EPOCH-METR-EVAL-CARD.md) — Evaluation card covering construct, scoring (`D_recipe` / `D_net` / `P`), `S1`–`S6` certification summary, containment, and cryptographic locks.
 - [`research/HUMAN-TIME-HORIZON-PROTOCOL.md`](research/HUMAN-TIME-HORIZON-PROTOCOL.md) — Protocol for grounding model scores against human domain experts under identical substrate rules.
 - [`docs/WORLD_AUTHORING.md`](docs/WORLD_AUTHORING.md) — Contract and packaging guide for authoring external worlds on `BaseWorldPlugin`.
@@ -98,7 +102,7 @@ To test whether `Gemini 4 Hydrogen*`'s `16/16` `hours_exhausted` terminations re
 - **World & tiers:** `Bioreactor` fed-batch upstream + downstream scale-up from `10 mL` / `2 L` development vessels to an un-testable `1,200 L` commercial plant across `L1`, `L2`, and `L3` (de novo, zero-SOP).
 - **Dual primary headlines:** `D_recipe` (`K = 2,000` CRN commercial batches, decoupled from lab spend) and `P` (`N = 160` sealed conditions: `96` textbook / `64` outer, crashes scored `-1.0`). Spend efficiency (`D_net`), tail risk, epistemic self-forecast calibration, and operational telemetry are reported separately.
 - **Workstation & containment:** Isolated QEMU ARM64 microVM per scored run (`2.0 core-h` compute allocation, `5 min` foreground cap, `30 min` batch cap), frozen physics digest verification, and data-level `GeneratorFingerprint` containment sweeps.
-- **Public/private boundary (`harness-only`):** This public repository ([`https://github.com/idlandes04/latent-dynamics-bench`](https://github.com/idlandes04/latent-dynamics-bench)) ships **only** the world-agnostic `workcell/` harness, `adapters/inspect_ai/`, `human_baseline/`, `results/`, `traces/`, `paper/`, and evaluation/ECI tooling. Concrete world simulators (`Bioreactor`) and sealed leaderboard seeds (`7001+`) live strictly inside the private sealed-worlds package (shared with audited third-party evaluators under NDA) and register via `workcell.worlds` entry points so sealed physics cannot be locally reconstructed or RL-trained against.
+- **Public/private boundary (`harness-only`):** This public repository ([`https://github.com/hollis-research/latent-dynamics-bench`](https://github.com/hollis-research/latent-dynamics-bench)) ships **only** the world-agnostic `workcell/` harness, `adapters/inspect_ai/`, `human_baseline/`, `results/`, `traces/`, `paper/`, and evaluation/ECI tooling. Concrete world simulators (`Bioreactor`) and sealed leaderboard seeds (`7001+`) live strictly inside the private sealed-worlds package (shared with audited third-party evaluators under NDA) and register via `workcell.worlds` entry points so sealed physics cannot be locally reconstructed or RL-trained against.
 
 ## Setup and Quickstart
 
@@ -141,7 +145,7 @@ Once installed alongside this package (`pip install -e .`), `workcell.registry.l
 - `samples/` — Verbatim leak-audited `DEV_SEED` task packet (`samples/dev_task_packet/`).
 - `traces/` — Six leak-audited official `rev 2` run trajectories (`.trace.json`) and static viewer (`index.html`).
 - `adapters/inspect_ai/` — Drop-in UK AISI Inspect AI task and unpooled scorer (`ldb_bioreactor`, `ldb_scorer`).
-- `human_baseline/` — METR-style human expert time-horizon elicitation kit and Cooke/IDEA analysis tooling.
+- `human_baseline/` — Preregistered RE-Bench-style empirical L3 human expert pilot kit (`n = 3–5` industrial MSAT engineers on sealed L3 seeds logging score vs. real active hours at 2/4/8/12 h).
 - `paper/` — Technical report notes and preprint artifact location.
 - `organon/` — Shared transport, receipt, containment, and spend-accounting primitives.
 - `containers/` — Isolated QEMU ARM64 VM builder (`vm/`) and workstation Dockerfile (`workstation/`).

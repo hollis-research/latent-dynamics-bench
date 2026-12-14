@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import shlex
 import shutil
 import socket
 import subprocess
@@ -631,6 +632,35 @@ class VirtioGuestAgentClient:
                 "max_wall_seconds": max_wall_val,
             },
             timeout_seconds=socket_timeout,
+        )
+
+    def exec_predictor(
+        self,
+        *,
+        script_code: str,
+        runner_code: str,
+        calls: Sequence[Mapping[str, Any]],
+        repeat_calls: Sequence[Mapping[str, Any]] = (),
+        hash_seed: int = 0,
+        air_gapped: bool = True,
+        fail_fast: bool = True,
+        sanitize_exceptions: bool = True,
+        wall_timeout_seconds: float = 60.0,
+    ) -> Mapping[str, Any]:
+        return self.request(
+            {
+                "op": "exec_predictor",
+                "script_code": script_code,
+                "runner_code": runner_code,
+                "calls": [dict(c) for c in calls],
+                "repeat_calls": [dict(c) for c in repeat_calls],
+                "hash_seed": int(hash_seed) & 0xFFFFFFFF,
+                "air_gapped": bool(air_gapped),
+                "fail_fast": bool(fail_fast),
+                "sanitize_exceptions": bool(sanitize_exceptions),
+                "wall_timeout_seconds": float(wall_timeout_seconds),
+            },
+            timeout_seconds=max(30.0, float(wall_timeout_seconds) + 30.0),
         )
 
     def sync_file(
@@ -1394,6 +1424,8 @@ class QEMUWorkstationBackend:
                 (stdout_chunks if tag == "out" else stderr_chunks).append(chunk)
 
         raw_wall = max(0.0, time.monotonic() - start_mono)
+        # Deterministic process-tree CPU time for local dry-run billing.
+        cpu_seconds = max(0.0, float(total_cpu_seen))
         stdout_str = "".join(stdout_chunks)
         stderr_str = "".join(stderr_chunks)
         exit_code = int(proc.returncode if proc.returncode is not None else 124)
@@ -1412,7 +1444,7 @@ class QEMUWorkstationBackend:
                 "Use a batch job for longer work.\n"
             )
             stderr_str = f"{stderr_str}{notice}" if stderr_str.endswith("\n") or not stderr_str else f"{stderr_str}\n{notice}"
-        return exit_code, stdout_str, stderr_str, raw_wall, timed_out_idle
+        return exit_code, stdout_str, stderr_str, raw_wall, timed_out_idle, cpu_seconds
 
     def _apply_guest_file_updates(
         self,
@@ -1514,8 +1546,9 @@ class QEMUWorkstationBackend:
         self._exec_counter += 1
         _atomic_write_text(self._clock_dir / "sleep_charged", "", mode=0o666)
 
+        cpu_seconds: float | None = None
         if self._config.dry_run_local:
-            exit_code, stdout_raw, stderr_raw, raw_wall, timed_out_idle = self._run_local_with_idle_detector(
+            exit_code, stdout_raw, stderr_raw, raw_wall, timed_out_idle, cpu_seconds = self._run_local_with_idle_detector(
                 command,
                 idle_timeout_seconds=idle_timeout_seconds,
                 max_wall_seconds=effective_max_wall,
@@ -1538,6 +1571,14 @@ class QEMUWorkstationBackend:
                 max_wall_seconds=effective_max_wall,
             )
             raw_wall = float(resp.get("raw_wall_seconds", max(0.0, time.monotonic() - t0)))
+            raw_cpu = resp.get("guest_cpu_seconds", resp.get("cpu_seconds"))
+            if raw_cpu is not None:
+                try:
+                    parsed_cpu = float(raw_cpu)
+                    if math.isfinite(parsed_cpu) and parsed_cpu >= 0.0:
+                        cpu_seconds = parsed_cpu
+                except (TypeError, ValueError):
+                    cpu_seconds = None
             exit_code = int(resp.get("exit_code", 0))
             stdout_raw = str(resp.get("stdout", ""))
             stderr_raw = str(resp.get("stderr", ""))
@@ -1550,7 +1591,8 @@ class QEMUWorkstationBackend:
                 self._sync_guest_workspace_files()
 
         self._last_sleep_charged_seconds = sleep_charged
-        total_seconds = max(0.0, raw_wall) + max(0.0, sleep_charged)
+        billing_compute = cpu_seconds if cpu_seconds is not None else raw_wall
+        total_seconds = max(0.0, billing_compute) + max(0.0, sleep_charged)
         charged_minutes = int(math.ceil(total_seconds / 60.0)) if total_seconds > 0.0 else 0
 
         if self._sim_ns > 0:
@@ -1591,7 +1633,112 @@ class QEMUWorkstationBackend:
             timed_out_idle=timed_out_idle,
             spilled_output_path=spill_out or spill_err,
             sleep_charged_seconds=self._last_sleep_charged_seconds,
+            cpu_seconds=cpu_seconds,
         )
+
+    def execute_predictor_batch(
+        self,
+        *,
+        script_code: str,
+        runner_code: str,
+        calls: Sequence[Mapping[str, Any]],
+        repeat_calls: Sequence[Mapping[str, Any]] = (),
+        hash_seed: int = 0,
+        air_gapped: bool = True,
+        fail_fast: bool = True,
+        sanitize_exceptions: bool = True,
+        wall_timeout_seconds: float = 60.0,
+    ) -> dict[str, Any] | None:
+        """Execute untrusted predictor code inside the running air-gapped QEMU microVM.
+
+        Returns ``None`` when ``dry_run_local=True`` so callers fall back to isolated
+        container/subprocess execution; raises ``subprocess.TimeoutExpired`` on timeout.
+        """
+        if self._config.dry_run_local or not self._started:
+            return None
+        was_frozen = self._frozen
+        if was_frozen:
+            self.thaw()
+        try:
+            try:
+                resp = self._agent.exec_predictor(
+                    script_code=script_code,
+                    runner_code=runner_code,
+                    calls=calls,
+                    repeat_calls=repeat_calls,
+                    hash_seed=hash_seed,
+                    air_gapped=air_gapped,
+                    fail_fast=fail_fast,
+                    sanitize_exceptions=sanitize_exceptions,
+                    wall_timeout_seconds=wall_timeout_seconds,
+                )
+            except RuntimeError as exc:
+                if "unknown op" not in str(exc).lower():
+                    raise
+                # Backwards-compatible fallback for pre-built VM images without `op=exec_predictor`:
+                # still executes strictly inside the guest VM as `scientist`, never on the host.
+                bundle = base64.b64encode(
+                    json.dumps(
+                        {
+                            "script_code": script_code,
+                            "runner_code": runner_code,
+                            "request": {
+                                "air_gapped": bool(air_gapped),
+                                "fail_fast": bool(fail_fast),
+                                "sanitize_exceptions": bool(sanitize_exceptions),
+                                "calls": [dict(c) for c in calls],
+                                "repeat_calls": [dict(c) for c in repeat_calls],
+                            },
+                            "hash_seed": int(hash_seed) & 0xFFFFFFFF,
+                        }
+                    ).encode("utf-8")
+                ).decode("ascii")
+                bootstrap = (
+                    "python3 -I -c "
+                    + shlex.quote(
+                        "import base64,json,os,shutil,subprocess,sys,tempfile;"
+                        f"d=json.loads(base64.b64decode({bundle!r}).decode());"
+                        "td=tempfile.mkdtemp(prefix='ldb_pe_',dir='/tmp');"
+                        "try:\n"
+                        " sp=os.path.join(td,'s.py');rp=os.path.join(td,'r.py');"
+                        " qp=os.path.join(td,'q.json');op=os.path.join(td,'o.json')\n"
+                        " open(sp,'w',encoding='utf-8').write(d['script_code'])\n"
+                        " open(rp,'w',encoding='utf-8').write(d['runner_code'])\n"
+                        " open(qp,'w',encoding='utf-8').write(json.dumps(d['request']))\n"
+                        " env={'PATH':'/usr/local/bin:/usr/bin:/bin','HOME':td,'TMPDIR':td,"
+                        "'LANG':'C.UTF-8','PYTHONHASHSEED':str(d['hash_seed']),"
+                        "'PYTHONNOUSERSITE':'1','PYTHONDONTWRITEBYTECODE':'1','NO_PROXY':'*'}\n"
+                        " subprocess.run([sys.executable,'-I',rp,qp,op,sp],cwd=td,env=env,check=False)\n"
+                        " if os.path.isfile(op): sys.stdout.write(open(op,'r',encoding='utf-8').read())\n"
+                        "finally:\n"
+                        " shutil.rmtree(td,ignore_errors=True)\n"
+                    )
+                )
+                exec_resp = self._agent.exec(
+                    bootstrap,
+                    idle_timeout_seconds=max(10.0, float(wall_timeout_seconds)),
+                    max_wall_seconds=max(10.0, float(wall_timeout_seconds)),
+                )
+                if bool(exec_resp.get("timed_out")):
+                    raise subprocess.TimeoutExpired(cmd="vm:exec_predictor", timeout=wall_timeout_seconds)
+                raw_out = str(exec_resp.get("stdout", "")).strip()
+                if not raw_out:
+                    raise RuntimeError(
+                        f"in-VM predictor runner produced no output (exit={exec_resp.get('exit_code')})"
+                    )
+                return json.loads(raw_out)
+
+            if bool(resp.get("timed_out")):
+                raise subprocess.TimeoutExpired(cmd="vm:exec_predictor", timeout=wall_timeout_seconds)
+            payload = resp.get("payload")
+            if not isinstance(payload, Mapping):
+                raise RuntimeError(
+                    f"in-VM predictor runner failed (exit={resp.get('exit_code')})"
+                )
+            return dict(payload)
+        finally:
+            if was_frozen and self._started:
+                self.freeze()
 
     def submit_background_job(
         self,

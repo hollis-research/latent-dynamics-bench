@@ -193,16 +193,22 @@ def test_secondary_means_are_seed_clustered_and_include_d_net(tmp_path: Path) ->
     assert e["outer_p_norm_mean"] == pytest.approx((100.0 + 3 * 20.0) / 4.0)  # 40.0 (unclustered: 52.0)
     assert e["textbook_p_norm_mean"] == pytest.approx((80.0 + 3 * 40.0) / 4.0)  # 50.0 (unclustered: 56.0)
     assert e["batch_rejection_prob_mean"] == pytest.approx((0.0 + 3 * 0.40) / 4.0)  # 0.30 (unclustered: 0.24)
-    assert e["api_cost_usd_mean"] == pytest.approx((10.0 + 3 * 2.0) / 4.0)  # 4.0 (unclustered: 5.2)
+    assert e["api_cost_usd_mean"] == pytest.approx((10.0 + 3 * 2.0) / 4.0)  # 4.0 (seed-weighted)
+    assert e["api_cost_usd_seed_weighted_mean"] == pytest.approx(4.0)
+    assert e["api_cost_usd_arithmetic_mean"] == pytest.approx((10.0 + 10.0 + 2.0 + 2.0 + 2.0) / 5.0)  # 5.2
     assert e["api_cost_usd_total"] == pytest.approx(10.0 + 10.0 + 2.0 + 2.0 + 2.0)  # 26.0
+    # Single consistent post-aggregation ECI clipping rule: no conflicting per-run clipped ECI keys
+    assert all("d_recipe_eci" not in r and "p_eci" not in r for r in e["runs"])
 
-    # Verify CSV includes d_net_mean and matches JSON
+    # Verify CSV includes d_net_mean and both cost means, matching JSON
     out_csv = tmp_path / "out.csv"
     write_epoch_eci_outputs(payload, out_csv=out_csv)
     with out_csv.open("r", encoding="utf-8", newline="") as handle:
         reader = csv.DictReader(handle)
         assert tuple(reader.fieldnames or ()) == CSV_COLUMNS
         assert "d_net_mean" in CSV_COLUMNS
+        assert "api_cost_usd_arithmetic_mean" in CSV_COLUMNS
+        assert "api_cost_usd_total" in CSV_COLUMNS
         rows = list(reader)
     assert len(rows) == 1
     assert float(rows[0]["d_net_mean"]) == pytest.approx(40.0)
@@ -210,6 +216,8 @@ def test_secondary_means_are_seed_clustered_and_include_d_net(tmp_path: Path) ->
     assert float(rows[0]["textbook_p_norm_mean"]) == pytest.approx(50.0)
     assert float(rows[0]["batch_rejection_prob_mean"]) == pytest.approx(0.30)
     assert float(rows[0]["api_cost_usd_mean"]) == pytest.approx(4.0)
+    assert float(rows[0]["api_cost_usd_arithmetic_mean"]) == pytest.approx(5.2)
+    assert float(rows[0]["api_cost_usd_total"]) == pytest.approx(26.0)
 
 
 def test_rev2_official_eci_matches_bootstrap_reports() -> None:
@@ -221,6 +229,7 @@ def test_rev2_official_eci_matches_bootstrap_reports() -> None:
         pytest.skip("Official rev2 runs/stats directories not present")
 
     payload = build_epoch_eci_export([runs_rev2], pools=("sealed_leaderboard",))
+    assert payload["ci_method"] == "two_stage_seed_clustered_bootstrap_10000"
     by_key = {(e["tier"], e["alias"]): e for e in payload["entries"]}
 
     for tier in ("L1", "L2", "L3"):
@@ -229,12 +238,19 @@ def test_rev2_official_eci_matches_bootstrap_reports() -> None:
             e = by_key[(tier, alias)]
             m = mdata["metrics"]
             assert e["D_recipe"]["native"]["mean"] == pytest.approx(m["D_recipe"]["point_estimate"], abs=1e-5)
+            assert e["D_recipe"]["native"]["se"] == pytest.approx(m["D_recipe"]["bootstrap_se"], abs=1e-5)
+            assert e["D_recipe"]["native"]["ci95"][0] == pytest.approx(m["D_recipe"]["ci_95_low"], abs=1e-5)
+            assert e["D_recipe"]["native"]["ci95"][1] == pytest.approx(m["D_recipe"]["ci_95_high"], abs=1e-5)
             assert e["D_recipe"]["eci"]["mean"] == pytest.approx(to_eci_scale(m["D_recipe"]["point_estimate"]), abs=1e-6)
             assert e["P"]["native"]["mean"] == pytest.approx(m["P"]["point_estimate"], abs=1e-5)
+            assert e["P"]["native"]["se"] == pytest.approx(m["P"]["bootstrap_se"], abs=1e-5)
+            assert e["P"]["native"]["ci95"][0] == pytest.approx(m["P"]["ci_95_low"], abs=1e-5)
+            assert e["P"]["native"]["ci95"][1] == pytest.approx(m["P"]["ci_95_high"], abs=1e-5)
             assert e["P"]["eci"]["mean"] == pytest.approx(to_eci_scale(m["P"]["point_estimate"]), abs=1e-6)
             assert e["outer_p_norm_mean"] == pytest.approx(m["outer_p_norm"]["point_estimate"], abs=1e-5)
             assert e["batch_rejection_prob_mean"] == pytest.approx(m["batch_rejection_prob"]["point_estimate"], abs=1e-5)
             assert e["api_cost_usd_mean"] == pytest.approx(m["api_cost_usd"]["point_estimate"], abs=1e-5)
+            assert e["api_cost_usd_arithmetic_mean"] == pytest.approx(m["api_cost_usd"]["raw_run_mean"], abs=1e-5)
             assert e["d_net_mean"] is not None
 
     # Spot checks against the balanced 8-seed L3 official rev 2 matrix (112 runs total)

@@ -1,4 +1,4 @@
-# ORGANON measurement invariants
+# Latent Dynamics Bench (`LDB`) Measurement Invariants
 
 These invariants govern every scored `benchmark` run. They protect measurement
 validity even when a change would make agents more successful or produce more
@@ -76,7 +76,7 @@ attractive scores.
     later layer. Two exits exist and both are closed by decision: scoring
     something other than sensor prediction, and restricting the campaign envelope
     so the probe suite tests regimes no permitted experiment could reach. The
-    second is genuine (see `docs/layer-two-sketch.md`) and is declined as gamey;
+    second is genuine and is declined as gamey;
     adopting it later is barred by invariant 15 in any case. What may be published
     instead is *reachability* — a public-tool policy closes the layer from a blank
     notebook — and a measured *attainment gap* between the instrument route and
@@ -333,11 +333,11 @@ Any proposed benchmark-mode exception requires an explicit methodology decision 
 new regression coverage demonstrating that it measures substrate correctness rather
 than installing the behavior under study.
 
-## v1 amendments (PI, approved direction from Lead Researcher, 2026-12-03)
+## v1 amendments (2026-12-03)
 
-These apply to ORGANON v1 scored runs (research/SPEC-v1.md). The invariants above are otherwise unchanged.
+These apply to `LDB v1` scored runs. The invariants above are otherwise unchanged.
 
-- **A1, amending 1 and 9: terminal submission window.** At every research stop, including a declared finish, every entrant receives the same fixed final-submission request. It may submit, replace, validate or read, within up to three requests, and the window ends at the first accepted submission. This is a uniform terminal disposition, disclosed on the rule card. It offers a submission and never requires one, and it carries no advice about content. It is not a development-mode recovery prompt.
+- **A1, amending 1 and 9: terminal submission window.** At every research stop, including a declared finish, every entrant receives the same fixed final-submission request. It may submit, replace, validate or read, within up to three requests, and the window ends once deliverables are submitted (never prematurely closing when updating one of two already-standing deliverables). This is a uniform terminal disposition, disclosed on the rule card. It offers a submission and never requires one, and it carries no advice about content. It is not a development-mode recovery prompt.
 - **A2, amending 2 and 5: no declaration wipe and no scheduled wipes in v1.** A declared finish freezes the standing submission immediately. Budget-fraction wipes are removed from the scored condition. Context compaction under invariant 5 remains the continuity mechanism, with its fixed neutral handoff request. A paired wipe study is a separate future condition.
-- **A3, superseding 10 for v1: generated tokens are reported, not charged to the lab account.** Lab and inference accounts are separate (D8). There is no inference cap. Per-draw dollar thresholds pause the draw for owner review, invisibly to the entrant; they never stop or score a draw (Lead Researcher, 2026-12-03). Every generated and reasoning token is still recorded once.
+- **A3, superseding 10 for v1: generated tokens are reported, not charged to the lab account.** Lab and inference accounts are separate. There is no inference cap. Per-draw dollar thresholds pause the draw for owner review, invisibly to the entrant; they never stop or score a draw. Every generated and reasoning token is still recorded once.
 - **A4, extending 3 and 28: action fees and the request allowance.** Every entrant pays the same posted per-call fees and empty-turn fee and has the same request allowance. Both are disclosed as facts on the rule card and in the status line. They are prices and stop rules, not advice.

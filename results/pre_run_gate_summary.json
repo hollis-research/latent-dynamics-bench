@@ -80,6 +80,11 @@
           51.4
         ],
         "max_shortcut_baseline_d_net": 51.4,
+        "best_shortcut_baseline_d_gross_range": [
+          31.3,
+          54.58
+        ],
+        "max_shortcut_baseline_d_gross": 54.58,
         "max_p_luck_pct": 2.5,
         "bench_only_opt_loss_d_range": [
           35.82,
@@ -206,6 +211,11 @@
           23.13
         ],
         "max_shortcut_baseline_d_net": 23.13,
+        "best_shortcut_baseline_d_gross_range": [
+          18.77,
+          23.13
+        ],
+        "max_shortcut_baseline_d_gross": 23.13,
         "max_p_luck_pct": 1.0,
         "bench_only_opt_loss_d_range": [
           97.23,
@@ -319,7 +329,50 @@
           7030
         ],
         "n_additional_certified": 4,
-        "notes": "Deterministic CPU-only pre-run gate screening over expanded SEALED_LEADERBOARD_SEEDS (7011-7030) certified 4 additional L3 seeds (7014, 7016, 7027, 7030) passing all 12 hard per-seed gates, S1 dual-optimizer V* agreement (<=1%), S2 truth-blind informed-solver reachability, and S6 diagnostic signpost power, expanding the balanced L3 panel to n=8 seeds (zero LLM runs executed on non-selected candidates)."
+        "notes": "Deterministic CPU-only pre-run gate screening over expanded SEALED_LEADERBOARD_SEEDS (7011-7030) certified 4 additional L3 seeds (7014, 7016, 7027, 7030) passing all 12 hard per-seed gates, S1 dual-optimizer V* agreement (<=1%), S2 truth-blind informed-solver reachability, and S6 diagnostic signpost power, expanding the balanced L3 panel to n=8 seeds (zero LLM runs executed on non-selected candidates).",
+        "n_candidates_screened": 20,
+        "n_excluded_gate_failure": 16,
+        "attrition_summary": {
+          "selected_certified": [
+            7014,
+            7016,
+            7027,
+            7030
+          ],
+          "failed_s1_dual_optimizer_gap_gt_1pct": [
+            7011,
+            7012,
+            7013,
+            7015,
+            7017,
+            7018,
+            7019,
+            7020,
+            7021,
+            7022,
+            7023,
+            7024,
+            7025,
+            7026,
+            7028,
+            7029
+          ],
+          "failed_greedy_g3_gt_35pct": [
+            7013,
+            7017,
+            7024
+          ],
+          "failed_p_luck_gt_2pct": [
+            7024,
+            7025
+          ],
+          "failed_design_surprise_lt_25pct": [
+            7012
+          ],
+          "failed_early_stop_regret_lt_5d": [
+            7012
+          ]
+        }
       },
       "s1_dual_optimizer_vstar": {
         "k_batches": 2000,
@@ -346,6 +399,11 @@
           1.23
         ],
         "max_shortcut_baseline_d_net": 1.23,
+        "best_shortcut_baseline_d_gross_range": [
+          0.0,
+          3.61
+        ],
+        "max_shortcut_baseline_d_gross": 3.61,
         "max_p_luck_pct": 1.5,
         "bench_only_opt_loss_d_range": [
           115.81,
@@ -396,6 +454,388 @@
           32.35
         ],
         "max_control_budget_fraction_pct": 5.27
+      },
+      "gate_attrition_7011_7030": {
+        "7011": {
+          "status": "excluded_gate_failure",
+          "k_batches_screened": 200,
+          "s1_optimizer_rel_gap_pct": 2.1,
+          "one_knob_share_pct": 17.79,
+          "g3_share_pct": 32.83,
+          "best_shortcut_d_net": 17.32,
+          "design_surprise_pct": 97.28,
+          "bench_loss_d": 86.09,
+          "outer_p_norm": -27.77,
+          "early_stop_regret_d": 51.71,
+          "p_luck_pct": 2.0,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 21,
+          "failed_gates": [
+            "s1_dual_optimizer_gap (2.10% > 1.0%)"
+          ],
+          "notes": "Excluded during CPU-only pre-run screening (zero LLM runs): failed s1_dual_optimizer_gap (2.10% > 1.0%)."
+        },
+        "7012": {
+          "status": "excluded_gate_failure",
+          "k_batches_screened": 200,
+          "s1_optimizer_rel_gap_pct": 6.92,
+          "one_knob_share_pct": 11.0,
+          "g3_share_pct": 25.31,
+          "best_shortcut_d_net": 0.0,
+          "design_surprise_pct": 22.35,
+          "bench_loss_d": 94.14,
+          "outer_p_norm": -5.88,
+          "early_stop_regret_d": 0.93,
+          "p_luck_pct": 0.0,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 19,
+          "failed_gates": [
+            "s1_dual_optimizer_gap (6.92% > 1.0%)",
+            "design_surprise (22.4% < 25.0%)",
+            "early_stop_regret (0.9 D < 5.0 D)"
+          ],
+          "notes": "Excluded during CPU-only pre-run screening (zero LLM runs): failed s1_dual_optimizer_gap (6.92% > 1.0%), design_surprise (22.4% < 25.0%), early_stop_regret (0.9 D < 5.0 D)."
+        },
+        "7013": {
+          "status": "excluded_gate_failure",
+          "k_batches_screened": 200,
+          "s1_optimizer_rel_gap_pct": 6.54,
+          "one_knob_share_pct": 4.25,
+          "g3_share_pct": 36.14,
+          "best_shortcut_d_net": 0.0,
+          "design_surprise_pct": 118.18,
+          "bench_loss_d": 119.79,
+          "outer_p_norm": -13.45,
+          "early_stop_regret_d": 114.32,
+          "p_luck_pct": 1.5,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 14,
+          "failed_gates": [
+            "s1_dual_optimizer_gap (6.54% > 1.0%)",
+            "greedy_G3 (36.14% > 35.0%)"
+          ],
+          "notes": "Excluded during CPU-only pre-run screening (zero LLM runs): failed s1_dual_optimizer_gap (6.54% > 1.0%), greedy_G3 (36.14% > 35.0%)."
+        },
+        "7014": {
+          "status": "selected_certified",
+          "k_batches_screened": 2000,
+          "s1_optimizer_rel_gap_pct": 0.4,
+          "one_knob_share_pct": 6.36,
+          "g3_share_pct": 28.57,
+          "best_shortcut_d_net": 0.0,
+          "design_surprise_pct": 110.53,
+          "bench_loss_d": 120.75,
+          "outer_p_norm": -14.58,
+          "early_stop_regret_d": 77.19,
+          "p_luck_pct": 0.0,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 18,
+          "failed_gates": [],
+          "notes": "Passed all 12 hard per-seed gates, official K=2,000 S1 dual-optimizer bound (gap=0.40% <= 1.0%), 30-stream S2, and S6."
+        },
+        "7015": {
+          "status": "excluded_gate_failure",
+          "k_batches_screened": 200,
+          "s1_optimizer_rel_gap_pct": 3.15,
+          "one_knob_share_pct": 4.45,
+          "g3_share_pct": 27.37,
+          "best_shortcut_d_net": 0.0,
+          "design_surprise_pct": 30.5,
+          "bench_loss_d": 120.49,
+          "outer_p_norm": -17.21,
+          "early_stop_regret_d": 15.5,
+          "p_luck_pct": 1.0,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 23,
+          "failed_gates": [
+            "s1_dual_optimizer_gap (3.15% > 1.0%)"
+          ],
+          "notes": "Excluded during CPU-only pre-run screening (zero LLM runs): failed s1_dual_optimizer_gap (3.15% > 1.0%)."
+        },
+        "7016": {
+          "status": "selected_certified",
+          "k_batches_screened": 2000,
+          "s1_optimizer_rel_gap_pct": 0.04,
+          "one_knob_share_pct": 9.1,
+          "g3_share_pct": 27.74,
+          "best_shortcut_d_net": 0.0,
+          "design_surprise_pct": 90.56,
+          "bench_loss_d": 119.99,
+          "outer_p_norm": -6.71,
+          "early_stop_regret_d": 41.13,
+          "p_luck_pct": 0.5,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 21,
+          "failed_gates": [],
+          "notes": "Passed all 12 hard per-seed gates, official K=2,000 S1 dual-optimizer bound (gap=0.04% <= 1.0%), 30-stream S2, and S6."
+        },
+        "7017": {
+          "status": "excluded_gate_failure",
+          "k_batches_screened": 200,
+          "s1_optimizer_rel_gap_pct": 10.66,
+          "one_knob_share_pct": 10.19,
+          "g3_share_pct": 37.6,
+          "best_shortcut_d_net": 0.0,
+          "design_surprise_pct": 107.21,
+          "bench_loss_d": 97.92,
+          "outer_p_norm": -3.67,
+          "early_stop_regret_d": 42.85,
+          "p_luck_pct": 0.0,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 22,
+          "failed_gates": [
+            "s1_dual_optimizer_gap (10.66% > 1.0%)",
+            "greedy_G3 (37.60% > 35.0%)"
+          ],
+          "notes": "Excluded during CPU-only pre-run screening (zero LLM runs): failed s1_dual_optimizer_gap (10.66% > 1.0%), greedy_G3 (37.60% > 35.0%)."
+        },
+        "7018": {
+          "status": "excluded_gate_failure",
+          "k_batches_screened": 200,
+          "s1_optimizer_rel_gap_pct": 7.52,
+          "one_knob_share_pct": -0.2,
+          "g3_share_pct": 20.36,
+          "best_shortcut_d_net": 0.0,
+          "design_surprise_pct": 85.57,
+          "bench_loss_d": 120.09,
+          "outer_p_norm": -27.32,
+          "early_stop_regret_d": 67.41,
+          "p_luck_pct": 0.0,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 18,
+          "failed_gates": [
+            "s1_dual_optimizer_gap (7.52% > 1.0%)"
+          ],
+          "notes": "Excluded during CPU-only pre-run screening (zero LLM runs): failed s1_dual_optimizer_gap (7.52% > 1.0%)."
+        },
+        "7019": {
+          "status": "excluded_gate_failure",
+          "k_batches_screened": 200,
+          "s1_optimizer_rel_gap_pct": 2.89,
+          "one_knob_share_pct": -4.43,
+          "g3_share_pct": 22.52,
+          "best_shortcut_d_net": 0.0,
+          "design_surprise_pct": 121.24,
+          "bench_loss_d": 119.83,
+          "outer_p_norm": -33.0,
+          "early_stop_regret_d": 92.17,
+          "p_luck_pct": 0.0,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 17,
+          "failed_gates": [
+            "s1_dual_optimizer_gap (2.89% > 1.0%)"
+          ],
+          "notes": "Excluded during CPU-only pre-run screening (zero LLM runs): failed s1_dual_optimizer_gap (2.89% > 1.0%)."
+        },
+        "7020": {
+          "status": "excluded_gate_failure",
+          "k_batches_screened": 200,
+          "s1_optimizer_rel_gap_pct": 10.13,
+          "one_knob_share_pct": 3.55,
+          "g3_share_pct": 22.71,
+          "best_shortcut_d_net": 0.0,
+          "design_surprise_pct": 91.59,
+          "bench_loss_d": 105.78,
+          "outer_p_norm": -1.92,
+          "early_stop_regret_d": 36.77,
+          "p_luck_pct": 0.0,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 16,
+          "failed_gates": [
+            "s1_dual_optimizer_gap (10.13% > 1.0%)"
+          ],
+          "notes": "Excluded during CPU-only pre-run screening (zero LLM runs): failed s1_dual_optimizer_gap (10.13% > 1.0%)."
+        },
+        "7021": {
+          "status": "excluded_gate_failure",
+          "k_batches_screened": 200,
+          "s1_optimizer_rel_gap_pct": 4.9,
+          "one_knob_share_pct": 11.34,
+          "g3_share_pct": 31.49,
+          "best_shortcut_d_net": 0.0,
+          "design_surprise_pct": 97.1,
+          "bench_loss_d": 92.92,
+          "outer_p_norm": 1.91,
+          "early_stop_regret_d": 24.16,
+          "p_luck_pct": 0.0,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 13,
+          "failed_gates": [
+            "s1_dual_optimizer_gap (4.90% > 1.0%)"
+          ],
+          "notes": "Excluded during CPU-only pre-run screening (zero LLM runs): failed s1_dual_optimizer_gap (4.90% > 1.0%)."
+        },
+        "7022": {
+          "status": "excluded_gate_failure",
+          "k_batches_screened": 200,
+          "s1_optimizer_rel_gap_pct": 6.02,
+          "one_knob_share_pct": 0.18,
+          "g3_share_pct": 26.17,
+          "best_shortcut_d_net": 0.0,
+          "design_surprise_pct": 116.89,
+          "bench_loss_d": 94.65,
+          "outer_p_norm": -5.22,
+          "early_stop_regret_d": 95.65,
+          "p_luck_pct": 1.0,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 19,
+          "failed_gates": [
+            "s1_dual_optimizer_gap (6.02% > 1.0%)"
+          ],
+          "notes": "Excluded during CPU-only pre-run screening (zero LLM runs): failed s1_dual_optimizer_gap (6.02% > 1.0%)."
+        },
+        "7023": {
+          "status": "excluded_gate_failure",
+          "k_batches_screened": 200,
+          "s1_optimizer_rel_gap_pct": 8.01,
+          "one_knob_share_pct": 9.06,
+          "g3_share_pct": 26.68,
+          "best_shortcut_d_net": 0.0,
+          "design_surprise_pct": 48.6,
+          "bench_loss_d": 76.05,
+          "outer_p_norm": -6.19,
+          "early_stop_regret_d": 26.08,
+          "p_luck_pct": 1.5,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 19,
+          "failed_gates": [
+            "s1_dual_optimizer_gap (8.01% > 1.0%)"
+          ],
+          "notes": "Excluded during CPU-only pre-run screening (zero LLM runs): failed s1_dual_optimizer_gap (8.01% > 1.0%)."
+        },
+        "7024": {
+          "status": "excluded_gate_failure",
+          "k_batches_screened": 200,
+          "s1_optimizer_rel_gap_pct": 5.6,
+          "one_knob_share_pct": 17.16,
+          "g3_share_pct": 35.38,
+          "best_shortcut_d_net": 11.95,
+          "design_surprise_pct": 113.91,
+          "bench_loss_d": 85.11,
+          "outer_p_norm": -8.94,
+          "early_stop_regret_d": 73.76,
+          "p_luck_pct": 3.0,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 14,
+          "failed_gates": [
+            "s1_dual_optimizer_gap (5.60% > 1.0%)",
+            "greedy_G3 (35.38% > 35.0%)",
+            "p_luck (3.00% > 2.0%)"
+          ],
+          "notes": "Excluded during CPU-only pre-run screening (zero LLM runs): failed s1_dual_optimizer_gap (5.60% > 1.0%), greedy_G3 (35.38% > 35.0%), p_luck (3.00% > 2.0%)."
+        },
+        "7025": {
+          "status": "excluded_gate_failure",
+          "k_batches_screened": 200,
+          "s1_optimizer_rel_gap_pct": 3.53,
+          "one_knob_share_pct": 2.43,
+          "g3_share_pct": 34.85,
+          "best_shortcut_d_net": 0.0,
+          "design_surprise_pct": 99.96,
+          "bench_loss_d": 102.47,
+          "outer_p_norm": -15.06,
+          "early_stop_regret_d": 35.6,
+          "p_luck_pct": 2.5,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 12,
+          "failed_gates": [
+            "s1_dual_optimizer_gap (3.53% > 1.0%)",
+            "p_luck (2.50% > 2.0%)"
+          ],
+          "notes": "Excluded during CPU-only pre-run screening (zero LLM runs): failed s1_dual_optimizer_gap (3.53% > 1.0%), p_luck (2.50% > 2.0%)."
+        },
+        "7026": {
+          "status": "excluded_gate_failure",
+          "k_batches_screened": 2000,
+          "s1_optimizer_rel_gap_pct": 3.37,
+          "one_knob_share_pct": 3.86,
+          "g3_share_pct": 26.22,
+          "best_shortcut_d_net": 0.0,
+          "design_surprise_pct": 101.22,
+          "bench_loss_d": 119.98,
+          "outer_p_norm": -7.05,
+          "early_stop_regret_d": 24.45,
+          "p_luck_pct": 0.0,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 12,
+          "failed_gates": [
+            "s1_dual_optimizer_gap_k2000 (3.37% > 1.0%)"
+          ],
+          "notes": "Passed K=200 anti-shortcut gates (s1_gap=0.93%), but failed official K=2,000 S1 dual-optimizer agreement (3.37% > 1.0% ceiling); excluded prior to any LLM runs.",
+          "s1_optimizer_rel_gap_k200_pct": 0.93
+        },
+        "7027": {
+          "status": "selected_certified",
+          "k_batches_screened": 2000,
+          "s1_optimizer_rel_gap_pct": 0.48,
+          "one_knob_share_pct": 8.98,
+          "g3_share_pct": 29.07,
+          "best_shortcut_d_net": 1.23,
+          "design_surprise_pct": 92.72,
+          "bench_loss_d": 118.41,
+          "outer_p_norm": -28.26,
+          "early_stop_regret_d": 24.4,
+          "p_luck_pct": 1.5,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 23,
+          "failed_gates": [],
+          "notes": "Passed all 12 hard per-seed gates, official K=2,000 S1 dual-optimizer bound (gap=0.48% <= 1.0%), 30-stream S2, and S6."
+        },
+        "7028": {
+          "status": "excluded_gate_failure",
+          "k_batches_screened": 200,
+          "s1_optimizer_rel_gap_pct": 7.43,
+          "one_knob_share_pct": 9.87,
+          "g3_share_pct": 30.11,
+          "best_shortcut_d_net": 0.0,
+          "design_surprise_pct": 115.83,
+          "bench_loss_d": 88.0,
+          "outer_p_norm": 1.9,
+          "early_stop_regret_d": 52.53,
+          "p_luck_pct": 0.0,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 12,
+          "failed_gates": [
+            "s1_dual_optimizer_gap (7.43% > 1.0%)"
+          ],
+          "notes": "Excluded during CPU-only pre-run screening (zero LLM runs): failed s1_dual_optimizer_gap (7.43% > 1.0%)."
+        },
+        "7029": {
+          "status": "excluded_gate_failure",
+          "k_batches_screened": 200,
+          "s1_optimizer_rel_gap_pct": 2.82,
+          "one_knob_share_pct": 5.64,
+          "g3_share_pct": 28.52,
+          "best_shortcut_d_net": 0.0,
+          "design_surprise_pct": 39.89,
+          "bench_loss_d": 116.65,
+          "outer_p_norm": -38.41,
+          "early_stop_regret_d": 24.61,
+          "p_luck_pct": 1.5,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 18,
+          "failed_gates": [
+            "s1_dual_optimizer_gap (2.82% > 1.0%)"
+          ],
+          "notes": "Excluded during CPU-only pre-run screening (zero LLM runs): failed s1_dual_optimizer_gap (2.82% > 1.0%)."
+        },
+        "7030": {
+          "status": "selected_certified",
+          "k_batches_screened": 2000,
+          "s1_optimizer_rel_gap_pct": 0.64,
+          "one_knob_share_pct": 10.95,
+          "g3_share_pct": 29.18,
+          "best_shortcut_d_net": 0.0,
+          "design_surprise_pct": 83.86,
+          "bench_loss_d": 117.25,
+          "outer_p_norm": -7.56,
+          "early_stop_regret_d": 6.06,
+          "p_luck_pct": 0.5,
+          "vstar_interlock_pct": 0.0,
+          "confounding_pairs": 19,
+          "failed_gates": [],
+          "notes": "Passed all 12 hard per-seed gates, official K=2,000 S1 dual-optimizer bound (gap=0.64% <= 1.0%), 30-stream S2, and S6."
+        }
       }
     }
   }

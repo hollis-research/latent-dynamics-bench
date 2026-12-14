@@ -862,6 +862,10 @@ class GuestAgent:
         last_active = time.monotonic()
         last_sample = last_active
         last_active_cpu = _sample_linux_pgid_cpu_seconds(proc.pid, proc.pid)
+        max_sampled_cpu = last_active_cpu
+        reaped = False
+        wait_status = 0
+        wait_rusage = None
 
         while closed < 2:
             try:
@@ -886,35 +890,67 @@ class GuestAgent:
             except queue.Empty:
                 pass
 
-            if proc.poll() is not None:
+            if not reaped:
+                try:
+                    pid_done, st_done, ru_done = os.wait4(proc.pid, os.WNOHANG)
+                    if pid_done != 0:
+                        wait_status = st_done
+                        wait_rusage = ru_done
+                        reaped = True
+                        if os.WIFEXITED(st_done):
+                            proc.returncode = os.WEXITSTATUS(st_done)
+                        elif os.WIFSIGNALED(st_done):
+                            proc.returncode = -os.WTERMSIG(st_done)
+                        else:
+                            proc.returncode = 1
+                        continue
+                except ChildProcessError:
+                    reaped = True
+                    continue
+            else:
                 continue
 
             now_m = time.monotonic()
             if now_m - last_sample >= poll:
                 last_sample = now_m
                 cpu_now = _sample_linux_pgid_cpu_seconds(proc.pid, proc.pid)
+                if cpu_now > max_sampled_cpu:
+                    max_sampled_cpu = cpu_now
                 if cpu_now > last_active_cpu + 0.005:
                     last_active_cpu = cpu_now
                     last_active = now_m
 
             if max_wall is not None and now_m - start_mono >= max_wall:
                 timed_out_wall = True
+                max_sampled_cpu = max(
+                    max_sampled_cpu,
+                    _sample_linux_pgid_cpu_seconds(proc.pid, proc.pid),
+                )
                 try:
                     os.killpg(proc.pid, signal.SIGTERM)
                 except OSError:
-                    if proc.poll() is None:
+                    if not reaped:
                         try:
                             proc.terminate()
                         except OSError:
                             pass
-                try:
-                    proc.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
-                    pass
+                grace_deadline = time.monotonic() + 2.0
+                while not reaped and time.monotonic() < grace_deadline:
+                    try:
+                        pid_done, st_done, ru_done = os.wait4(proc.pid, os.WNOHANG)
+                        if pid_done != 0:
+                            wait_status = st_done
+                            wait_rusage = ru_done
+                            reaped = True
+                            break
+                    except ChildProcessError:
+                        reaped = True
+                        break
+                    time.sleep(0.05)
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except OSError:
-                    if proc.poll() is None:
+                    if not reaped:
                         try:
                             proc.kill()
                         except OSError:
@@ -923,20 +959,52 @@ class GuestAgent:
 
             if now_m - last_active >= idle_timeout:
                 timed_out_idle = True
+                max_sampled_cpu = max(
+                    max_sampled_cpu,
+                    _sample_linux_pgid_cpu_seconds(proc.pid, proc.pid),
+                )
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except OSError:
-                    proc.kill()
+                    if not reaped:
+                        proc.kill()
                 break
 
-        try:
-            proc.wait(timeout=5.0)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                proc.kill()
-            proc.wait(timeout=2.0)
+        if not reaped:
+            wait_deadline = time.monotonic() + 5.0
+            while time.monotonic() < wait_deadline:
+                try:
+                    pid_done, st_done, ru_done = os.wait4(proc.pid, os.WNOHANG)
+                    if pid_done != 0:
+                        wait_status = st_done
+                        wait_rusage = ru_done
+                        reaped = True
+                        break
+                except ChildProcessError:
+                    reaped = True
+                    break
+                time.sleep(0.02)
+            if not reaped:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                try:
+                    _, wait_status, wait_rusage = os.wait4(proc.pid, 0)
+                    reaped = True
+                except ChildProcessError:
+                    reaped = True
+
+        if reaped and proc.returncode is None:
+            if os.WIFEXITED(wait_status):
+                proc.returncode = os.WEXITSTATUS(wait_status)
+            elif os.WIFSIGNALED(wait_status):
+                proc.returncode = -os.WTERMSIG(wait_status)
+            else:
+                proc.returncode = 1
 
         t_out.join(timeout=1.0)
         t_err.join(timeout=1.0)
@@ -946,6 +1014,12 @@ class GuestAgent:
                 (stdout_buf if tag == "out" else stderr_buf).append(chunk)
 
         raw_wall = max(0.0, time.monotonic() - start_mono)
+        ru_cpu = (
+            float(wait_rusage.ru_utime) + float(wait_rusage.ru_stime)
+            if wait_rusage is not None
+            else 0.0
+        )
+        guest_cpu_seconds = max(0.0, ru_cpu, max_sampled_cpu)
         sleep_charged = self._read_sleep_charged()
         stdout_str = stdout_buf.render()
         stderr_str = stderr_buf.render()
@@ -992,6 +1066,7 @@ class GuestAgent:
             "stdout": stdout_str,
             "stderr": stderr_str,
             "raw_wall_seconds": raw_wall,
+            "guest_cpu_seconds": guest_cpu_seconds,
             "sleep_charged_seconds": sleep_charged,
             "timed_out": bool(timed_out_idle or timed_out_wall),
             "timed_out_idle": timed_out_idle,
@@ -1273,6 +1348,87 @@ class GuestAgent:
         finally:
             shutil.rmtree(job_root, ignore_errors=True)
 
+    def _handle_exec_predictor(self, req: dict[str, Any]) -> dict[str, Any]:
+        """Run untrusted predictor code inside an isolated unprivileged child inside the guest VM."""
+        import tempfile as _tempfile
+
+        script_code = str(req.get("script_code", ""))
+        runner_code = str(req.get("runner_code", ""))
+        if not script_code.strip():
+            return {"ok": True, "payload": {"import_error": "EmptyScript", "import_error_type": "ValueError"}}
+        if not runner_code.strip():
+            return {"error": "exec_predictor requires runner_code"}
+
+        payload_req = {
+            "air_gapped": bool(req.get("air_gapped", True)),
+            "fail_fast": bool(req.get("fail_fast", True)),
+            "sanitize_exceptions": bool(req.get("sanitize_exceptions", True)),
+            "calls": list(req.get("calls", ())),
+            "repeat_calls": list(req.get("repeat_calls", ())),
+        }
+        hash_seed = int(req.get("hash_seed", 0)) & 0xFFFFFFFF
+        wall_timeout = max(5.0, float(req.get("wall_timeout_seconds", 60.0)))
+
+        eval_root = Path(_tempfile.mkdtemp(prefix="ldb_pred_eval_", dir="/tmp"))
+        try:
+            os.chown(eval_root, SCIENTIST_UID, SCIENTIST_GID)
+            os.chmod(eval_root, 0o700)
+            script_path = eval_root / "submitted_forecast.py"
+            runner_path = eval_root / "runner.py"
+            req_path = eval_root / "request.json"
+            out_path = eval_root / "response.json"
+            script_path.write_text(script_code, encoding="utf-8")
+            runner_path.write_text(runner_code, encoding="utf-8")
+            req_path.write_text(json.dumps(payload_req), encoding="utf-8")
+            for fpath in (script_path, runner_path, req_path):
+                os.chown(fpath, SCIENTIST_UID, SCIENTIST_GID)
+                os.chmod(fpath, 0o600)
+
+            env = {
+                "PATH": "/usr/local/bin:/usr/bin:/bin",
+                "HOME": str(eval_root),
+                "TMPDIR": str(eval_root),
+                "LANG": "C.UTF-8",
+                "PYTHONHASHSEED": str(hash_seed),
+                "PYTHONNOUSERSITE": "1",
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "OPENBLAS_NUM_THREADS": "1",
+                "OMP_NUM_THREADS": "1",
+                "MKL_NUM_THREADS": "1",
+                "NUMEXPR_NUM_THREADS": "1",
+                "NO_PROXY": "*",
+            }
+            try:
+                proc = subprocess.run(
+                    [sys.executable, "-I", str(runner_path), str(req_path), str(out_path), str(script_path)],
+                    cwd=str(eval_root),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=wall_timeout,
+                    check=False,
+                    user=SCIENTIST_UID,
+                    group=SCIENTIST_GID,
+                )
+            except subprocess.TimeoutExpired:
+                return {"ok": True, "timed_out": True, "payload": None}
+
+            if not out_path.is_file():
+                return {
+                    "ok": True,
+                    "timed_out": False,
+                    "exit_code": int(proc.returncode),
+                    "payload": None,
+                }
+            return {
+                "ok": True,
+                "timed_out": False,
+                "exit_code": int(proc.returncode),
+                "payload": json.loads(out_path.read_text(encoding="utf-8")),
+            }
+        finally:
+            shutil.rmtree(eval_root, ignore_errors=True)
+
     def dispatch(self, req: dict[str, Any]) -> dict[str, Any]:
         op = str(req.get("op", ""))
         try:
@@ -1282,6 +1438,8 @@ class GuestAgent:
                 return self._handle_clock_settime(req)
             if op == "exec":
                 return self._handle_exec(req)
+            if op == "exec_predictor":
+                return self._handle_exec_predictor(req)
             if op == "write_file":
                 return self._handle_write_file(req)
             if op == "read_file":

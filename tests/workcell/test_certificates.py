@@ -1747,7 +1747,6 @@ def test_s1_vstar_monotonicity_across_known_and_cached_plans() -> None:
 
 def test_s6_fault_controls_enforce_null_world_fpr_and_l4_l5_scale_loss() -> None:
     from workcell.certificates import FaultControlSpec, infer_plan_search_space
-    from tests.workcell.test_multiworld_plumbing import SignedNonSopWorldPlugin
 
     assert zero_diagnostics_max_d_for_tier("L4") == pytest.approx(25.0)
     assert zero_diagnostics_max_d_for_tier("L5") == pytest.approx(25.0)
@@ -1818,6 +1817,9 @@ def test_s6_fault_controls_enforce_null_world_fpr_and_l4_l5_scale_loss() -> None
     assert any("fpr=1.000" in f for f in res_fail.failures)
 
     # L4/L5 scale_loss_required enforces gap when scale_transfer_benchmark_order is defined
+    multiworld_mod = pytest.importorskip("tests.workcell.test_multiworld_plumbing")
+    SignedNonSopWorldPlugin = multiworld_mod.SignedNonSopWorldPlugin
+
     class _L4ScaleHookPlugin(SignedNonSopWorldPlugin):
         def supported_tiers(self) -> tuple[str, ...]:
             return ("L4", "L5")

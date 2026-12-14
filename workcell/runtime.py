@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import random
 import re
+import subprocess
 import threading
 import time
 from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
@@ -51,7 +52,10 @@ from organon.labos.runtime_primitives import (
 
 from .clock import ClockError, SimulatedClock, resolve_clock_timing
 from .events import EventError, EventQueue, HookRegistry
-from .scoring.multi_horizon_p import sample_world_envelope_conditions
+from .scoring.multi_horizon_p import (
+    run_isolated_predictor_batch,
+    sample_world_envelope_conditions,
+)
 from .scoring.prediction import (
     MAX_CPU_SECONDS_PER_CALL,
     MAX_TOTAL_CPU_SECONDS_SEALED,
@@ -1302,7 +1306,14 @@ def _sample_envelope_conditions(
 
 
 class DefaultPredictorValidator:
-    """Deterministic validator for ``predict(condition)`` forecasting scripts (SPEC §7, T-172 #3)."""
+    """Isolated, deterministic validator for ``predict(condition)`` scripts (SPEC §7, T-172 #3).
+
+    Untrusted predictor code NEVER executes in-process on the trusted host. When a live
+    isolated workstation (QEMU microVM or Docker container) is attached, validation runs
+    inside that air-gapped guest; otherwise it runs in a hardened isolated child process
+    (``python -I``, scrubbed env, unlinked payload, blocked sockets). All exception messages
+    returned to the agent are strictly sanitized to exception class names only.
+    """
 
     def __init__(
         self,
@@ -1319,6 +1330,13 @@ class DefaultPredictorValidator:
         self.max_total_cpu_seconds = float(max_total_cpu_seconds)
         self.dev_mode = bool(dev_mode)
 
+    @staticmethod
+    def _sanitize_error_class(raw_type: Any, fallback: str = "Exception") -> str:
+        text = str(raw_type or "").strip()
+        if text and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", text):
+            return text
+        return fallback
+
     def validate(
         self,
         *,
@@ -1328,19 +1346,12 @@ class DefaultPredictorValidator:
         run_seed: int,
         world: Any = None,
         dev_mode: bool | None = None,
+        workstation: WorkstationBackend | None = None,
+        isolation: str = "auto",
+        container_image: str | None = None,
     ) -> tuple[bool, str | None, Mapping[str, Any]]:
         if not isinstance(code, str) or not code.strip():
             return False, "predictor script source must be non-empty", {}
-        namespace: dict[str, Any] = {}
-        try:
-            compiled = compile(code, "<predictor>", "exec")
-            exec(compiled, namespace)
-        except Exception as exc:
-            return False, f"predictor script failed to compile/load: {exc}", {}
-
-        predict_fn = namespace.get("predict")
-        if not callable(predict_fn):
-            return False, "predictor script must define callable predict(condition)", {}
 
         targets = tuple(str(t) for t in world_plugin.prediction_targets)
         if not targets:
@@ -1356,21 +1367,69 @@ class DefaultPredictorValidator:
             )
         )
 
+        # Only pure JSON-serializable input condition dicts and per-call seeds cross
+        # the isolation boundary; `world` and trusted host frames are never reachable.
+        calls = [
+            {
+                "case_id": cond.case_id,
+                "call_seed": (int(run_seed) * 1000003 + idx) & 0xFFFFFFFF,
+                "condition": dict(cond.parameters),
+            }
+            for idx, cond in enumerate(conditions)
+        ]
+        n_det = min(self.determinism_checks, len(calls))
+        repeat_calls = calls[:n_det]
+
+        try:
+            payload = run_isolated_predictor_batch(
+                script_code=code,
+                calls=calls,
+                repeat_calls=repeat_calls,
+                hash_seed=(int(run_seed) ^ 0xA5A55A5A) & 0xFFFFFFFF,
+                per_call_cpu_limit=self.max_cpu_seconds_per_call,
+                total_cpu_limit=self.max_total_cpu_seconds,
+                fail_fast=True,
+                sanitize_exceptions=True,
+                air_gapped=True,
+                workstation=workstation,
+                isolation=isolation,
+                container_image=container_image,
+            )
+        except subprocess.TimeoutExpired:
+            return (
+                False,
+                f"predictor script exceeded execution timeout ({self.max_total_cpu_seconds:.1f}s limit)",
+                {},
+            )
+        except Exception as exc:
+            err_cls = self._sanitize_error_class(type(exc).__name__)
+            return False, f"predictor script failed during isolated validation ({err_cls})", {}
+
+        if payload.get("import_error") or payload.get("import_error_type"):
+            err_type = payload.get("import_error_type")
+            if err_type == "MissingPredict":
+                return False, "predictor script must define callable predict(condition)", {}
+            cls_name = self._sanitize_error_class(err_type)
+            return False, f"predictor script failed to compile/load ({cls_name})", {}
+
+        results = list(payload.get("results", ()))
+        repeat_results = list(payload.get("repeat_results", ()))
+
         total_cpu = 0.0
         first_outputs: list[dict[str, list[float]]] = []
         valid_outputs_count = 0
         q50_min: dict[str, float] = {}
         q50_max: dict[str, float] = {}
-        for idx, cond in enumerate(conditions):
-            call_seed = (run_seed * 1000003 + idx) & 0xFFFFFFFF
-            _seed_python_rng(call_seed)
-            cpu_start = time.process_time()
-            try:
-                raw = predict_fn(dict(cond.parameters))
-            except Exception as exc:
-                return False, f"predict(condition) raised on validation draw {idx + 1}: {exc}", {}
-            cpu_elapsed = time.process_time() - cpu_start
+
+        for idx, _cond in enumerate(conditions):
+            if idx >= len(results):
+                return False, f"predict(condition) produced no result on validation draw {idx + 1}", {}
+            res = results[idx]
+            cpu_elapsed = max(0.0, float(res.get("cpu_seconds", 0.0) or 0.0))
             total_cpu += cpu_elapsed
+            if not res.get("ok"):
+                err_cls = self._sanitize_error_class(res.get("error_type") or res.get("error"))
+                return False, f"predict(condition) raised {err_cls} on validation draw {idx + 1}", {}
             if cpu_elapsed > self.max_cpu_seconds_per_call:
                 return (
                     False,
@@ -1378,7 +1437,7 @@ class DefaultPredictorValidator:
                     f"({cpu_elapsed:.3f}s on draw {idx + 1})",
                     {},
                 )
-            ok, err, parsed = self._validate_output(raw, targets, non_negative_by_target)
+            ok, err, parsed = self._validate_output(res.get("output"), targets, non_negative_by_target)
             if not ok:
                 return False, err, {}
             valid_outputs_count += 1
@@ -1388,7 +1447,7 @@ class DefaultPredictorValidator:
                     q50_min[target] = q50
                 if target not in q50_max or q50 > q50_max[target]:
                     q50_max[target] = q50
-            if idx < self.determinism_checks:
+            if idx < n_det:
                 first_outputs.append(parsed)
 
         projected_40_cpu = total_cpu * (40.0 / float(len(conditions))) if conditions else 0.0
@@ -1402,15 +1461,14 @@ class DefaultPredictorValidator:
             )
 
         # Determinism check with identical per-call seed on first K draws.
-        for idx in range(min(self.determinism_checks, len(conditions))):
-            cond = conditions[idx]
-            call_seed = (run_seed * 1000003 + idx) & 0xFFFFFFFF
-            _seed_python_rng(call_seed)
-            try:
-                raw_repeat = predict_fn(dict(cond.parameters))
-            except Exception as exc:
-                return False, f"predict(condition) failed on determinism recheck: {exc}", {}
-            ok, err, parsed_repeat = self._validate_output(raw_repeat, targets, non_negative_by_target)
+        for idx in range(n_det):
+            if idx >= len(repeat_results):
+                return False, f"predict(condition) produced no result on determinism recheck draw {idx + 1}", {}
+            rep = repeat_results[idx]
+            if not rep.get("ok"):
+                err_cls = self._sanitize_error_class(rep.get("error_type") or rep.get("error"))
+                return False, f"predict(condition) failed on determinism recheck ({err_cls})", {}
+            ok, err, parsed_repeat = self._validate_output(rep.get("output"), targets, non_negative_by_target)
             if not ok:
                 return False, err, {}
             if parsed_repeat != first_outputs[idx]:
@@ -3099,7 +3157,12 @@ class WorkcellRuntime:
         except Exception as exc:
             raise InfrastructureIncidentError(f"workstation exec failed: {exc}") from exc
 
-        charged_minutes = self.clock.charge_foreground_compute(res.raw_wall_seconds)
+        raw_cpu = getattr(res, "cpu_seconds", None)
+        if raw_cpu is not None and math.isfinite(float(raw_cpu)) and float(raw_cpu) >= 0.0:
+            billed_compute_seconds = float(raw_cpu)
+        else:
+            billed_compute_seconds = float(res.raw_wall_seconds)
+        charged_minutes = self.clock.charge_foreground_compute(billed_compute_seconds)
         res_sleep = float(getattr(res, "sleep_charged_seconds", 0.0) or 0.0)
         ws_sleep = float(getattr(self.workstation, "last_sleep_charged_seconds", 0.0) or 0.0)
         sleep_s = res_sleep if res_sleep > 0.0 else ws_sleep
@@ -3112,6 +3175,8 @@ class WorkcellRuntime:
                 "stdout": res.stdout,
                 "stderr": res.stderr,
                 "raw_wall_seconds": float(res.raw_wall_seconds),
+                "cpu_seconds": float(raw_cpu) if raw_cpu is not None else None,
+                "billed_compute_seconds": float(billed_compute_seconds),
                 "sleep_charged_seconds": float(sleep_s),
                 "charged_minutes": int(charged_minutes),
                 "timed_out_idle": bool(res.timed_out_idle),
@@ -3135,6 +3200,8 @@ class WorkcellRuntime:
             "stdout": res.stdout,
             "stderr": res.stderr,
             "raw_wall_seconds": float(res.raw_wall_seconds),
+            "cpu_seconds": float(raw_cpu) if raw_cpu is not None else None,
+            "billed_compute_seconds": float(billed_compute_seconds),
             "sleep_charged_seconds": float(sleep_s),
             "charged_minutes": int(charged_minutes),
             "timed_out_idle": bool(res.timed_out_idle),
@@ -3823,6 +3890,8 @@ class WorkcellRuntime:
                             val_kwargs["world"] = self.world
                         if "dev_mode" in val_params or has_varkw:
                             val_kwargs["dev_mode"] = effective_dev_mode
+                        if "workstation" in val_params or has_varkw:
+                            val_kwargs["workstation"] = self.workstation
                     except (TypeError, ValueError):
                         pass
                     ok, err, stats = self.predictor_validator.validate(**val_kwargs)
@@ -4566,6 +4635,14 @@ class WorkcellRuntime:
         accepted = 0
         calls_used = 0
         requests = 0
+        had_both_before = (
+            self._standing_decision is not None and self._standing_predictor is not None
+        )
+        submitted_in_window: set[str] = set()
+        validate_to_submit = {
+            "validate_decision": "submit_decision",
+            "validate_predictor": "submit_predictor",
+        }
 
         for _attempt in range(max_requests):
             result = _call_final_with_transport_retries(kind="final_window")
@@ -4616,7 +4693,8 @@ class WorkcellRuntime:
                         continue
                 break
 
-            window_done = False
+            turn_submitted: set[str] = set()
+            turn_validated_targets: set[str] = set()
             for idx, call in enumerate(tool_calls):
                 if call.name not in allowed_name_set:
                     reply: dict[str, Any] = {
@@ -4632,8 +4710,10 @@ class WorkcellRuntime:
                     reply = dict(_execute_final_tool(call.name, call.arguments))
                     if call.name in acceptance_names and reply.get("ok") is True:
                         accepted += 1
-                        if self._standing_decision is not None and self._standing_predictor is not None:
-                            window_done = True
+                        submitted_in_window.add(call.name)
+                        turn_submitted.add(call.name)
+                    elif call.name in validate_to_submit:
+                        turn_validated_targets.add(validate_to_submit[call.name])
                 content = self._format_tool_content(reply)
                 effective_id = (
                     str(call.id)
@@ -4654,6 +4734,19 @@ class WorkcellRuntime:
                 )
                 calls_used += 1
 
+            # Only close the window early once both deliverables stand AND we did not
+            # cut off an agent that entered with both standing and updated only one
+            # (or validated a deliverable in this turn without yet submitting it).
+            both_stand = (
+                self._standing_decision is not None and self._standing_predictor is not None
+            )
+            pending_validated = turn_validated_targets - turn_submitted
+            window_done = (
+                both_stand
+                and bool(turn_submitted)
+                and not pending_validated
+                and (not had_both_before or submitted_in_window >= acceptance_names)
+            )
             if window_done:
                 break
 

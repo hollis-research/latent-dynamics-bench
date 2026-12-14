@@ -569,11 +569,15 @@ def test_export_epoch_eci_synthetic_roundtrip(tmp_path: Path) -> None:
     assert val_alpha["official_eligible"] is True
     assert val_alpha["clean_git"] is True
     assert val_alpha["api_cost_usd_mean"] == pytest.approx(5.0)
+    assert val_alpha["api_cost_usd_arithmetic_mean"] == pytest.approx(5.0)
     assert val_alpha["D_recipe"]["native"]["mean"] == pytest.approx(70.0)
-    assert val_alpha["D_recipe"]["native"]["se"] == pytest.approx(10.0)
-    assert val_alpha["D_recipe"]["native"]["ci95"] == pytest.approx([50.4, 89.6])
+    # Two-stage seed-clustered bootstrap over 2 seeds {60, 80}:
+    # bootstrap distribution takes values {60, 70, 80} with probs (0.25, 0.5, 0.25) -> sd ~= 7.071, 95% CI = [60, 80]
+    assert val_alpha["D_recipe"]["native"]["se"] == pytest.approx(7.0710678, abs=0.25)
+    assert val_alpha["D_recipe"]["native"]["ci95"] == pytest.approx([60.0, 80.0])
     assert val_alpha["D_recipe"]["eci"]["mean"] == pytest.approx(0.70)
-    assert val_alpha["D_recipe"]["eci"]["se"] == pytest.approx(0.10)
+    assert val_alpha["D_recipe"]["eci"]["se"] == pytest.approx(0.070710678, abs=0.003)
+    assert val_alpha["D_recipe"]["eci"]["ci95"] == pytest.approx([0.60, 0.80])
     assert val_alpha["P"]["native"]["mean"] == pytest.approx(50.0)
     assert val_alpha["P"]["eci"]["mean"] == pytest.approx(0.50)
 

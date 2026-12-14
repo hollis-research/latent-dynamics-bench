@@ -154,6 +154,7 @@ class WorkstationExecResult:
     timed_out_idle: bool = False
     spilled_output_path: str | None = None
     sleep_charged_seconds: float = 0.0
+    cpu_seconds: float | None = None
 
 
 @dataclass(frozen=True)

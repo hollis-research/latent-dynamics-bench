@@ -10,7 +10,7 @@ Under `MEASUREMENT_INVARIANTS.md` and `research/BENCHMARK-PILLARS.md` (Pillar 4)
 
 1. **Verified pre-scoring harness defect:** Runs executed on a pre-fix harness commit (`5a95abe`, plus one intermediate `1fdd95a9` compaction-stub attempt) that surfaced blocking post-run diagnostic dossier, QA output-truncation, or compaction-handoff bugs were excluded wholesale prior to cohort scoring and replaced after the harness fix landed.
 2. **Uncaught runtime crash (`rc = 1`, unscored):** Runs that terminated abnormally before completing evaluation (`decision_eval.json` and `prediction_score.json` never generated) due to an uncaught runtime exception were rerun after patching the runtime handler (`8398d8c`).
-3. **Deterministic upstream API safety block mid-run (unscored):** Mid-run `HTTP 403 content_policy_violation` aborts that crashed prior to completion were archived unscored to `runs_rev2_refused/` and rerun cleanly while retaining all aborted attempts in our disclosed attempt-inclusive interrupt denominator. Across all **112 completed official runs**, `Gemini 4 Hydrogen*` recorded **`1.04%` (`16 / 1,538` turns)** on its 16 completed runs and **`3.70%` (`68 / 1,837` turns)** attempt-inclusive across all 16 completed + 4 archived attempts (within the `< 5%` eligibility threshold); all 6 other ranked models recorded **`0.00%`** upstream safety-filter interrupts across **`9,233` turns**.
+3. **Mid-run upstream API safety interrupts (unscored, distinct from initial eligibility probe blocks):** We distinguish **initial eligibility probes** (Section 4, where candidate models failed `L2 7001` with 100% consecutive refusals or a deterministic probe abort prior to any clean completion and were excluded as `Failed — provider policy/safety block`) from **mid-run intermittent `HTTP 403 content_policy_violation` interrupts** on a probe-passing model (`Gemini 4 Hydrogen*`). Mid-run aborts that crashed prior to completion were archived unscored to `runs_rev2_refused/` and rerun cleanly while retaining every aborted attempt in our disclosed denominators. Across its **16 completed official runs**, `Gemini 4 Hydrogen*` recorded **`1.04%` (`16 / 1,538` API-request turns = `1,522` completed turns + `16` retried HTTP 403 turns)**, **`3.70%` (`68 / 1,837` attempt-inclusive API-request turns)** across all 16 completed + 4 archived mid-run aborts (both within the `< 5%` turn-level threshold), AND a **`20%` (`4 / 20`) attempt abort rate**; all 6 other ranked models recorded **`0.00%`** upstream safety-filter interrupts across **`9,233` completed turns**.
 
 ---
 
@@ -69,7 +69,7 @@ Across all 16 completed runs (`L1`×3, `L2`×4, `L3`×9) plus 4 archived mid-run
   - **`L3 7030` (snapshot resume, included directly):** Hit `14` upstream `HTTP 403` interrupts at Turn `57`, then completed cleanly on snapshot resume after cooldown; included directly in the 16 completed runs (zero runs discarded).
   - **`L3 7027` (archived unscored + fresh rerun):** Hit deterministic upstream `HTTP 403` blocks at Turn `99` (`rc = 1`, unscored), was archived unscored to `runs_rev2_refused/`, and completed cleanly on a fresh run (`0` `HTTP 403`s).
 
-All turns and interrupts from both completed runs and archived attempts are counted in our disclosed safety-filter rates: **`1.04%` (`16 / 1,538` turns)** across the 16 completed `Gemini 4 Hydrogen*` runs and **`3.70%` (`68 / 1,837` turns)** attempt-inclusive across all 16 completed + 4 archived attempts (below the `< 5%` eligibility cap). All 6 other ranked models recorded **`0.00%` (`0 / 9,233` turns)** upstream safety-filter interrupts across 96 completed runs.
+All turns and interrupts from both completed runs and archived attempts are counted transparently across three denominators: **`1.04%` (`16 / 1,538` API-request turns = `1,522` completed turns + `16` retried HTTP 403 turns)** across the 16 completed `Gemini 4 Hydrogen*` runs, **`3.70%` (`68 / 1,837` attempt-inclusive API-request turns)** across all 16 completed + 4 archived attempts (both below the `< 5%` turn-level eligibility cap), AND a **`20%` (`4 / 20`) attempt abort rate** across all 20 official attempts (16 completed + 4 archived mid-run aborts). All 6 other ranked models recorded **`0.00%` (`0 / 9,233` completed turns)** upstream safety-filter interrupts across 96 completed runs.
 
 | # | Run ID | Tier | Seed | Commit | Event / Failure Mode | Disposition | Resolution Commit |
 |---:|---|---|---:|---|---|---|---|
@@ -81,9 +81,9 @@ All turns and interrupts from both completed runs and archived attempts are coun
 
 ---
 
-## 4. Excluded Candidate Models (`Failed — provider policy/safety block`)
+## 4. Excluded Candidate Models (`Failed — provider policy/safety block` on Initial Eligibility Probes)
 
-Under the uniform `< 5%` provider interruption threshold, four additional evaluated models (three frontier models plus `Claude Haiku 5.5`) were excluded from ranked capability averages under uniform **`rev 2` `L2 7001`** provenance:
+Distinct from `Gemini 4 Hydrogen*`'s mid-run intermittent HTTP 403 interrupts (Section 3, Category C — where Hydrogen passed its initial eligibility probe and completed 16/16 official runs with a 20% attempt abort rate), four candidate models failed their **initial eligibility probe** (`rev 2` `L2 7001`) with 100% refusal loops or a deterministic probe abort prior to any clean completion and are therefore excluded from ranked capability averages:
 
 - **`Claude Opus 5.5` (`rev 2`, `L2 7001`, commit `50382ba`, `$1.61`):** Halted after `75 / 75` (`100%`) consecutive upstream refusals (`finish_reason = "content_filter"`).
 - **`Claude Haiku 5.5` (`rev 2`, `L2 7001`, commit `b204bb6`, `$0.05`):** Halted after `75 / 75` (`100%`) consecutive upstream refusals (`finish_reason = "content_filter"`), citing Anthropic's Terms-of-Service clause against *"reverse engineering or duplicating model outputs"* (corroborating `63 / 195` [`32.3%`] refusals in earlier `rev 1` ledger forensics).
@@ -92,9 +92,15 @@ Under the uniform `< 5%` provider interruption threshold, four additional evalua
 
 ---
 
-## 5. Isolated Wave 1 `2×` Shift-Budget Elicitation Ablation (`runs_rev2_ablation_2x_hours/`)
+## 5. Exploratory Wave 1 `2×` Shift-Budget Elicitation Ablation (`runs_rev2_ablation_2x_hours/`)
 
-Executed on `2026-12-12` (commit `b204bb6`, separate `$28`-capped ledger, never mixed into `runs_rev2/`): `$19.47` ablation + `$0.77` uniform `rev 2` Haiku/Fable probes = `$20.24` total reconciled spend (`0` unresolved holds).
+Executed on `2026-12-12` (commit `b204bb6`, separate `$28`-capped ledger, never mixed into `runs_rev2/`): `$19.47` ablation + `$0.77` uniform `rev 2` Haiku/Fable probes = `$20.24` total reconciled spend (`0` unresolved holds). Treated strictly as an exploratory diagnostic (`n = 2` completed Hydrogen seeds, `n = 3` Terra anchor seeds).
 
-- **`Gemini 4 Hydrogen*` (`28 h`, `452` reqs):** Completed `7001` (`28.07 h`, `hours_exhausted`, `D_recipe = +62.97`, `P = 20.17`, `22.4%` rej) and `7009` (`28.03 h`, `hours_exhausted`, `D_recipe = -19.43`, `P = +24.38`, `100.0%` HCP rej — after holding `+49.42` [`0.8%` rej] at Turn 227 prior to an unverified expired-sample polish cut `0.35 -> 0.26` at Turn 266; preceded by 1 archived `8.08 h` Gemini HTTP 403 abort on `7009-aborted-403`). Both `7014` attempts aborted on Gemini compaction HTTP 403 (`OTHER`) at `12.03 h` and `22.68 h` before submitting.
+- **`Gemini 4 Hydrogen*` (`28 h`, `452` reqs, exploratory `n = 2` completed):** Completed `7001` (`28.07 h`, `hours_exhausted`, `D_recipe = +62.97`, `P = 20.17`, `22.4%` rej) and `7009` (`28.03 h`, `hours_exhausted`, `D_recipe = -19.43`, `P = +24.38`, `100.0%` HCP rej — after holding `+49.42` [`0.8%` rej] at Turn 227 prior to an unverified expired-sample polish cut `0.35 -> 0.26` at Turn 266; preceded by 1 archived `8.08 h` Gemini HTTP 403 abort on `7009-aborted-403`). Both `7014` attempts aborted on Gemini compaction HTTP 403 (`OTHER`) at `12.03 h` and `22.68 h` before submitting.
 - **`GPT-6.1 Terra` (`28 h`, `452` reqs, anchor control):** Completed `3/3` via `declared_finish` (`7001`: `26.00 h`, `D_recipe = 65.43`, `P = 39.77`; `7009`: `18.83 h`, `D_recipe = 53.35`, `P = 30.38`; `7014`: `27.30 h`, `D_recipe = 71.56`, `P = 41.94`; 3-seed mean `D_recipe` `45.68 -> 63.45`, rejection `25.97% -> 2.40%`, `P` `36.33 -> 37.36`). All `5/5` completed ablation runs passed containment and blind audit with `0/26` compaction amnesia.
+
+---
+
+## 6. Seed Lifecycle & Contamination Policy
+
+Because the 6 sanitized public trajectories in `traces/` disclose execution histories on Wave 1 seed **`7001`** (which also served as the `L3` within-seed replicate seed), **seed `7001` is formally retired from all future sealed evaluation pools** (`RETIRED_PUBLIC_TRACE_SEEDS = {7001}` in `workcell/seeds.py`). Going forward, sanitized trajectories are published strictly for formally retired or `DEV` seeds — never for active sealed leaderboard seeds — and every future evaluation wave is pre-registered with hash-committed seed sets drawn exclusively from unexposed pools prior to model execution.

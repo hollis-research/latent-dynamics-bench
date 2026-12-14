@@ -8,6 +8,7 @@ batch isolation (``req_path`` unlinked and ``sys.argv`` stripped before ``exec()
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -48,6 +49,30 @@ def _block_network(*args, **kwargs):
     raise PermissionError("network access is disabled inside the forecast execution environment")
 
 
+def _apply_resource_limits(max_cpu_seconds):
+    try:
+        import resource
+    except Exception:
+        return
+    try:
+        cpu_cap = max(5, int(max_cpu_seconds) + 5)
+        soft, hard = resource.getrlimit(resource.RLIMIT_CPU)
+        if hard == resource.RLIM_INFINITY or cpu_cap < hard:
+            resource.setrlimit(resource.RLIMIT_CPU, (cpu_cap, hard))
+        elif soft == resource.RLIM_INFINITY or cpu_cap < soft:
+            resource.setrlimit(resource.RLIMIT_CPU, (cpu_cap, hard))
+    except Exception:
+        pass
+    try:
+        soft_f, hard_f = resource.getrlimit(resource.RLIMIT_NOFILE)
+        cap_f = 128
+        if hard_f == resource.RLIM_INFINITY or cap_f < hard_f:
+            if soft_f == resource.RLIM_INFINITY or cap_f < soft_f:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (cap_f, hard_f))
+    except Exception:
+        pass
+
+
 def _to_jsonable(obj):
     if isinstance(obj, dict):
         return {str(k): _to_jsonable(v) for k, v in obj.items()}
@@ -69,7 +94,14 @@ def _exec_predictor(script_path):
     return namespace
 
 
-def _run_batch(predict_fn, items, *, fail_fast, np_mod):
+def _format_exc(exc, *, sanitize_exceptions):
+    cls_name = type(exc).__name__
+    if sanitize_exceptions:
+        return cls_name, cls_name
+    return cls_name, f"{cls_name}: {exc}"
+
+
+def _run_batch(predict_fn, items, *, fail_fast, sanitize_exceptions, np_mod):
     out = []
     for item in items:
         call_seed = int(item["call_seed"])
@@ -84,7 +116,15 @@ def _run_batch(predict_fn, items, *, fail_fast, np_mod):
             out.append({"ok": True, "output": raw_out, "cpu_seconds": cpu_s})
         except Exception as exc:
             cpu_s = time.process_time() - t0
-            out.append({"ok": False, "error": f"{type(exc).__name__}: {exc}", "cpu_seconds": cpu_s})
+            err_type, err_msg = _format_exc(exc, sanitize_exceptions=sanitize_exceptions)
+            out.append(
+                {
+                    "ok": False,
+                    "error_type": err_type,
+                    "error": err_msg,
+                    "cpu_seconds": cpu_s,
+                }
+            )
             if fail_fast:
                 break
     return out
@@ -110,9 +150,13 @@ def main():
 
     air_gapped = bool(req.get("air_gapped", True))
     fail_fast = bool(req.get("fail_fast", True))
+    sanitize_exceptions = bool(req.get("sanitize_exceptions", False))
+    max_cpu_seconds = float(req.get("max_cpu_seconds", 60.0))
     calls = list(req["calls"])
     repeat_calls = list(req.get("repeat_calls", ()))
     del req, req_path, runner_path
+
+    _apply_resource_limits(max_cpu_seconds)
 
     if air_gapped:
         socket.socket.connect = _block_network
@@ -128,24 +172,44 @@ def main():
     try:
         namespace = _exec_predictor(script_path)
     except Exception as exc:
+        err_type, err_msg = _format_exc(exc, sanitize_exceptions=sanitize_exceptions)
         with open(out_path, "w", encoding="utf-8") as fh:
-            json.dump({"import_error": f"{type(exc).__name__}: {exc}"}, fh)
+            json.dump({"import_error_type": err_type, "import_error": err_msg}, fh)
         return
 
     predict_fn = namespace.get("predict")
     if not callable(predict_fn):
         with open(out_path, "w", encoding="utf-8") as fh:
-            json.dump({"import_error": "script must define a callable predict(condition) function"}, fh)
+            json.dump(
+                {
+                    "import_error_type": "MissingPredict",
+                    "import_error": "script must define a callable predict(condition) function",
+                },
+                fh,
+            )
         return
 
-    results = _run_batch(predict_fn, calls, fail_fast=fail_fast, np_mod=np)
+    results = _run_batch(
+        predict_fn,
+        calls,
+        fail_fast=fail_fast,
+        sanitize_exceptions=sanitize_exceptions,
+        np_mod=np,
+    )
 
     repeat_results = []
     if len(results) == len(calls) and all(r["ok"] for r in results) and repeat_calls:
-        repeat_results = _run_batch(predict_fn, repeat_calls, fail_fast=True, np_mod=np)
+        repeat_results = _run_batch(
+            predict_fn,
+            repeat_calls,
+            fail_fast=True,
+            sanitize_exceptions=sanitize_exceptions,
+            np_mod=np,
+        )
 
     payload = {
         "import_error": None,
+        "import_error_type": None,
         "results": _to_jsonable(results),
         "repeat_results": _to_jsonable(repeat_results),
     }
@@ -257,38 +321,144 @@ def _parse_sealed_case_output_v3(
     return None, True
 
 
-def run_hardened_forecast_subprocess(
+def run_isolated_predictor_batch(
     *,
     script_code: str,
-    conditions: Sequence[ConditionSpec],
-    base_seed: int,
-    repeat_count: int,
-    per_call_cpu_limit: float,
-    total_cpu_limit: float,
-    fail_fast: bool,
+    calls: Sequence[Mapping[str, Any]],
+    repeat_calls: Sequence[Mapping[str, Any]] = (),
+    hash_seed: int = 0,
+    per_call_cpu_limit: float = MAX_CPU_SECONDS_PER_CALL,
+    total_cpu_limit: float = MAX_TOTAL_CPU_SECONDS_SEALED,
+    fail_fast: bool = True,
+    sanitize_exceptions: bool = True,
     python_executable: str | None = None,
     air_gapped: bool = True,
     extra_env: Mapping[str, str] | None = None,
+    workstation: Any = None,
+    isolation: str = "auto",
+    container_image: str | None = None,
 ) -> dict[str, Any]:
-    """Execute ``script_code`` in an isolated subprocess with ``req_path`` unlinked and ``sys.argv`` stripped."""
-    hash_seed = int(base_seed) & 0xFFFFFFFF
-    calls = [
-        {
-            "case_id": cond.case_id,
-            "call_seed": (int(base_seed) + idx * 1009) & 0x7FFFFFFF,
-            "condition": dict(cond.parameters),
-        }
-        for idx, cond in enumerate(conditions)
-    ]
-    repeat_calls = calls[: max(0, min(repeat_count, len(calls)))]
-    exe = python_executable or sys.executable
-    env = _build_sandbox_env(hash_seed=hash_seed, air_gapped=air_gapped, extra_env=extra_env)
-    scale_factor = max(1.0, len(conditions) / 40.0) if conditions else 1.0
-    wall_timeout = max(
-        5.0,
-        float(total_cpu_limit) * scale_factor + float(per_call_cpu_limit) + 5.0,
-    )
+    """Execute untrusted predictor code inside an isolated VM, air-gapped container, or hardened subprocess.
 
+    Execution priority (never in-process on the trusted host):
+    1. Live ``workstation.execute_predictor_batch(...)`` (runs inside the agent's already-running
+       air-gapped QEMU microVM or Docker workstation container).
+    2. Ephemeral air-gapped Docker container when ``isolation="container"`` or an explicit
+       sandbox image is supplied via ``container_image`` / ``LDB_PREDICTOR_SANDBOX_IMAGE``.
+    3. Hardened OS-isolated child subprocess (``python -I``, scrubbed env, unlinked request file,
+       stripped ``sys.argv``, blocked sockets, POSIX resource limits).
+    """
+    n_calls = len(calls)
+    scale_factor = max(1.0, n_calls / 40.0) if n_calls else 1.0
+    max_cpu_budget = max(5.0, float(total_cpu_limit) * scale_factor + float(per_call_cpu_limit))
+    wall_timeout = max(5.0, max_cpu_budget + 5.0)
+
+    # 1. Preferred path: execute directly inside the running air-gapped QEMU VM / container workstation.
+    if workstation is not None and isolation in {"auto", "workstation"}:
+        exec_batch_fn = getattr(workstation, "execute_predictor_batch", None)
+        if callable(exec_batch_fn):
+            vm_payload = exec_batch_fn(
+                script_code=script_code,
+                runner_code=_HARDENED_SUBPROCESS_RUNNER_CODE,
+                calls=calls,
+                repeat_calls=repeat_calls,
+                hash_seed=int(hash_seed) & 0xFFFFFFFF,
+                air_gapped=air_gapped,
+                fail_fast=fail_fast,
+                sanitize_exceptions=sanitize_exceptions,
+                wall_timeout_seconds=wall_timeout,
+            )
+            if isinstance(vm_payload, Mapping):
+                return dict(vm_payload)
+
+    # 2. Ephemeral air-gapped Docker container isolation when requested/configured.
+    resolved_image = (
+        container_image
+        or os.environ.get("LDB_PREDICTOR_SANDBOX_IMAGE", "").strip()
+        or None
+    )
+    if isolation == "container" or (isolation == "auto" and resolved_image is not None):
+        image = resolved_image or "workstation-runtime:latest"
+        with TemporaryDirectory(prefix="forecast_eval_ctr_") as tmp_dir:
+            tmp = Path(tmp_dir)
+            os.chmod(tmp, 0o777)
+            script_path = tmp / "submitted_forecast.py"
+            runner_path = tmp / "runner.py"
+            req_path = tmp / "request.json"
+            out_path = tmp / "response.json"
+            script_path.write_text(script_code, encoding="utf-8")
+            runner_path.write_text(_HARDENED_SUBPROCESS_RUNNER_CODE, encoding="utf-8")
+            req_path.write_text(
+                json.dumps(
+                    {
+                        "air_gapped": air_gapped,
+                        "fail_fast": fail_fast,
+                        "sanitize_exceptions": sanitize_exceptions,
+                        "max_cpu_seconds": max_cpu_budget,
+                        "calls": [dict(c) for c in calls],
+                        "repeat_calls": [dict(c) for c in repeat_calls],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            for p in (script_path, runner_path, req_path):
+                os.chmod(p, 0o666)
+            docker_cmd = [
+                "docker",
+                "run",
+                "--rm",
+                "--network=none",
+                "--read-only",
+                "--cap-drop=ALL",
+                "--security-opt=no-new-privileges",
+                "--pids-limit=64",
+                "--memory=1g",
+                "--cpus=1",
+                "--user=65534:65534",
+                "--tmpfs",
+                "/tmp:rw,noexec,nosuid,size=128m",
+                "-e",
+                f"PYTHONHASHSEED={int(hash_seed) & 0xFFFFFFFF}",
+                "-e",
+                "PYTHONNOUSERSITE=1",
+                "-e",
+                "PYTHONDONTWRITEBYTECODE=1",
+                "-e",
+                "NO_PROXY=*",
+                "-v",
+                f"{tmp}:/eval:rw",
+                "-w",
+                "/eval",
+                image,
+                "python3",
+                "-I",
+                "/eval/runner.py",
+                "/eval/request.json",
+                "/eval/response.json",
+                "/eval/submitted_forecast.py",
+            ]
+            proc = subprocess.run(
+                docker_cmd,
+                capture_output=True,
+                text=True,
+                timeout=wall_timeout,
+                check=False,
+            )
+            if not out_path.is_file():
+                stderr = (proc.stderr or "").strip() if not sanitize_exceptions else ""
+                raise RuntimeError(
+                    f"forecast container exited with code {proc.returncode}"
+                    + (f": {stderr}" if stderr else "")
+                )
+            return json.loads(out_path.read_text(encoding="utf-8"))
+
+    # 3. Hardened isolated child subprocess (zero host frames, scrubbed env, -I isolated mode).
+    exe = python_executable or sys.executable
+    env = _build_sandbox_env(
+        hash_seed=int(hash_seed) & 0xFFFFFFFF,
+        air_gapped=air_gapped,
+        extra_env=extra_env,
+    )
     with TemporaryDirectory(prefix="forecast_eval_v3_") as tmp_dir:
         tmp = Path(tmp_dir)
         script_path = tmp / "submitted_forecast.py"
@@ -302,14 +472,16 @@ def run_hardened_forecast_subprocess(
                 {
                     "air_gapped": air_gapped,
                     "fail_fast": fail_fast,
-                    "calls": calls,
-                    "repeat_calls": repeat_calls,
+                    "sanitize_exceptions": sanitize_exceptions,
+                    "max_cpu_seconds": max_cpu_budget,
+                    "calls": [dict(c) for c in calls],
+                    "repeat_calls": [dict(c) for c in repeat_calls],
                 }
             ),
             encoding="utf-8",
         )
         proc = subprocess.run(
-            [exe, str(runner_path), str(req_path), str(out_path), str(script_path)],
+            [exe, "-I", str(runner_path), str(req_path), str(out_path), str(script_path)],
             env=env,
             cwd=str(tmp),
             capture_output=True,
@@ -318,12 +490,58 @@ def run_hardened_forecast_subprocess(
             check=False,
         )
         if not out_path.is_file():
-            stderr = (proc.stderr or "").strip()
+            stderr = (proc.stderr or "").strip() if not sanitize_exceptions else ""
             raise RuntimeError(
                 f"forecast subprocess exited with code {proc.returncode}"
                 + (f": {stderr}" if stderr else "")
             )
         return json.loads(out_path.read_text(encoding="utf-8"))
+
+
+def run_hardened_forecast_subprocess(
+    *,
+    script_code: str,
+    conditions: Sequence[ConditionSpec],
+    base_seed: int,
+    repeat_count: int,
+    per_call_cpu_limit: float,
+    total_cpu_limit: float,
+    fail_fast: bool,
+    python_executable: str | None = None,
+    air_gapped: bool = True,
+    extra_env: Mapping[str, str] | None = None,
+    workstation: Any = None,
+    isolation: str = "auto",
+    container_image: str | None = None,
+    sanitize_exceptions: bool = False,
+) -> dict[str, Any]:
+    """Execute ``script_code`` in an isolated VM/container/subprocess with ``req_path`` unlinked and ``sys.argv`` stripped."""
+    hash_seed = int(base_seed) & 0xFFFFFFFF
+    calls = [
+        {
+            "case_id": cond.case_id,
+            "call_seed": (int(base_seed) + idx * 1009) & 0x7FFFFFFF,
+            "condition": dict(cond.parameters),
+        }
+        for idx, cond in enumerate(conditions)
+    ]
+    repeat_calls = calls[: max(0, min(repeat_count, len(calls)))]
+    return run_isolated_predictor_batch(
+        script_code=script_code,
+        calls=calls,
+        repeat_calls=repeat_calls,
+        hash_seed=hash_seed,
+        per_call_cpu_limit=per_call_cpu_limit,
+        total_cpu_limit=total_cpu_limit,
+        fail_fast=fail_fast,
+        sanitize_exceptions=sanitize_exceptions,
+        python_executable=python_executable,
+        air_gapped=air_gapped,
+        extra_env=extra_env,
+        workstation=workstation,
+        isolation=isolation,
+        container_image=container_image,
+    )
 
 
 def _run_forecast_subprocess(
@@ -338,6 +556,10 @@ def _run_forecast_subprocess(
     python_executable: str | None = None,
     air_gapped: bool = True,
     extra_env: Mapping[str, str] | None = None,
+    workstation: Any = None,
+    isolation: str = "auto",
+    container_image: str | None = None,
+    sanitize_exceptions: bool = False,
 ) -> dict[str, Any]:
     """Drop-in hardened replacement for ``prediction._run_forecast_subprocess``."""
     return run_hardened_forecast_subprocess(
@@ -351,6 +573,10 @@ def _run_forecast_subprocess(
         python_executable=python_executable,
         air_gapped=air_gapped,
         extra_env=extra_env,
+        workstation=workstation,
+        isolation=isolation,
+        container_image=container_image,
+        sanitize_exceptions=sanitize_exceptions,
     )
 
 
@@ -366,8 +592,11 @@ def _execute_sealed_cases_hardened(
     air_gapped: bool,
     extra_env: Mapping[str, str] | None,
     non_negative_by_target: Mapping[str, bool],
+    workstation: Any = None,
+    isolation: str = "auto",
+    container_image: str | None = None,
 ) -> tuple[list[dict[str, tuple[float, float, float, float, float]] | None], int]:
-    """Run sealed cases in the hardened subprocess, falling back per-case if the worker aborts."""
+    """Run sealed cases in the isolated VM/container/subprocess, falling back per-case if the worker aborts."""
     try:
         payload = run_hardened_forecast_subprocess(
             script_code=script_code,
@@ -380,6 +609,10 @@ def _execute_sealed_cases_hardened(
             python_executable=python_executable,
             air_gapped=air_gapped,
             extra_env=extra_env,
+            workstation=workstation,
+            isolation=isolation,
+            container_image=container_image,
+            sanitize_exceptions=True,
         )
         if not payload.get("import_error") and len(payload.get("results", [])) == len(cases):
             raw_results = payload["results"]
@@ -423,6 +656,10 @@ def _execute_sealed_cases_hardened(
                 python_executable=python_executable,
                 air_gapped=air_gapped,
                 extra_env=extra_env,
+                workstation=workstation,
+                isolation=isolation,
+                container_image=container_image,
+                sanitize_exceptions=True,
             )
             if payload.get("import_error") or not payload.get("results"):
                 crashes += 1
@@ -602,8 +839,12 @@ def validate_forecast_script_v3(
     require_non_negative: bool = True,
     sealed_case_count: int | None = None,
     world: Any = None,
+    workstation: Any = None,
+    isolation: str = "auto",
+    container_image: str | None = None,
+    sanitize_exceptions: bool = True,
 ) -> ForecastValidationResult:
-    """Validate an ``LDB-v3.0`` ``predict(condition)`` script in the hardened subprocess."""
+    """Validate an ``LDB-v3.0`` ``predict(condition)`` script in an isolated VM/container/subprocess."""
     if not isinstance(script_code, str) or not script_code.strip():
         return ForecastValidationResult(
             valid=False,
@@ -637,6 +878,10 @@ def validate_forecast_script_v3(
             python_executable=python_executable,
             air_gapped=air_gapped,
             extra_env=extra_env,
+            workstation=workstation,
+            isolation=isolation,
+            container_image=container_image,
+            sanitize_exceptions=sanitize_exceptions,
         )
     except subprocess.TimeoutExpired:
         scaled_limit = float(total_cpu_limit) * max(1.0, len(conditions) / 40.0)
@@ -645,7 +890,8 @@ def validate_forecast_script_v3(
             errors=(f"forecast script exceeded execution timeout ({scaled_limit:.1f}s limit)",),
         )
     except Exception as exc:
-        return ForecastValidationResult(valid=False, errors=(str(exc),))
+        err_msg = type(exc).__name__ if sanitize_exceptions else str(exc)
+        return ForecastValidationResult(valid=False, errors=(err_msg,))
 
     if payload.get("import_error"):
         return ForecastValidationResult(valid=False, errors=(str(payload["import_error"]),))
@@ -705,8 +951,11 @@ def score_multi_horizon_predictions(
     precomputed_predictions: Sequence[Mapping[str, Sequence[float]] | None] | None = None,
     require_non_negative: bool = True,
     use_cross_fit_oracle: bool = True,
+    workstation: Any = None,
+    isolation: str = "auto",
+    container_image: str | None = None,
 ) -> PredictionScore:
-    """Evaluate multi-horizon/multi-target ``P`` using the hardened subprocess runner."""
+    """Evaluate multi-horizon/multi-target ``P`` using isolated VM/container/subprocess execution."""
     resolved_marginal = marginal_quantiles
     if resolved_marginal is None and (script_code is not None or precomputed_predictions is not None):
         resolved_marginal = compute_world_marginal_null_quantiles(
@@ -758,6 +1007,9 @@ def score_multi_horizon_predictions(
         air_gapped=air_gapped,
         extra_env=extra_env,
         non_negative_by_target=non_negative_by_target,
+        workstation=workstation,
+        isolation=isolation,
+        container_image=container_image,
     )
     score = _core_score_predictions(
         script_code=None,
@@ -810,6 +1062,7 @@ __all__ = [
     "compute_world_marginal_null_quantiles",
     "resolve_target_non_negative_map",
     "run_hardened_forecast_subprocess",
+    "run_isolated_predictor_batch",
     "sample_world_envelope_conditions",
     "score_multi_horizon_predictions",
     "score_predictions",

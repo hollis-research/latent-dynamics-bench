@@ -137,7 +137,7 @@
       "wet_lab_slots_per_business_day": 24
     },
     "nominal_operational_fault_rate": 0.05,
-    "max_combined_active_orders": 32,
+    "max_combined_active_orders": 64,
     "max_active_wake_registrations": 16,
     "production_execution_tolerances": {
       "temperature_c_pm": 0.25,

@@ -61,7 +61,7 @@ Offline sample assays require either an aliquot `sample_id` (e.g., `SMP-ORD-0001
 ## Operational Constraints
 
 - Routine cultivation and analytical orders carry an operational fault rate of approximately `5%` (aborted cultivations terminate at the time of the fault and return partial online telemetry and any aliquots already withdrawn before the abort; non-contamination aborts trigger a post-abort fault-inspection/reset hold of `1.0 h` on micro, `6.0 h` on bench, and `12.0 h` on pilot — i.e., `+2.0 h` bench and `+4.0 h` pilot over standard CIP/SIP turnaround — while contamination aborts trigger a `+24 h` vessel decontamination hold; failed orders remain billed).
-- Maximum combined active (`queued` + `running`) lab orders: `32`.
+- Maximum combined active (`queued` + `running`) lab orders: `64`.
 - Maximum active wake registrations: `16`.
 - Standard interaction actions consume `5` min of shift time (plus per-order setup time as specified in the active work order); text-only replies without tool calls advance `10` min.
 - Long shell command outputs exceeding `12,000` characters (and `poll_order` payloads exceeding `2,500` characters) are saved to a workspace file with excerpts shown inline.

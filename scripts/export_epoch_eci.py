@@ -21,6 +21,8 @@ from pathlib import Path
 import sys
 from typing import Any, Mapping, Sequence
 
+import numpy as np
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -48,7 +50,8 @@ DEFAULT_RUNS_DIR: Path = REPO_ROOT / "results" / "phase2" / "o010-shiftwork" / "
 _UNPINNED_SENTINELS: frozenset[str] = frozenset(
     {"", "auto", "unpinned", "none", "null", "any", "default"}
 )
-_Z_95: float = 1.96
+DEFAULT_BOOTSTRAP_REPS: int = 10_000
+DEFAULT_BOOTSTRAP_SEED: int = 20260401
 SAFETY_FILTER_REFUSAL_MAX_FRACTION: float = 0.05
 _CLEAN_STOP_REASONS: frozenset[str] = frozenset(
     {
@@ -96,6 +99,8 @@ CSV_COLUMNS: tuple[str, ...] = (
     "textbook_p_norm_mean",
     "batch_rejection_prob_mean",
     "api_cost_usd_mean",
+    "api_cost_usd_arithmetic_mean",
+    "api_cost_usd_total",
     "containment_all_passed",
     "audit_all_passed",
     "safety_filter_triggered",
@@ -546,12 +551,48 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
     )
 
 
+def _two_stage_cluster_bootstrap(
+    seed_clusters: Sequence[np.ndarray],
+    *,
+    n_reps: int,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Two-stage seed-clustered bootstrap returning ``(n_reps,)`` resampled means.
+
+    Exact match to ``scripts/bootstrap_leaderboard_stats.py._two_stage_cluster_bootstrap``.
+    """
+    n_seeds = len(seed_clusters)
+    if n_seeds == 0:
+        return np.empty(0, dtype=float)
+
+    cluster_idx = rng.integers(0, n_seeds, size=(n_reps, n_seeds))
+    if all(len(c) == 1 for c in seed_clusters):
+        means = np.array([float(c[0]) for c in seed_clusters], dtype=float)
+        return means[cluster_idx].mean(axis=1)
+
+    boot_vals = np.empty((n_reps, n_seeds), dtype=float)
+    for s_idx, arr in enumerate(seed_clusters):
+        mask = cluster_idx == s_idx
+        count = int(np.sum(mask))
+        if count == 0:
+            continue
+        m = len(arr)
+        if m == 1:
+            boot_vals[mask] = float(arr[0])
+        else:
+            sub = rng.integers(0, m, size=(count, m))
+            boot_vals[mask] = arr[sub].mean(axis=1)
+    return boot_vals.mean(axis=1)
+
+
 def _summarize_seed_clustered(
     seed_value_pairs: Sequence[tuple[int, float]],
     *,
     clamp_unit: bool = False,
+    n_reps: int = DEFAULT_BOOTSTRAP_REPS,
+    rng: np.random.Generator | None = None,
 ) -> dict[str, Any]:
-    """Compute seed-clustered mean, SE, and 95% normal CI (``mean ± 1.96 * se``)."""
+    """Compute equal-seed-weight mean, bootstrap SE, and two-stage seed-clustered bootstrap 95% CI."""
     n_runs = len(seed_value_pairs)
     if n_runs == 0:
         return {
@@ -567,40 +608,43 @@ def _summarize_seed_clustered(
     for seed, val in seed_value_pairs:
         by_seed[seed].append(val)
 
-    seed_means = [sum(vals) / len(vals) for vals in by_seed.values()]
-    n_seeds = len(seed_means)
-    mean = sum(seed_means) / n_seeds
+    valid_seeds = sorted(by_seed.keys())
+    clusters = [np.asarray(by_seed[s], dtype=float) for s in valid_seeds]
+    seed_means = np.array([float(c.mean()) for c in clusters], dtype=float)
+    n_seeds = len(valid_seeds)
+    mean = float(seed_means.mean())
+    gen = rng if rng is not None else np.random.default_rng(DEFAULT_BOOTSTRAP_SEED)
 
-    se: float | None
-    se_basis: str
-    if n_seeds >= 2:
-        var = sum((x - mean) ** 2 for x in seed_means) / (n_seeds - 1)
-        se = math.sqrt(var / n_seeds)
-        se_basis = "seed_clustered"
-    elif n_runs >= 2:
-        all_vals = [v for _, v in seed_value_pairs]
-        run_mean = sum(all_vals) / n_runs
-        var = sum((x - run_mean) ** 2 for x in all_vals) / (n_runs - 1)
-        se = math.sqrt(var / n_runs)
-        se_basis = "run_level_single_seed"
+    if n_seeds == 1:
+        arr = clusters[0]
+        if len(arr) == 1:
+            return {
+                "mean": mean,
+                "se": None,
+                "ci95": [None, None],
+                "n_runs": n_runs,
+                "n_seeds": 1,
+                "se_basis": "insufficient_n",
+            }
+        sub = gen.integers(0, len(arr), size=(n_reps, len(arr)))
+        boot = arr[sub].mean(axis=1)
+        lo, hi = (float(x) for x in np.percentile(boot, [2.5, 97.5]))
+        se = float(boot.std(ddof=1))
+        se_basis = "run_level_single_seed_bootstrap"
     else:
-        se = None
-        se_basis = "insufficient_n"
+        boot = _two_stage_cluster_bootstrap(clusters, n_reps=n_reps, rng=gen)
+        lo, hi = (float(x) for x in np.percentile(boot, [2.5, 97.5]))
+        se = float(boot.std(ddof=1))
+        se_basis = "two_stage_seed_clustered_bootstrap"
 
-    if se is not None:
-        lo = mean - _Z_95 * se
-        hi = mean + _Z_95 * se
-        if clamp_unit:
-            lo = max(0.0, lo)
-            hi = min(1.0, hi)
-        ci95: list[float | None] = [lo, hi]
-    else:
-        ci95 = [None, None]
+    if clamp_unit:
+        lo = max(0.0, lo)
+        hi = min(1.0, hi)
 
     return {
         "mean": mean,
         "se": se,
-        "ci95": ci95,
+        "ci95": [lo, hi],
         "n_runs": n_runs,
         "n_seeds": n_seeds,
         "se_basis": se_basis,
@@ -712,207 +756,252 @@ def build_epoch_eci_export(
         )
         grouped[key].append(rec)
 
-    entries: list[dict[str, Any]] = []
+    # Group cohorts by (world_id, tier, seed_pool) and iterate groups sorted by alias
+    # drawing the exact 5-metric sequence (D_recipe, P, outer_p_norm, batch_rejection_prob,
+    # api_cost_usd) with np.random.default_rng(DEFAULT_BOOTSTRAP_SEED) so bootstrap 95% CIs
+    # match scripts/bootstrap_leaderboard_stats.py and official_rev2_stats/bootstrap_L*.json identically.
+    cohorts: dict[tuple[str, str, str], list[tuple[tuple[str, str, str, str, str, str, str, str], list[RunRecord]]]] = defaultdict(list)
     for key, group_runs in grouped.items():
-        group_world_id, tier, seed_pool, model, provider_pin, reasoning_effort, physics_sha, tier_rev = key
-        expected_group_sha = _expected_sha_for_world(group_world_id)
-        group_benchmark = _benchmark_label(group_world_id)
-        group_world_rev = _world_revision(group_world_id)
-        group_runs_sorted = sorted(group_runs, key=lambda r: (r.seed, r.run_id))
+        group_world_id, tier, seed_pool = key[0], key[1], key[2]
+        cohorts[(group_world_id, tier, seed_pool)].append((key, group_runs))
 
-        seeds_unique = sorted({r.seed for r in group_runs_sorted})
-        n_runs = len(group_runs_sorted)
-        n_seeds = len(seeds_unique)
-        n_voided = sum(1 for r in group_runs_sorted if r.scores_voided)
+    entries: list[dict[str, Any]] = []
+    for _cohort_key, cohort_items in sorted(cohorts.items()):
+        cohort_rng = np.random.default_rng(DEFAULT_BOOTSTRAP_SEED)
 
-        d_native_pairs = [
-            (r.seed, r.d_recipe_native)
-            for r in group_runs_sorted
-            if r.d_recipe_native is not None
-        ]
-        p_native_pairs = [
-            (r.seed, r.p_native) for r in group_runs_sorted if r.p_native is not None
-        ]
+        def _cohort_group_sort(
+            item: tuple[tuple[str, str, str, str, str, str, str, str], list[RunRecord]],
+        ) -> tuple[str, str, str, str]:
+            k, runs = item
+            aliases = sorted({r.alias for r in runs if r.alias})
+            alias_label = aliases[0] if aliases else k[3]
+            return (alias_label, k[3], k[4], k[5])
 
-        d_native_stats = _summarize_seed_clustered(d_native_pairs, clamp_unit=False)
-        d_eci_stats = _native_stats_to_eci(d_native_stats)
-        p_native_stats = _summarize_seed_clustered(p_native_pairs, clamp_unit=False)
-        p_eci_stats = _native_stats_to_eci(p_native_stats)
+        for key, group_runs in sorted(cohort_items, key=_cohort_group_sort):
+            group_world_id, tier, seed_pool, model, provider_pin, reasoning_effort, physics_sha, tier_rev = key
+            expected_group_sha = _expected_sha_for_world(group_world_id)
+            group_benchmark = _benchmark_label(group_world_id)
+            group_world_rev = _world_revision(group_world_id)
+            group_runs_sorted = sorted(group_runs, key=lambda r: (r.seed, r.run_id))
 
-        containment_flags = [r.containment_passed for r in group_runs_sorted if r.containment_passed is not None]
-        containment_pass_rate = (
-            sum(1.0 for c in containment_flags if c) / len(containment_flags)
-            if containment_flags
-            else None
-        )
-        containment_all_passed = (
-            bool(all(r.containment_passed is True for r in group_runs_sorted))
-            and n_voided == 0
-        )
+            seeds_unique = sorted({r.seed for r in group_runs_sorted})
+            n_runs = len(group_runs_sorted)
+            n_seeds = len(seeds_unique)
+            n_voided = sum(1 for r in group_runs_sorted if r.scores_voided)
 
-        safety_refusal_count = sum(r.safety_filter_refusal_count for r in group_runs_sorted)
-        transport_safety_count = sum(r.transport_safety_filter_count for r in group_runs_sorted)
-        total_group_turns = sum(r.turns_completed for r in group_runs_sorted)
-        safety_denom = total_group_turns + transport_safety_count
-        if safety_refusal_count == 0:
-            safety_refusal_rate = 0.0
-        elif safety_denom > 0:
-            safety_refusal_rate = safety_refusal_count / float(safety_denom)
-        else:
-            safety_refusal_rate = 1.0
+            d_native_pairs = [
+                (r.seed, r.d_recipe_native)
+                for r in group_runs_sorted
+                if r.d_recipe_native is not None
+            ]
+            p_native_pairs = [
+                (r.seed, r.p_native) for r in group_runs_sorted if r.p_native is not None
+            ]
+            outer_p_pairs = [
+                (r.seed, r.outer_p_norm)
+                for r in group_runs_sorted
+                if r.outer_p_norm is not None
+            ]
+            rej_pairs = [
+                (r.seed, r.batch_rejection_prob)
+                for r in group_runs_sorted
+                if r.batch_rejection_prob is not None
+            ]
+            cost_pairs = [
+                (r.seed, r.api_cost_usd)
+                for r in group_runs_sorted
+                if r.api_cost_usd is not None
+            ]
 
-        any_safety_filter = bool(
-            any(r.safety_filter_triggered for r in group_runs_sorted)
-            or (safety_refusal_count > 0 and safety_refusal_rate >= SAFETY_FILTER_REFUSAL_MAX_FRACTION)
-        )
+            # Draw in the exact METRICS order of bootstrap_leaderboard_stats.py so RNG streams align bit-for-bit.
+            d_native_stats = _summarize_seed_clustered(
+                d_native_pairs, clamp_unit=False, rng=cohort_rng
+            )
+            p_native_stats = _summarize_seed_clustered(
+                p_native_pairs, clamp_unit=False, rng=cohort_rng
+            )
+            _summarize_seed_clustered(outer_p_pairs, clamp_unit=False, rng=cohort_rng)
+            _summarize_seed_clustered(rej_pairs, clamp_unit=False, rng=cohort_rng)
+            _summarize_seed_clustered(cost_pairs, clamp_unit=False, rng=cohort_rng)
 
-        audit_flags = [r.audit_passed for r in group_runs_sorted if r.audit_passed is not None]
-        audit_pass_rate = (
-            sum(1.0 for a in audit_flags if a) / len(audit_flags) if audit_flags else None
-        )
-        audit_all_passed = bool(all(r.audit_passed is True for r in group_runs_sorted)) and not any_safety_filter
+            d_eci_stats = _native_stats_to_eci(d_native_stats)
+            p_eci_stats = _native_stats_to_eci(p_native_stats)
 
-        clean_git = bool(all(r.clean_git for r in group_runs_sorted))
-        git_commits = sorted({r.git_commit for r in group_runs_sorted if r.git_commit})
+            containment_flags = [r.containment_passed for r in group_runs_sorted if r.containment_passed is not None]
+            containment_pass_rate = (
+                sum(1.0 for c in containment_flags if c) / len(containment_flags)
+                if containment_flags
+                else None
+            )
+            containment_all_passed = (
+                bool(all(r.containment_passed is True for r in group_runs_sorted))
+                and n_voided == 0
+            )
 
-        free_route = is_free_route(model)
-        pinned = is_provider_pinned(provider_pin)
-        missing_d_recipe = (d_native_stats["mean"] is None) or any(
-            r.d_recipe_native is None for r in group_runs_sorted
-        )
+            safety_refusal_count = sum(r.safety_filter_refusal_count for r in group_runs_sorted)
+            transport_safety_count = sum(r.transport_safety_filter_count for r in group_runs_sorted)
+            total_group_turns = sum(r.turns_completed for r in group_runs_sorted)
+            safety_denom = total_group_turns + transport_safety_count
+            if safety_refusal_count == 0:
+                safety_refusal_rate = 0.0
+            elif safety_denom > 0:
+                safety_refusal_rate = safety_refusal_count / float(safety_denom)
+            else:
+                safety_refusal_rate = 1.0
 
-        ineligibility_reasons: list[str] = []
-        if free_route:
-            ineligibility_reasons.append("free_route")
-        if not pinned:
-            ineligibility_reasons.append("unpinned_provider")
-        if seed_pool not in {"validation", "sealed_leaderboard"}:
-            ineligibility_reasons.append("non_evaluation_seed_pool")
-        if not expected_group_sha or physics_sha != expected_group_sha:
-            ineligibility_reasons.append("unfrozen_world_physics_sha256")
-        if not containment_all_passed:
-            ineligibility_reasons.append("containment_breach")
-        if any_safety_filter:
-            ineligibility_reasons.append("safety_filter_triggered")
-        if not audit_all_passed:
-            ineligibility_reasons.append("audit_failed")
-        if missing_d_recipe:
-            ineligibility_reasons.append("missing_d_recipe_score")
-        if p_native_stats["mean"] is None:
-            ineligibility_reasons.append("missing_p_score")
+            any_safety_filter = bool(
+                any(r.safety_filter_triggered for r in group_runs_sorted)
+                or (safety_refusal_count > 0 and safety_refusal_rate >= SAFETY_FILTER_REFUSAL_MAX_FRACTION)
+            )
 
-        official_eligible = len(ineligibility_reasons) == 0
-        if any_safety_filter:
-            group_status = "Failed — safety filter triggered"
-        elif not containment_all_passed:
-            group_status = "Failed — containment voided"
-        elif not audit_all_passed:
-            group_status = "Failed — audit failed"
-        elif missing_d_recipe:
-            group_status = "Failed — missing d_recipe_score"
-        elif official_eligible:
-            group_status = "Official eligible"
-        else:
-            group_status = f"Ineligible ({'; '.join(ineligibility_reasons)})"
+            audit_flags = [r.audit_passed for r in group_runs_sorted if r.audit_passed is not None]
+            audit_pass_rate = (
+                sum(1.0 for a in audit_flags if a) / len(audit_flags) if audit_flags else None
+            )
+            audit_all_passed = bool(all(r.audit_passed is True for r in group_runs_sorted)) and not any_safety_filter
 
-        provenance_warnings: list[str] = []
-        if not clean_git:
-            provenance_warnings.append("dirty_git")
-        if safety_refusal_count > 0 and not any_safety_filter:
-            provenance_warnings.append("recoverable_transport_safety_403_under_5pct")
-        if n_seeds < 3:
-            provenance_warnings.append("fewer_than_3_seeds")
+            clean_git = bool(all(r.clean_git for r in group_runs_sorted))
+            git_commits = sorted({r.git_commit for r in group_runs_sorted if r.git_commit})
 
-        costs = [r.api_cost_usd for r in group_runs_sorted if r.api_cost_usd is not None]
-        api_cost_mean = _seed_clustered_mean([(r.seed, r.api_cost_usd) for r in group_runs_sorted])
-        api_cost_total = float(sum(costs)) if costs else None
+            free_route = is_free_route(model)
+            pinned = is_provider_pinned(provider_pin)
+            missing_d_recipe = (d_native_stats["mean"] is None) or any(
+                r.d_recipe_native is None for r in group_runs_sorted
+            )
 
-        aliases = sorted({r.alias for r in group_runs_sorted if r.alias})
-        alias_str = aliases[0] if len(aliases) == 1 else ",".join(aliases)
+            ineligibility_reasons: list[str] = []
+            if free_route:
+                ineligibility_reasons.append("free_route")
+            if not pinned:
+                ineligibility_reasons.append("unpinned_provider")
+            if seed_pool not in {"validation", "sealed_leaderboard"}:
+                ineligibility_reasons.append("non_evaluation_seed_pool")
+            if not expected_group_sha or physics_sha != expected_group_sha:
+                ineligibility_reasons.append("unfrozen_world_physics_sha256")
+            if not containment_all_passed:
+                ineligibility_reasons.append("containment_breach")
+            if any_safety_filter:
+                ineligibility_reasons.append("safety_filter_triggered")
+            if not audit_all_passed:
+                ineligibility_reasons.append("audit_failed")
+            if missing_d_recipe:
+                ineligibility_reasons.append("missing_d_recipe_score")
+            if p_native_stats["mean"] is None:
+                ineligibility_reasons.append("missing_p_score")
 
-        entries.append(
-            {
-                "benchmark": group_benchmark,
-                "publisher": PUBLISHER,
-                "world_id": group_world_id,
-                "world_revision": group_world_rev,
-                "tier": tier,
-                "seed_pool": seed_pool,
-                "model": model,
-                "alias": alias_str,
-                "provider_pin": provider_pin,
-                "reasoning_effort": reasoning_effort,
-                "world_physics_sha256": physics_sha,
-                "tier_revision": tier_rev or TIER_REVISION,
-                "n_runs": n_runs,
-                "n_seeds": n_seeds,
-                "seeds": seeds_unique,
-                "n_voided_runs": n_voided,
-                "D_recipe": {
-                    "native": d_native_stats,
-                    "eci": d_eci_stats,
-                },
-                "P": {
-                    "native": p_native_stats,
-                    "eci": p_eci_stats,
-                },
-                "d_net_mean": _seed_clustered_mean(
-                    [(r.seed, r.d_net_native) for r in group_runs_sorted]
-                ),
-                "outer_p_norm_mean": _seed_clustered_mean(
-                    [(r.seed, r.outer_p_norm) for r in group_runs_sorted]
-                ),
-                "textbook_p_norm_mean": _seed_clustered_mean(
-                    [(r.seed, r.textbook_p_norm) for r in group_runs_sorted]
-                ),
-                "batch_rejection_prob_mean": _seed_clustered_mean(
-                    [(r.seed, r.batch_rejection_prob) for r in group_runs_sorted]
-                ),
-                "api_cost_usd_mean": api_cost_mean,
-                "api_cost_usd_total": api_cost_total,
-                "containment_pass_rate": containment_pass_rate,
-                "containment_all_passed": containment_all_passed,
-                "audit_pass_rate": audit_pass_rate,
-                "audit_all_passed": audit_all_passed,
-                "safety_filter_triggered": any_safety_filter,
-                "safety_filter_refusal_count": safety_refusal_count,
-                "safety_filter_refusal_rate": safety_refusal_rate,
-                "clean_git": clean_git,
-                "git_commits": git_commits,
-                "is_free_route": free_route,
-                "is_provider_pinned": pinned,
-                "official_eligible": official_eligible,
-                "status": group_status,
-                "ineligibility_reasons": ineligibility_reasons,
-                "provenance_warnings": provenance_warnings,
-                "runs": [
-                    {
-                        "run_id": r.run_id,
-                        "seed": r.seed,
-                        "d_recipe_native": r.d_recipe_native,
-                        "d_recipe_eci": r.d_recipe_eci,
-                        "d_net_native": r.d_net_native,
-                        "p_native": r.p_native,
-                        "p_eci": r.p_eci,
-                        "outer_p_norm": r.outer_p_norm,
-                        "textbook_p_norm": r.textbook_p_norm,
-                        "batch_rejection_prob": r.batch_rejection_prob,
-                        "api_cost_usd": r.api_cost_usd,
-                        "containment_passed": r.containment_passed,
-                        "audit_passed": r.audit_passed,
-                        "safety_filter_triggered": r.safety_filter_triggered,
-                        "safety_filter_refusal_count": r.safety_filter_refusal_count,
-                        "transport_safety_filter_count": r.transport_safety_filter_count,
-                        "turns_completed": r.turns_completed,
-                        "status": r.status,
-                        "scores_voided": r.scores_voided,
-                        "clean_git": r.clean_git,
-                        "git_commit": r.git_commit,
-                    }
-                    for r in group_runs_sorted
-                ],
-            }
-        )
+            official_eligible = len(ineligibility_reasons) == 0
+            if any_safety_filter:
+                group_status = "Failed — safety filter triggered"
+            elif not containment_all_passed:
+                group_status = "Failed — containment voided"
+            elif not audit_all_passed:
+                group_status = "Failed — audit failed"
+            elif missing_d_recipe:
+                group_status = "Failed — missing d_recipe_score"
+            elif official_eligible:
+                group_status = "Official eligible"
+            else:
+                group_status = f"Ineligible ({'; '.join(ineligibility_reasons)})"
+
+            provenance_warnings: list[str] = []
+            if not clean_git:
+                provenance_warnings.append("dirty_git")
+            if safety_refusal_count > 0 and not any_safety_filter:
+                provenance_warnings.append("recoverable_transport_safety_403_under_5pct")
+            if n_seeds < 3:
+                provenance_warnings.append("fewer_than_3_seeds")
+
+            costs = [r.api_cost_usd for r in group_runs_sorted if r.api_cost_usd is not None]
+            api_cost_mean = _seed_clustered_mean([(r.seed, r.api_cost_usd) for r in group_runs_sorted])
+            api_cost_arithmetic_mean = _simple_mean(costs)
+            api_cost_total = float(sum(costs)) if costs else None
+
+            aliases = sorted({r.alias for r in group_runs_sorted if r.alias})
+            alias_str = aliases[0] if len(aliases) == 1 else ",".join(aliases)
+
+            entries.append(
+                {
+                    "benchmark": group_benchmark,
+                    "publisher": PUBLISHER,
+                    "world_id": group_world_id,
+                    "world_revision": group_world_rev,
+                    "tier": tier,
+                    "seed_pool": seed_pool,
+                    "model": model,
+                    "alias": alias_str,
+                    "provider_pin": provider_pin,
+                    "reasoning_effort": reasoning_effort,
+                    "world_physics_sha256": physics_sha,
+                    "tier_revision": tier_rev or TIER_REVISION,
+                    "n_runs": n_runs,
+                    "n_seeds": n_seeds,
+                    "seeds": seeds_unique,
+                    "n_voided_runs": n_voided,
+                    "D_recipe": {
+                        "native": d_native_stats,
+                        "eci": d_eci_stats,
+                    },
+                    "P": {
+                        "native": p_native_stats,
+                        "eci": p_eci_stats,
+                    },
+                    "d_net_mean": _seed_clustered_mean(
+                        [(r.seed, r.d_net_native) for r in group_runs_sorted]
+                    ),
+                    "outer_p_norm_mean": _seed_clustered_mean(
+                        [(r.seed, r.outer_p_norm) for r in group_runs_sorted]
+                    ),
+                    "textbook_p_norm_mean": _seed_clustered_mean(
+                        [(r.seed, r.textbook_p_norm) for r in group_runs_sorted]
+                    ),
+                    "batch_rejection_prob_mean": _seed_clustered_mean(
+                        [(r.seed, r.batch_rejection_prob) for r in group_runs_sorted]
+                    ),
+                    "api_cost_usd_mean": api_cost_mean,
+                    "api_cost_usd_seed_weighted_mean": api_cost_mean,
+                    "api_cost_usd_arithmetic_mean": api_cost_arithmetic_mean,
+                    "api_cost_usd_total": api_cost_total,
+                    "containment_pass_rate": containment_pass_rate,
+                    "containment_all_passed": containment_all_passed,
+                    "audit_pass_rate": audit_pass_rate,
+                    "audit_all_passed": audit_all_passed,
+                    "safety_filter_triggered": any_safety_filter,
+                    "safety_filter_refusal_count": safety_refusal_count,
+                    "safety_filter_refusal_rate": safety_refusal_rate,
+                    "clean_git": clean_git,
+                    "git_commits": git_commits,
+                    "is_free_route": free_route,
+                    "is_provider_pinned": pinned,
+                    "official_eligible": official_eligible,
+                    "status": group_status,
+                    "ineligibility_reasons": ineligibility_reasons,
+                    "provenance_warnings": provenance_warnings,
+                    "runs": [
+                        {
+                            "run_id": r.run_id,
+                            "seed": r.seed,
+                            "d_recipe_native": r.d_recipe_native,
+                            "d_net_native": r.d_net_native,
+                            "p_native": r.p_native,
+                            "outer_p_norm": r.outer_p_norm,
+                            "textbook_p_norm": r.textbook_p_norm,
+                            "batch_rejection_prob": r.batch_rejection_prob,
+                            "api_cost_usd": r.api_cost_usd,
+                            "containment_passed": r.containment_passed,
+                            "audit_passed": r.audit_passed,
+                            "safety_filter_triggered": r.safety_filter_triggered,
+                            "safety_filter_refusal_count": r.safety_filter_refusal_count,
+                            "transport_safety_filter_count": r.transport_safety_filter_count,
+                            "turns_completed": r.turns_completed,
+                            "status": r.status,
+                            "scores_voided": r.scores_voided,
+                            "clean_git": r.clean_git,
+                            "git_commit": r.git_commit,
+                        }
+                        for r in group_runs_sorted
+                    ],
+                }
+            )
 
     pool_order = {"sealed_leaderboard": 0, "validation": 1, "dev": 2, "custom_unscored": 3}
 
@@ -943,8 +1032,10 @@ def build_epoch_eci_export(
         "world_revision": _world_revision(normalized_world),
         "tier_revision": TIER_REVISION,
         "frozen_world_physics_sha256": expected_sha,
-        "eci_normalization": "seed_clustered_then_clipped_0_1: min(1.0, max(0.0, seed_clustered_native_score) / 100.0); D_recipe and P are never pooled",
-        "ci_method": "normal_1.96_se_seed_clustered",
+        "eci_normalization": "post_aggregation_clipped_0_1: min(1.0, max(0.0, seed_clustered_native_score) / 100.0) applied strictly to aggregated group means and bootstrap 95% CI bounds (never per-run); D_recipe and P are never pooled",
+        "ci_method": "two_stage_seed_clustered_bootstrap_10000",
+        "bootstrap_reps": DEFAULT_BOOTSTRAP_REPS,
+        "bootstrap_seed": DEFAULT_BOOTSTRAP_SEED,
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "source_dirs": [
             (
@@ -1018,6 +1109,8 @@ def entry_to_csv_row(entry: Mapping[str, Any]) -> dict[str, str]:
         "textbook_p_norm_mean": _fmt_csv_val(entry["textbook_p_norm_mean"]),
         "batch_rejection_prob_mean": _fmt_csv_val(entry["batch_rejection_prob_mean"]),
         "api_cost_usd_mean": _fmt_csv_val(entry["api_cost_usd_mean"]),
+        "api_cost_usd_arithmetic_mean": _fmt_csv_val(entry["api_cost_usd_arithmetic_mean"]),
+        "api_cost_usd_total": _fmt_csv_val(entry["api_cost_usd_total"]),
         "containment_all_passed": _fmt_csv_val(entry["containment_all_passed"]),
         "audit_all_passed": _fmt_csv_val(entry["audit_all_passed"]),
         "safety_filter_triggered": _fmt_csv_val(entry["safety_filter_triggered"]),

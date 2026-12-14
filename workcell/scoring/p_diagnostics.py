@@ -51,6 +51,9 @@ def compute_prediction_tail_diagnostics(
     extra_env: Mapping[str, str] | None = None,
     require_non_negative: bool = True,
     use_cross_fit_oracle: bool = True,
+    workstation: Any = None,
+    isolation: str = "auto",
+    container_image: str | None = None,
 ) -> dict[str, Any]:
     """Compute non-breaking tail-blowup and unclipped ``P`` diagnostics across sealed cases."""
     from .multi_horizon_p import (
@@ -140,6 +143,9 @@ def compute_prediction_tail_diagnostics(
             air_gapped=air_gapped,
             extra_env=extra_env,
             non_negative_by_target=non_negative_by_target,
+            workstation=workstation,
+            isolation=isolation,
+            container_image=container_image,
         )
 
     marg = (

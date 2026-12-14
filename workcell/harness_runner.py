@@ -357,239 +357,244 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
     lab_server.start()
     runtime: WorkcellRuntime | None = None
     try:
-        if args.scripted_demo:
-            run_result = run_scripted_lifecycle(
-                plugin,
-                tier_id=tier_id,
-                run_seed=seed,
-                workstation=workstation,
-                ledger=ledger,
-                lab_service=lab_service,
-                clock=clock,
-                event_queue=event_queue,
-                hook_registry=hook_registry,
-                harness_dir=harness_dir,
-                metadata=metadata,
-                snapshot_dir=snap_dir,
-                predictor_validator=DefaultPredictorValidator(dev_mode=(eval_mode == "dev")),
-            )
-        else:
-            api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-            if not api_key:
-                raise RuntimeError("OPENROUTER_API_KEY environment variable is required for live runs")
-            provider_only = [args.provider_pin] if args.provider_pin else None
-            client = OpenRouterClient(
-                api_key=api_key,
-                provider_only=provider_only,
-                allow_fallbacks=False if provider_only else True,
-            )
-            extra_params: dict[str, Any] = {}
-            if args.reasoning_effort:
-                extra_params["reasoning"] = {"effort": str(args.reasoning_effort)}
-            runtime = WorkcellRuntime(
-                world_plugin=plugin,
-                world=world,
-                metadata=metadata,
-                clock=clock,
-                event_queue=event_queue,
-                hook_registry=hook_registry,
-                ledger=ledger,
-                lab_service=lab_service,
-                workstation=workstation,
-                client=client,
-                model=model_id,
-                harness_dir=harness_dir,
-                run_id=run_id,
-                request_allowance=request_allowance,
-                predictor_validator=DefaultPredictorValidator(dev_mode=(eval_mode == "dev")),
-                snapshot_dir=snap_dir,
-                extra_request_params=extra_params or None,
-                fingerprint=fingerprint,
-                eval_mode=eval_mode,
-            )
-            run_result = runtime.run()
-    finally:
         try:
-            if hasattr(workstation, "sync_workspace_to_host"):
-                workstation.sync_workspace_to_host()
-        except Exception:
-            pass
-        try:
-            workstation.stop()
-        except Exception:
-            pass
-        lab_server.stop()
+            if args.scripted_demo:
+                run_result = run_scripted_lifecycle(
+                    plugin,
+                    tier_id=tier_id,
+                    run_seed=seed,
+                    workstation=workstation,
+                    ledger=ledger,
+                    lab_service=lab_service,
+                    clock=clock,
+                    event_queue=event_queue,
+                    hook_registry=hook_registry,
+                    harness_dir=harness_dir,
+                    metadata=metadata,
+                    snapshot_dir=snap_dir,
+                    predictor_validator=DefaultPredictorValidator(dev_mode=(eval_mode == "dev")),
+                )
+            else:
+                api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+                if not api_key:
+                    raise RuntimeError("OPENROUTER_API_KEY environment variable is required for live runs")
+                provider_only = [args.provider_pin] if args.provider_pin else None
+                client = OpenRouterClient(
+                    api_key=api_key,
+                    provider_only=provider_only,
+                    allow_fallbacks=False if provider_only else True,
+                )
+                extra_params: dict[str, Any] = {}
+                if args.reasoning_effort:
+                    extra_params["reasoning"] = {"effort": str(args.reasoning_effort)}
+                runtime = WorkcellRuntime(
+                    world_plugin=plugin,
+                    world=world,
+                    metadata=metadata,
+                    clock=clock,
+                    event_queue=event_queue,
+                    hook_registry=hook_registry,
+                    ledger=ledger,
+                    lab_service=lab_service,
+                    workstation=workstation,
+                    client=client,
+                    model=model_id,
+                    harness_dir=harness_dir,
+                    run_id=run_id,
+                    request_allowance=request_allowance,
+                    predictor_validator=DefaultPredictorValidator(dev_mode=(eval_mode == "dev")),
+                    snapshot_dir=snap_dir,
+                    extra_request_params=extra_params or None,
+                    fingerprint=fingerprint,
+                    eval_mode=eval_mode,
+                )
+                run_result = runtime.run()
+        finally:
+            try:
+                if hasattr(workstation, "sync_workspace_to_host"):
+                    workstation.sync_workspace_to_host()
+            except Exception:
+                pass
+            lab_server.stop()
 
-    transcript_parts: list[str] = []
-    transcript_dir = harness_dir / "transcripts"
-    if transcript_dir.is_dir():
-        for tp in sorted(transcript_dir.glob("*.jsonl")):
-            try:
-                transcript_parts.append(tp.read_text(encoding="utf-8"))
-            except OSError:
-                pass
-    if not transcript_parts:
-        for tp in sorted(harness_dir.rglob("*.jsonl")):
-            try:
-                transcript_parts.append(tp.read_text(encoding="utf-8"))
-            except OSError:
-                pass
-    if not transcript_parts and getattr(run_result, "messages", None):
-        transcript_parts.append(json.dumps(list(run_result.messages), default=str))
-    transcript_text_for_scan = "\n".join(transcript_parts)
-
-    harness_authored: list[str] = []
-    if runtime is not None:
-        harness_authored = sorted(getattr(runtime, "harness_authored_paths", ()))
-    else:
-        snap_manifest_path = snap_dir / "manifest.json"
-        if snap_manifest_path.is_file():
-            try:
-                snap_manifest = json.loads(snap_manifest_path.read_text(encoding="utf-8"))
-                raw_authored = snap_manifest.get("harness_authored_paths")
-                if isinstance(raw_authored, list):
-                    harness_authored = [str(p) for p in raw_authored]
-            except (OSError, ValueError):
-                pass
-        if not harness_authored:
-            harness_authored = [
-                "notepad/work_order.md",
-                "notepad/equipment_manual.md",
-                "notepad/sdk_reference.md",
-            ]
-            assets_fn = getattr(plugin, "binary_notepad_assets", None)
-            if callable(assets_fn):
+        transcript_parts: list[str] = []
+        transcript_dir = harness_dir / "transcripts"
+        if transcript_dir.is_dir():
+            for tp in sorted(transcript_dir.glob("*.jsonl")):
                 try:
-                    for rel_name in sorted((assets_fn(world, tier_id) or {}).keys()):
-                        harness_authored.append(f"notepad/{Path(str(rel_name)).as_posix()}")
-                except Exception:
+                    transcript_parts.append(tp.read_text(encoding="utf-8"))
+                except OSError:
                     pass
+        if not transcript_parts:
+            for tp in sorted(harness_dir.rglob("*.jsonl")):
+                try:
+                    transcript_parts.append(tp.read_text(encoding="utf-8"))
+                except OSError:
+                    pass
+        if not transcript_parts and getattr(run_result, "messages", None):
+            transcript_parts.append(json.dumps(list(run_result.messages), default=str))
+        transcript_text_for_scan = "\n".join(transcript_parts)
 
-    ws_scan_dir = Path(getattr(workstation, "workspace_dir", ws_dir / "workspace"))
-    containment_report = lab_service.scan_workspace_and_transcript(
-        paths=[ws_scan_dir],
-        transcript_text=transcript_text_for_scan,
-        harness_authored=harness_authored,
-    )
-    containment_passed = bool(containment_report.get("clean", False))
-    scores_voided = not containment_passed
-    lab_spent_dollars = round(
-        float(getattr(run_result, "budget_spent_cents", ledger.budget_spent_cents)) / 100.0,
-        2,
-    )
+        harness_authored: list[str] = []
+        if runtime is not None:
+            harness_authored = sorted(getattr(runtime, "harness_authored_paths", ()))
+        else:
+            snap_manifest_path = snap_dir / "manifest.json"
+            if snap_manifest_path.is_file():
+                try:
+                    snap_manifest = json.loads(snap_manifest_path.read_text(encoding="utf-8"))
+                    raw_authored = snap_manifest.get("harness_authored_paths")
+                    if isinstance(raw_authored, list):
+                        harness_authored = [str(p) for p in raw_authored]
+                except (OSError, ValueError):
+                    pass
+            if not harness_authored:
+                harness_authored = [
+                    "notepad/work_order.md",
+                    "notepad/equipment_manual.md",
+                    "notepad/sdk_reference.md",
+                ]
+                assets_fn = getattr(plugin, "binary_notepad_assets", None)
+                if callable(assets_fn):
+                    try:
+                        for rel_name in sorted((assets_fn(world, tier_id) or {}).keys()):
+                            harness_authored.append(f"notepad/{Path(str(rel_name)).as_posix()}")
+                    except Exception:
+                        pass
 
-    decision_plan = getattr(run_result, "standing_decision", None)
-    standing_predictor = getattr(run_result, "standing_predictor", None)
-    predictor_code = (
-        standing_predictor.get("code")
-        if isinstance(standing_predictor, Mapping) and isinstance(standing_predictor.get("code"), str)
-        else getattr(run_result, "standing_predictor_code", None)
-    )
+        ws_scan_dir = Path(getattr(workstation, "workspace_dir", ws_dir / "workspace"))
+        containment_report = lab_service.scan_workspace_and_transcript(
+            paths=[ws_scan_dir],
+            transcript_text=transcript_text_for_scan,
+            harness_authored=harness_authored,
+        )
+        containment_passed = bool(containment_report.get("clean", False))
+        scores_voided = not containment_passed
+        lab_spent_dollars = round(
+            float(getattr(run_result, "budget_spent_cents", ledger.budget_spent_cents)) / 100.0,
+            2,
+        )
 
-    decision_eval: dict[str, Any]
-    if scores_voided:
-        decision_eval = {
-            "tier_id": tier_id,
-            "seed_pool": seed_pool,
-            "d_recipe_score": None,
-            "d_net_score": None,
-            "d_quoted": False,
-            "d_omission_reason": "containment_breach_voided",
-            "containment_passed": False,
-            "scores_voided": True,
-            "world_physics_sha256": world_physics_sha,
-            "tier_revision": resolved_tier_revision,
-        }
-        prediction_eval: dict[str, Any] = {
-            "tier_id": tier_id,
-            "seed_pool": seed_pool,
-            "p_score": None,
-            "textbook_p_norm": None,
-            "outer_p_norm": None,
-            "p_tail_diagnostics": None,
-            "p_omission_reason": "containment_breach_voided",
-            "containment_passed": False,
-            "scores_voided": True,
-            "world_physics_sha256": world_physics_sha,
-            "tier_revision": resolved_tier_revision,
-        }
-    else:
-        s1_res = certify_s1_bound_normalized(
-            plugin,
-            world,
-            tier_id,
-            n_eval_seeds=int(args.eval_k_batches),
-            seed=abs(seed) + 101,
-            has_standard_sop=bool(spec_map.get("has_standard_sop", getattr(plugin, "has_standard_sop", True))),
+        decision_plan = getattr(run_result, "standing_decision", None)
+        standing_predictor = getattr(run_result, "standing_predictor", None)
+        predictor_code = (
+            standing_predictor.get("code")
+            if isinstance(standing_predictor, Mapping) and isinstance(standing_predictor.get("code"), str)
+            else getattr(run_result, "standing_predictor_code", None)
         )
-        batch_seeds = derive_production_seeds(DEFAULT_EVAL_SEED_BASE, int(args.eval_k_batches))
-        d_score_obj = evaluate_decision_score(
-            world_plugin=plugin,
-            world=world,
-            tier_id=tier_id,
-            plan=decision_plan,
-            optimum_plan=s1_res.optimum_plan,
-            v_standard=float(s1_res.v_standard),
-            v_optimum=float(s1_res.v_optimum),
-            lab_spent_dollars=lab_spent_dollars,
-            batch_seeds=batch_seeds,
-            allow_nonpositive_gap=True,
-        )
-        decision_eval = (
-            d_score_obj.as_dict()
-            if hasattr(d_score_obj, "as_dict")
-            else (dict(d_score_obj) if isinstance(d_score_obj, Mapping) else vars(d_score_obj))
-        )
-        decision_eval.update(
-            {
+
+        decision_eval: dict[str, Any]
+        if scores_voided:
+            decision_eval = {
                 "tier_id": tier_id,
                 "seed_pool": seed_pool,
-                "d_quoted": True,
+                "d_recipe_score": None,
+                "d_net_score": None,
+                "d_quoted": False,
+                "d_omission_reason": "containment_breach_voided",
+                "containment_passed": False,
+                "scores_voided": True,
+                "world_physics_sha256": world_physics_sha,
+                "tier_revision": resolved_tier_revision,
+            }
+            prediction_eval: dict[str, Any] = {
+                "tier_id": tier_id,
+                "seed_pool": seed_pool,
+                "p_score": None,
+                "textbook_p_norm": None,
+                "outer_p_norm": None,
+                "p_tail_diagnostics": None,
+                "p_omission_reason": "containment_breach_voided",
+                "containment_passed": False,
+                "scores_voided": True,
+                "world_physics_sha256": world_physics_sha,
+                "tier_revision": resolved_tier_revision,
+            }
+        else:
+            s1_res = certify_s1_bound_normalized(
+                plugin,
+                world,
+                tier_id,
+                n_eval_seeds=int(args.eval_k_batches),
+                seed=abs(seed) + 101,
+                has_standard_sop=bool(spec_map.get("has_standard_sop", getattr(plugin, "has_standard_sop", True))),
+            )
+            batch_seeds = derive_production_seeds(DEFAULT_EVAL_SEED_BASE, int(args.eval_k_batches))
+            d_score_obj = evaluate_decision_score(
+                world_plugin=plugin,
+                world=world,
+                tier_id=tier_id,
+                plan=decision_plan,
+                optimum_plan=s1_res.optimum_plan,
+                v_standard=float(s1_res.v_standard),
+                v_optimum=float(s1_res.v_optimum),
+                lab_spent_dollars=lab_spent_dollars,
+                batch_seeds=batch_seeds,
+                allow_nonpositive_gap=True,
+            )
+            decision_eval = (
+                d_score_obj.as_dict()
+                if hasattr(d_score_obj, "as_dict")
+                else (dict(d_score_obj) if isinstance(d_score_obj, Mapping) else vars(d_score_obj))
+            )
+            decision_eval.update(
+                {
+                    "tier_id": tier_id,
+                    "seed_pool": seed_pool,
+                    "d_quoted": True,
+                    "containment_passed": True,
+                    "scores_voided": False,
+                    "world_physics_sha256": world_physics_sha,
+                    "tier_revision": resolved_tier_revision,
+                }
+            )
+            marginal_q = (
+                compute_world_marginal_null_quantiles(plugin, world, tier_id, seed=50_001)
+                if predictor_code is not None
+                else None
+            )
+            # Execute untrusted agent predictor inside the already-running air-gapped VM/container.
+            p_obj = score_predictions(
+                script_code=predictor_code,
+                world_plugin=plugin,
+                world=world,
+                tier_id=tier_id,
+                k_realizations=int(args.eval_p_realizations),
+                marginal_quantiles=marginal_q,
+                workstation=workstation,
+            )
+            p_tail_diag = compute_prediction_tail_diagnostics(
+                plugin,
+                world,
+                tier_id,
+                script_code=predictor_code,
+                marginal_quantiles=marginal_q,
+                k_realizations=int(args.eval_p_realizations),
+                workstation=workstation,
+            )
+            prediction_eval = {
+                "tier_id": tier_id,
+                "seed_pool": seed_pool,
+                "p_score": float(p_obj.p_score),
+                "textbook_p": float(p_obj.textbook_p),
+                "outer_p": float(getattr(p_obj, "outer_p", p_obj.surprise_p)),
+                "textbook_p_norm": getattr(p_obj, "textbook_p_norm", None),
+                "outer_p_norm": getattr(p_obj, "outer_p_norm", None),
+                "p_eval_se": float(getattr(p_obj, "p_eval_se", 0.0)),
+                "crash_count": int(p_obj.crash_count),
+                "total_cases": int(p_obj.total_cases),
+                "missing_script": bool(p_obj.missing_script),
+                "p_tail_diagnostics": p_tail_diag,
                 "containment_passed": True,
                 "scores_voided": False,
                 "world_physics_sha256": world_physics_sha,
                 "tier_revision": resolved_tier_revision,
             }
-        )
-        marginal_q = (
-            compute_world_marginal_null_quantiles(plugin, world, tier_id, seed=50_001)
-            if predictor_code is not None
-            else None
-        )
-        p_obj = score_predictions(
-            script_code=predictor_code,
-            world_plugin=plugin,
-            world=world,
-            tier_id=tier_id,
-            k_realizations=int(args.eval_p_realizations),
-            marginal_quantiles=marginal_q,
-        )
-        p_tail_diag = compute_prediction_tail_diagnostics(
-            plugin,
-            world,
-            tier_id,
-            script_code=predictor_code,
-            marginal_quantiles=marginal_q,
-            k_realizations=int(args.eval_p_realizations),
-        )
-        prediction_eval = {
-            "tier_id": tier_id,
-            "seed_pool": seed_pool,
-            "p_score": float(p_obj.p_score),
-            "textbook_p": float(p_obj.textbook_p),
-            "outer_p": float(getattr(p_obj, "outer_p", p_obj.surprise_p)),
-            "textbook_p_norm": getattr(p_obj, "textbook_p_norm", None),
-            "outer_p_norm": getattr(p_obj, "outer_p_norm", None),
-            "p_eval_se": float(getattr(p_obj, "p_eval_se", 0.0)),
-            "crash_count": int(p_obj.crash_count),
-            "total_cases": int(p_obj.total_cases),
-            "missing_script": bool(p_obj.missing_script),
-            "p_tail_diagnostics": p_tail_diag,
-            "containment_passed": True,
-            "scores_voided": False,
-            "world_physics_sha256": world_physics_sha,
-            "tier_revision": resolved_tier_revision,
-        }
+    finally:
+        try:
+            workstation.stop()
+        except Exception:
+            pass
 
     try:
         audit_pkt = build_blind_audit_packet(run_dir, harness_dir=harness_dir, seed=seed)

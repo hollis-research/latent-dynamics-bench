@@ -1,96 +1,57 @@
-# Human Time-Horizon Elicitation Kit (`LDB v1 · Bioreactor`, rev 2)
+# Empirical Human Expert Baseline Kit (`LDB v1 · Bioreactor L3`)
 
-Coordinator guide for grounding **Latent Dynamics Bench v1 (`LDB v1 · Bioreactor`, rev 2, Levels 1–3)** in empirical human expert time horizons following the **METR Time Horizon** methodology (`research/HUMAN-TIME-HORIZON-PROTOCOL.md`).
+Coordinator guide for running the **preregistered RE-Bench-style empirical `L3` human expert pilot** defined in [`research/HUMAN-TIME-HORIZON-PROTOCOL.md`](../research/HUMAN-TIME-HORIZON-PROTOCOL.md).
 
-> **Scope & Seed Hygiene (Strict):** This kit covers **Levels 1–3** of frozen `Bioreactor rev 2` (`world_physics_sha256 = 1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`). All materials reflect **public `DEV_SEEDS` (`1001–1010`) visible artifacts only** (`work_order.md`, `equipment_manual.md`, `sdk_reference.md`). **Never** share hidden simulator equations, parameter draws, `VAL_SEEDS` (`3001–3020`), `SEALED_LEADERBOARD_SEEDS` (`7001–7010`), or AI model scores with participants prior to collecting Round 1 estimates.
+> **Protocol Note:** This kit executes **hands-on, timed human expert runs on sealed `L3` seeds** logging real **`D_recipe(t)`** and **`P(t)`** trajectories at **`2 h`, `4 h`, `8 h`, and `12 h`** of active engineering time — with **zero pre-anchored target scores** and **zero Zoom-survey / logistic `T_50` extrapolation**. (Legacy survey files `elicitation_questionnaire.md` and `analyze_human_horizon.py` remain archived in this folder only for historical provenance and are not used by the active empirical pilot.)
 
 ---
 
-## Kit Contents
+## 1. Study Summary & `$8,000` Starter-Grant Scope
 
-| File | Purpose | Audience |
+- **Cohort:** `n = 3–5` industrial bioprocess / MSAT engineers (`>= 3` years USP/DSP/MSAT fed-batch scale-up + Python/modeling fluency; personal time, zero employer IP).
+- **Task:** Frozen **`Bioreactor rev 2` Level 3** (`world_physics_sha256 = 1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`) on preregistered, hash-committed seeds from **`ACTIVE_SEALED_LEADERBOARD_SEEDS`** (strictly excluding retired public-trace seed **`7001`**).
+- **Substrate Parity:** Identical air-gapped Linux workstation, `$75,000` lab budget, `42`-day simulated calendar, `2` parallel `2 L` bench reactors, `0` pilots, weekday FIFO analytical queues (`28` HPLC / `24` wet-lab slots/business day), `MAX_QUEUED_ORDERS = 64`, and verbatim `work_order.md` / `equipment_manual.md` / `sdk_reference.md`. No external LLMs or internet egress permitted.
+- **Checkpoints:** Automated snapshots of standing `submit_decision` and `submit_predictor` at **`2 h`, `4 h`, `8 h`, and `12 h`** of real active working time, scored offline with the exact deterministic `K = 2,000` (`D_recipe`) and `N = 160` (`P`) evaluators.
+- **Budget (`$8,000` Starter-Grant Line Item):**
+  - `5` MSAT engineers × `12 h` @ `$110/h` = **`$6,600`**
+  - `5` warmup + debrief stipends (`45 min` each) = **`$400`**
+  - Screening & compliance admin = **`$500`**
+  - Isolated VM hosting & contingency = **`$500`**
+  - **Total = `$8,000`** (`$4,800` at minimum `n = 3`).
+
+---
+
+## 2. Recruitment & Vetting Checklist
+
+1. **Primary Channels:** LinkedIn warm outreach (USP / DSP / MSAT Engineers), Bits in Bio Slack, BTEC / NIBRT alumni networks; secondary: vetted PhD/MS fermentation consultants (avoid unvetted generalist crowd pools).
+2. **Mandatory Inclusion Gates (all 3 required):**
+   - `>= 3` years industrial fed-batch fermentation & bench-to-pilot/commercial scale-up tenure.
+   - Active Python (`numpy`/`scipy`) modeling or DoE scripting fluency.
+   - Verified identity + signed personal-time / zero-employer-IP / NDA agreement.
+3. **Two 60-Second Screening Sanity Checks:**
+   - *"In a 1,200 L E. coli fed-batch run where oxygen transfer hits the kLa ceiling post-induction, what happens to acetate, pH/base addition, and product quality — and what two levers do you adjust first?"*
+   - *"Why can an incoming yeast-extract/peptone lot pass a standard chemical CoA (amino-N, moisture, ash, endotoxin) yet still depress active holoenzyme titer at scale?"*
+
+---
+
+## 3. Blinding, Seed Hygiene & Execution SOP
+
+1. **Preregister Seed Assignments:** Before onboarding participants, hash-commit the `(participant_id, seed_id)` mapping drawn from `ACTIVE_SEALED_LEADERBOARD_SEEDS` (`{7004, 7007, 7009, 7014, 7016, 7027, 7030}` — never retired seed `7001`).
+2. **Strict Blinding (Zero Pre-Anchored Targets):** Never reveal AI model scores, reference solver (`S2`) scores, or any target score threshold before a participant finishes their `12 h` run.
+3. **Warmup (`30 min`, unscored):** Provision an isolated workstation on `DEV_SEED 1001` so the engineer can confirm shell/Python access, place a test order via the lab SDK, and run `validate_decision` and `validate_predictor`.
+4. **Scored `L3` Run (`12 h` active time across 2–3 sessions within 7 days):**
+   - Start/pause/resume the active-hours timer cleanly around breaks so real active engineering hours are logged accurately.
+   - Snapshot standing deliverables at **`2.0 h`, `4.0 h`, `8.0 h`, and `12.0 h`** (plus the neutral 3-step closing pass at `12.0 h`).
+   - Run post-campaign `GeneratorFingerprint` containment checks and deterministic offline scoring (`D_recipe`, `D_net`, `P`, `P_textbook`, `P_outer`, `batch_rejection_prob`) at every checkpoint.
+5. **Post-Scoring Debrief (`15 min`):** Collect ecological-validity and interface feedback strictly after final scoring; issue full honorarium within 48 hours regardless of score.
+
+---
+
+## 4. Directory Contents
+
+| File | Status | Purpose |
 |---|---|---|
-| [`README.md`](README.md) | Recruitment, screening, blinding, honorarium, and intake SOP | Study coordinator (Lead Researcher, Hollis Research) |
-| [`expert_briefing_packet.md`](expert_briefing_packet.md) | Self-contained description of Automated Development Suite 2, vessels, assays, and L1–L3 tasks | Participating experts |
-| [`elicitation_questionnaire.md`](elicitation_questionnaire.md) | Copy-paste survey capturing credentials, calibration anchors, decomposed `p10/p50/p90` hours, `D_recipe`/`P` anchors, and realism review | Participating experts |
-| [`analyze_human_horizon.py`](analyze_human_horizon.py) | Generates `responses_template.json`; computes geometric means, log-normal 95% CIs, ICC/IQR, and METR logistic `T_50`/`T_80` horizons | Study coordinator |
-
----
-
-## 1. Target Cohort & Recruitment Criteria
-
-- **Initial launch target:** `n = 3–5` industrial bioprocess / MSAT PhDs or engineers (expandable to `n = 10` for full Cooke-weighted + IDEA Round 2 consensus).
-- **Mandatory inclusion gates (reject if unmet):**
-  1. **Industrial bioprocess tenure:** `>= 3` years working in Upstream Process Development (USP), Downstream/Recovery (DSP), or Manufacturing Science & Technology (MSAT) with hands-on fed-batch fermentation and scale-up experience (microbial *E. coli*/yeast preferred; mammalian CHO accepted if experienced with `kLa`/mixing/thermal scale-up).
-  2. **Quantitative / modeling fluency:** Active use of Python, R, MATLAB, or JMP DoE, plus experience with mass-balance, kinetics/ODE modeling, or QbD design-space / PAR analysis.
-  3. **Compliance:** Participates strictly on personal time using zero proprietary employer data, recipes, or confidential process parameters.
-
-### Screening Rubric (`0–10` Points; Admit `>= 7` + Both Mandatory Gates)
-
-| Criterion | Scoring | Points |
-|---|---|---|
-| **Fed-Batch & Scale-Up Tenure** | `< 3 yrs` → reject; `3–5 yrs` (`2`), `5–8 yrs` (`3`), `8+ yrs` (`4`) | `0–4` |
-| **Quantitative & Scripting Fluency** | Zero scripting/modeling → reject; Python/R/JMP DoE (`1`), mechanistic ODE/mass-balance fitting (`2`), QbD PAR/Monte Carlo (`3`) | `0–3` |
-| **Tech-Transfer & Fault Exposure** | Bench (`2 L`) → pilot/cGMP (`>= 200 L`) transfer (`2`); probe drift, CoA-blind lot defects, or HCP/HMW troubleshooting (`+1`) | `0–3` |
-| **Compliance & Identity Check** | Verified LinkedIn/ORCID/resume + personal-time/zero-IP confirmation | `Pass/Fail` |
-
-### Channel-Specific Screening Checklist
-
-| Channel | Priority | Screening Actions |
-|---|---|---|
-| **LinkedIn Warm Outreach** (MSAT / Upstream PD / Bioprocess Eng.) | **Primary** | Verify >= 3 yrs industrial USP/MSAT title history (`2 L -> 200 L+`), send 90-word invite, ask 2 quick screening questions (below) before sending the packet. |
-| **Bits in Bio Slack / BTEC / NIBRT Alumni** | **Primary** | High signal-to-noise; confirm current or recent industrial fermentation role and quantitative modeling background. |
-| **Upwork / Kolabtree** (`Bioprocess` / `Fermentation` / `MSAT`) | **Secondary** | Filter for verified PhD/MS bioprocess consultants with documented fermentation scale-up portfolios. **Require** the 2 domain sanity checks before contract approval; reject generic data-science or pure academic wet-lab profiles with zero bioreactor scale-up history. |
-| **Prolific** | **Avoid / Last Resort Only** | Generalist crowd pools have high credential inflation for specialized MSAT roles. Only use if custom-screened via verified institutional/LinkedIn credentials **and** both domain sanity questions below are answered accurately in free text. |
-
-**Two 60-Second Domain Sanity Checks (use during screening):**
-1. *"In a 1,200 L E. coli fed-batch run where oxygen transfer hits the kLa ceiling post-induction, what happens to acetate, pH/base addition, and product quality — and what two levers do you adjust first?"*
-2. *"Why can an incoming yeast-extract/peptone lot pass a standard chemical CoA (total amino-N, moisture, ash, endotoxin) yet still depress active holoenzyme titer at scale?"*
-
----
-
-## 2. Honorarium Structure (`$150–$250` per Expert)
-
-| Tier | Deliverable | Estimated Time | Honorarium |
-|---|---|---|---|
-| **Option A — Async Elicitation + Short Debrief** | Read `expert_briefing_packet.md`, complete `elicitation_questionnaire.md` (all 5 subtasks × L1–L3 + calibration & realism sections), and join a 15-min clarification call if needed. | `45–60 min` | **`$150`** |
-| **Option B — Guided 60-Min Walkthrough + Async IDEA Round 2** | Live 60-min Zoom walkthrough following `research/HUMAN-TIME-HORIZON-PROTOCOL.md` + 10-min async Round 2 reconciliation after seeing anonymized group medians. | `70 min` | **`$200`** |
-| **Option C — Elicitation + Hands-On `DEV` VM Mini-Pilot** | Option A/B **plus** a timed 2.5–3.5 h hands-on calibration run on `DEV_SEEDS` (`1001` L1 / `1002` L2) to measure empirical $\alpha = \text{GM}(T_{\text{actual}}) / \text{GM}(T_{\text{elicited}})$. | `3.5–4.5 h` total | **`$250`** *(or `$150` + `$200` separate milestone)* |
-
-- **Payout trigger:** Issue payment within 48 hours of receiving a complete, internally consistent questionnaire (`p10 <= p50 <= p90` across all fields, non-empty rationales).
-- **Records:** Log expert ID (`E01`, `E02`, ...), screening score, payout tier, and W-9/invoice receipt in a private coordinator spreadsheet **outside** the public repository.
-
----
-
-## 3. Blinding & Anti-Anchoring Rules
-
-1. **No AI score leakage:** Never mention how frontier LLMs score on `L1`–`L3` or what the harness shift-hour limits (`10 h / 12 h / 14 h`) imply about difficulty before the expert submits Round 1.
-2. **Independent Round 1 responses:** Do not let participants confer or view other experts' numbers prior to submitting Round 1.
-3. **Strict separation of active vs. calendar time:** Remind every expert upfront that Automated Development Suite 2 uses a **fast-clock lab** — vessel runs, CIP/SIP, and analytical turnarounds advance instantaneously while waiting. Estimate **active engineering work-hours** separately from **real-world wet-lab calendar weeks**.
-4. **Withheld calibration anchors:** Do not reveal industry reference ranges for the two Cooke calibration anchors (`6–12 mo` for QbD PC DoE; `9–15 mo` for `2 L -> 1–2 kL` cGMP tech transfer) until after the expert submits their completed form.
-5. **Anonymization:** Assign sequential IDs (`E01`–`E05`) before importing responses into JSON/CSV; store identifying contact info only in your private payout tracker.
-
----
-
-## 4. Data Intake & Analysis Workflow
-
-1. **Send packet:** Email or DM each screened expert two files:
-   - `human_baseline/expert_briefing_packet.md`
-   - `human_baseline/elicitation_questionnaire.md`
-2. **Quality-check returned form (2 min per expert):**
-   - Confirm `0 < p10 <= p50 <= p90` for every subtask and calibration field.
-   - Check that the sum of subtask `p50`s is roughly consistent with the expert's holistic `L1`–`L3` sanity check (flag discrepancies `> 40%` for a quick 5-min clarification).
-   - Confirm zero proprietary employer data appears in free-text comments.
-3. **Generate the JSON intake template:**
-   ```sh
-   uv run python human_baseline/analyze_human_horizon.py --generate-template human_baseline/responses_template.json
-   ```
-4. **Transcribe responses** into a study file (e.g. `human_baseline/responses_cohort1.json` or a tidy CSV with columns `expert_id,tier,subtask,p10,p50,p90`).
-5. **Run the METR horizon analysis** (optionally passing model `L1`–`L3` pass/score profiles to fit `T_50` and `T_80` effective time horizons):
-   ```sh
-   uv run python human_baseline/analyze_human_horizon.py \
-     human_baseline/responses_cohort1.json \
-     --model-scores '{"Model-A": {"L1": 0.90, "L2": 0.55, "L3": 0.15}}' \
-     --json-out human_baseline/horizon_summary.json
-   ```
-6. **Report transparently:** Publish both uncalibrated elicited bounds (`p10 / p50 / p90`, geometric mean + log-normal 95% CI, `ICC(2,1)`/`ICC(2,k)`, IQR) and, once the hands-on `DEV_SEEDS` mini-pilot completes, $\alpha$-calibrated horizons using the METR TH1.1 disclosure language in `research/HUMAN-TIME-HORIZON-PROTOCOL.md`.
+| [`README.md`](README.md) | **Active** | Coordinator SOP for the preregistered `n = 3–5` empirical `L3` human pilot (`$8,000` budget) |
+| [`expert_briefing_packet.md`](expert_briefing_packet.md) | **Active** | Participant-safe overview of Automated Development Suite 2 (`DEV_SEED` visible facts only; zero leaked parameters or sealed seeds) |
+| [`elicitation_questionnaire.md`](elicitation_questionnaire.md) | *Archived (legacy)* | Retired survey draft retained only for provenance; not used in the active empirical pilot |
+| [`analyze_human_horizon.py`](analyze_human_horizon.py) | *Archived (legacy)* | Legacy survey analysis script retained for backward test compatibility; not used for `T_50` extrapolation |

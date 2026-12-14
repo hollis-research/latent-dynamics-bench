@@ -11,10 +11,17 @@ TIER_REVISION: str = "LDB-v2.0"
 DEV_SEEDS: frozenset[int] = frozenset({*range(1001, 1011), 2027})
 VAL_SEEDS: frozenset[int] = frozenset(range(3001, 3021))
 SEALED_LEADERBOARD_SEEDS: frozenset[int] = frozenset(range(7001, 7031))
+# Seed 7001 was evaluated in LDB v1 Wave 1 and subsequently disclosed via 6 public
+# sanitized trajectories; it is formally retired from all future sealed pools.
+RETIRED_PUBLIC_TRACE_SEEDS: frozenset[int] = frozenset({7001})
+ACTIVE_SEALED_LEADERBOARD_SEEDS: frozenset[int] = (
+    SEALED_LEADERBOARD_SEEDS - RETIRED_PUBLIC_TRACE_SEEDS
+)
 
 assert DEV_SEEDS.isdisjoint(VAL_SEEDS)
 assert DEV_SEEDS.isdisjoint(SEALED_LEADERBOARD_SEEDS)
 assert VAL_SEEDS.isdisjoint(SEALED_LEADERBOARD_SEEDS)
+assert RETIRED_PUBLIC_TRACE_SEEDS.issubset(SEALED_LEADERBOARD_SEEDS)
 
 _SCORING_CORE_FILES: tuple[str, ...] = (
     "scoring/decision.py",
@@ -32,6 +39,11 @@ def _normalize_seed(seed: int) -> int:
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise TypeError(f"seed must be an int, got {type(seed).__name__}")
     return int(seed)
+
+
+def is_retired_public_trace_seed(seed: int) -> bool:
+    """Return ``True`` when a seed has been formally retired due to public trace disclosure."""
+    return _normalize_seed(seed) in RETIRED_PUBLIC_TRACE_SEEDS
 
 
 def classify_seed_pool(seed: int) -> str:

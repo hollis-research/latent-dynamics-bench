@@ -471,7 +471,10 @@ def predict(condition):
 """
     net_res = validate_forecast_script(net_code, plugin, "stub-L1", n_draws=3, air_gapped=True)
     assert not net_res.valid
-    assert any("network access is disabled" in err.lower() for err in net_res.errors)
+    assert any(
+        "network access is disabled" in err.lower() or "permissionerror" in err.lower()
+        for err in net_res.errors
+    )
 
 
 def test_score_predictions_null_oracle_floor_missing_and_crashes() -> None:

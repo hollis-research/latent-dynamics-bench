@@ -1,4 +1,6 @@
-# Human Expert Time-Horizon Questionnaire (`LDB v1 · Bioreactor`, rev 2)
+# Legacy Qualitative Realism & Background Form (`LDB v1 · Bioreactor`, rev 2)
+
+> **Archival / Supersession Notice:** The legacy Zoom-survey time-horizon estimation and logistic `T_50` extrapolation plan has been retired and replaced by the unified, preregistered empirical L3 human baseline pilot in [`human_baseline/README.md`](README.md) and [`research/HUMAN-TIME-HORIZON-PROTOCOL.md`](../research/HUMAN-TIME-HORIZON-PROTOCOL.md) (direct timed execution by industrial MSAT engineers logging score vs. real active hours at `2/4/8/12 h`, with zero pre-anchored target scores). This form is retained solely for optional post-pilot qualitative realism feedback and participant background collection; do **not** use survey duration estimates to compute headline human baselines or `T_50` curves.
 
 **Estimated completion time:** `25–35 minutes` (after reading `expert_briefing_packet.md`).  
 **How to fill out:** Copy-paste this document into your preferred editor (Markdown, Google Docs, Word, or plain text), fill in the bracketed `[ ... ]` cells, and return it to the study coordinator.
