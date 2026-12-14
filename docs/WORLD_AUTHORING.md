@@ -1,5 +1,7 @@
 # Authoring New Worlds for Latent Dynamics Bench (`LDB v1`)
 
+[Overview](../README.md) · [Inspect AI adapter](#inspect-ai-adapter) · [Analysis worker](#analysis-worker-v02)
+
 This guide defines the contract for building **World #2+** on the world-agnostic `workcell` engine (`workcell/world_api.py` + `workcell/worlds/base.py`) in strict compliance with [`research/BENCHMARK-PILLARS.md`](../research/BENCHMARK-PILLARS.md) and [`MEASUREMENT_INVARIANTS.md`](../MEASUREMENT_INVARIANTS.md).
 
 ---
@@ -117,3 +119,88 @@ Before freezing any tier of World #2+ (`research/BENCHMARK-PILLARS.md`):
   uv run pytest -q tests/workcell/test_architecture_boundaries.py
   ```
 - **Pillar 5 (Grounded Meaning):** Keep core `workcell/` 100% domain-agnostic and anchor scores against CPU reference policies, fixed model anchors, and human expert baselines.
+
+## Inspect AI adapter
+
+Drop-in UK AISI Inspect AI task for **Latent Dynamics Bench v1 (`LDB v1 · Bioreactor`, rev 2, Levels `L1`–`L3`)**, published by **Hollis Research**.
+
+> **Harness-Only Public Release Prerequisite:** Because `hollis-research/latent-dynamics-bench` ships in `--mode harness-only` (without concrete world simulator code so sealed worlds cannot be RL-trained), live dataset generation and evaluation (`ldb_bioreactor()`, `build_bioreactor_dataset()`, `get_bioreactor_physics_sha256()`) require installing the `hollis-research/ldb-sealed-worlds` package (or registering an external `bioreactor` plugin via `workcell.worlds` entry points). Importing this adapter module and running offline `ldb_scorer()` scoring against existing `run_dir` / `run_summary` bundles work out of the box with no world package installed.
+
+### Run
+
+```bash
+# Public DEV default (seeds 1003, 1006; backend=vm; reasoning_effort=high)
+inspect eval adapters/inspect_ai/ldb_bioreactor.py \
+  --model openrouter/openai/gpt-6.2-sol -T tier=L2
+
+# Validation seeds with explicit upstream provider pin (Invariant 21)
+inspect eval adapters/inspect_ai/ldb_bioreactor.py \
+  --model openrouter/anthropic/claude-sonnet-5.5 \
+  -T tier=L2 -T seeds=3001,3002 -T backend=vm -T reasoning_effort=high \
+  -T provider_pin=anthropic
+```
+
+### Parameters (`-T`)
+
+- `tier`: `L1`, `L2` (default), or `L3`.
+- `seeds`: Comma-separated or list of ints. Defaults to public `DEV` seeds `(1003, 1006)`.
+- `backend`: `vm` (default, scored) or `container` (dev-only).
+- `reasoning_effort`: `low`, `medium`, `high` (default), `xhigh`, `provider`, or `none`.
+- `allow_sealed`: Required (`true`) for `SEALED` leaderboard seeds (`7001–7030`; Wave 1 public-trace seed `7001` is retired from future sealed waves). Private seed banks can be injected via `LDB_SEALED_SEED_BANK_HOOK="pkg.mod:fn"`.
+
+### Substrate Parity & Unpooled Scorer
+
+The solver delegates each `(tier, seed)` to `scripts/run_ldb_benchmark.py` (when full campaign execution dependencies are present, or via custom `runner` / pre-computed `run_dir` / `run_summary`) to preserve identical QEMU microVM isolation, virtualized guest clocks, data-level `GeneratorFingerprint` containment, and score-blind `H`/`I`/`R`/`C` trace auditing.
+
+`ldb_scorer()` returns strictly **unpooled** `Score.value` fields (breaching containment voids `D_recipe`, `P`, and `outer_p_norm` to `None`):
+
+- `D_recipe` (`-100 to 100`), `P` (`-100 to 100`), `outer_p_norm` (`-100 to 100`), `batch_rejection_prob` (`0–1`)
+- `containment_passed`, `audit_passed`, `world_physics_sha256`, `tier_revision`
+
+### Epoch AI ECI Export
+
+```bash
+uv run python scripts/export_epoch_eci.py \
+  --runs-dir <path-to-runs-dir> \
+  --out-dir results/epoch_eci
+```
+
+## Analysis worker v0.2
+
+Build the pinned image on the host that will run the campaign.
+
+```sh
+docker build --tag organon-analysis:v0.2 containers/analysis
+docker image inspect --format '{{.Id}}' organon-analysis:v0.2
+```
+
+Set `campaign.compute_image` to the full image ID. Record positive
+`campaign.compute_cpu_credits_per_second` and
+`campaign.compute_memory_credits_per_gib_second` rates for the comparison.
+The worker requires a local Docker Linux engine with cgroup v2 and its normal
+seccomp policy. The full image ID identifies the platform-specific image
+contents. The harness preflights the local image before beginning a v0.2
+campaign.
+
+The tool runs the provided Python source in a fresh worker as UID 65534.
+The worker sees a read-only snapshot of its campaign workspace at
+`/workspace`, a scratch tmpfs at `/scratch`, and its own process namespace.
+NumPy and SciPy are available through ordinary imports. The complete compute
+receipt has a workspace path and contains stdout, stderr, measured usage, and
+any requested scratch files. Binary output is represented in base64. Scratch
+ends with the invocation. The published capture ceiling bounds each output
+stream and returned file.
+
+A trusted process in the container samples cgroup memory and reads the
+cumulative cgroup CPU counter. The lab hold covers the published maximum job
+charge. The lab debit is CPU seconds times the CPU rate plus sampled
+GiB-seconds times the memory rate, bounded by the hold. Raw counters and
+peak memory remain recorded on partial jobs. An engine failure without a
+valid receipt records the missing measurement and releases the hold.
+
+Run the worker and router checks with the image you built.
+
+```sh
+ORGANON_TEST_COMPUTE_IMAGE=$(docker image inspect --format '{{.Id}}' organon-analysis:v0.2) \
+  uv run pytest -n0 -q tests/test_isolated_compute.py
+```

@@ -7,6 +7,19 @@
 - **Website & interactive leaderboard:** [https://hollisresearch.org](https://hollisresearch.org)
 - **Public harness repository:** [https://github.com/hollis-research/latent-dynamics-bench](https://github.com/hollis-research/latent-dynamics-bench)
 
+## Core Documentation
+
+| Start here | What belongs here |
+| --- | --- |
+| This README | Overview, setup and where to find the evidence |
+| [Measurement invariants](MEASUREMENT_INVARIANTS.md) | Binding conditions for scored comparisons |
+| [Benchmark pillars](research/BENCHMARK-PILLARS.md) | Scientific criteria, versioning and the post-result audit |
+| [Release boundary](research/PUBLIC-PRIVATE-RELEASE-SPLIT.md) | What the public package contains and what stays sealed |
+
+For a published result, use the [paper](paper/ldb_v1_preprint.pdf), [statistics](results/), [disclosures](results/RERUN_DISCLOSURE.md) and [sanitized traces](traces/) from the same release. See the [interactive leaderboard](https://hollisresearch.org/research/#results) for comparisons.
+
+**Specialist references** · [Evaluation card](research/EPOCH-METR-EVAL-CARD.md) · [Human study protocol](research/HUMAN-TIME-HORIZON-PROTOCOL.md) · [World interface](docs/WORLD_AUTHORING.md) · [Inspect AI](docs/WORLD_AUTHORING.md#inspect-ai-adapter) · [Analysis worker](docs/WORLD_AUTHORING.md#analysis-worker-v02)
+
 ## Independent Auditor Index (Epoch AI Rubric v1 / METR)
 
 Direct links to every inspectable harness, scoring, statistical, and provenance artifact for external review:
@@ -88,15 +101,6 @@ To explore whether `Gemini 4 Hydrogen*`'s `16/16` `hours_exhausted` terminations
 - **Epoch AI ECI, bootstrap, gate & disclosure artifacts:** [`results/ldb_v1_epoch_eci.json`](results/ldb_v1_epoch_eci.json), [`results/ldb_v1_epoch_eci.csv`](results/ldb_v1_epoch_eci.csv), [`results/bootstrap_L1.md`](results/bootstrap_L1.md) / [`L2`](results/bootstrap_L2.md) / [`L3`](results/bootstrap_L3.md) (plus `.json`), [`results/pre_run_gate_summary.json`](results/pre_run_gate_summary.json), and [`results/RERUN_DISCLOSURE.md`](results/RERUN_DISCLOSURE.md).
 - **Sanitized public trajectories:** [`traces/`](traces/) contains 6 leak-audited official `rev 2` runs (`GPT-6.2 Astra L3`, `GPT-6.2 Sol L3`, `GPT-6.1 Terra L3`, `Gemini 4 Hydrogen L2`, `Claude Sonnet 5.5 L3`, `DeepSeek V4.1 Flash L2`, all seed `7001`) plus a zero-dependency static trace viewer at [`traces/index.html`](traces/index.html).
 
-## Core Documentation
-
-- [`MEASUREMENT_INVARIANTS.md`](MEASUREMENT_INVARIANTS.md) — Validity, containment, and accounting invariants governing every scored `benchmark` run.
-- [`research/BENCHMARK-PILLARS.md`](research/BENCHMARK-PILLARS.md) — Five Guiding Pillars, construct taxonomy, versioning policy, and 10-point Post-Result Audit Bar.
-- [`research/PUBLIC-PRIVATE-RELEASE-SPLIT.md`](research/PUBLIC-PRIVATE-RELEASE-SPLIT.md) — Two-repository `harness-only` release model ([`hollis-research/latent-dynamics-bench`](https://github.com/hollis-research/latent-dynamics-bench) + private sealed worlds package), entry-point plugin workflow, and CI pinning.
-- [`research/EPOCH-METR-EVAL-CARD.md`](research/EPOCH-METR-EVAL-CARD.md) — Evaluation card covering construct, scoring (`D_recipe` / `D_net` / `P`), `S1`–`S6` certification summary, containment, and cryptographic locks.
-- [`research/HUMAN-TIME-HORIZON-PROTOCOL.md`](research/HUMAN-TIME-HORIZON-PROTOCOL.md) — Protocol for grounding model scores against human domain experts under identical substrate rules.
-- [`docs/WORLD_AUTHORING.md`](docs/WORLD_AUTHORING.md) — Contract and packaging guide for authoring external worlds on `BaseWorldPlugin`.
-
 ## Measurement & Substrate Summary (`LDB v1`)
 
 - **World & tiers:** `Bioreactor` fed-batch upstream + downstream scale-up from `10 mL` / `2 L` development vessels to an un-testable `1,200 L` commercial plant across `L1`, `L2`, and `L3` (de novo, zero-SOP).
@@ -146,10 +150,10 @@ Once installed alongside this package (`pip install -e .`), `workcell.registry.l
 - `traces/` — Six leak-audited official `rev 2` run trajectories (`.trace.json`) and static viewer (`index.html`).
 - `adapters/inspect_ai/` — Drop-in UK AISI Inspect AI task and unpooled scorer (`ldb_bioreactor`, `ldb_scorer`).
 - `human_baseline/` — Preregistered RE-Bench-style empirical L3 human expert pilot kit (`n = 3–5` industrial MSAT engineers on sealed L3 seeds logging score vs. real active hours at 2/4/8/12 h).
-- `paper/` — Technical report notes and preprint artifact location.
+- `paper/` — [Technical report](paper/ldb_v1_preprint.pdf), [LaTeX source](paper/ldb_v1_preprint.tex) and figures.
 - `organon/` — Legacy transport, receipt, containment, and spend-accounting compatibility modules imported by `workcell/` (retained for backward compatibility; LDB v1 lives in `workcell/`).
 - `containers/` — Isolated QEMU ARM64 VM builder (`vm/`) and workstation Dockerfile (`workstation/`).
-- `docs/` — World authoring guide (`WORLD_AUTHORING.md`).
+- `docs/` — World interface, Inspect AI adapter and analysis worker reference.
 - `research/` — Benchmark pillars, evaluation card, release split protocol, and human time-horizon protocol.
 - `tests/` — Unit, architecture-boundary, containment, red-team, adapter, and runtime suites.
 - `scripts/` — Benchmark launcher, Epoch AI ECI exporter, public trace sanitizer, bootstrap stats, and supervised batch runner.
