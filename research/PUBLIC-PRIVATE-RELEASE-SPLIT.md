@@ -101,9 +101,9 @@ workcell certify --world bioreactor --tier L1 --seed 1003
 
 ---
 
-## 4. Exporting & Auditing a Clean Public Snapshot
+## 4. Exporting & Auditing a Clean Public Snapshot *(Private Maintainer Repo Only)*
 
-Before syncing changes from the internal monorepo to `hollis-research/latent-dynamics-bench`, run the export dry-run and automated leak checks:
+The commands below run strictly inside the private maintainer repository (`hollis-research/ldb-sealed-worlds`) before syncing harness changes to `hollis-research/latent-dynamics-bench` (`scripts/export_public_repo.py` and sealed physics hash tests are intentionally omitted from the public `harness-only` export):
 
 ```bash
 # 1. Dry-run canonical public export (harness-only: zero concrete world code; entry-point worlds only):

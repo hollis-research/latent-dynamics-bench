@@ -16,15 +16,15 @@ Under `MEASUREMENT_INVARIANTS.md` and `research/BENCHMARK-PILLARS.md` (Pillar 4)
 
 ## 2. Official 112-Run Matrix Commit Provenance
 
-All **112 official runs** (`7` models × `3` tiers: `21` L1 over 3 sealed seeds, `28` L2 over 4 sealed seeds, `63` L3 over 8 sealed seeds with seed `7001` replicated twice per model) executed inside isolated ARM64 QEMU/HVF microVMs under the **identical frozen simulator digest** (`world_physics_sha256 = 1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`) and passed `7/7` frozen digest verification checks. Four commits appear across the 112 runs with zero physics or scoring math changes between commits:
+All **112 official runs** (`7` models × `3` tiers: `21` L1 over 3 sealed seeds, `28` L2 over 4 sealed seeds, `63` L3 over 8 sealed seeds with seed `7001` replicated twice per model) executed inside isolated ARM64 QEMU/HVF microVMs under the **identical frozen simulator digest** (`world_physics_sha256 = 1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`) and passed frozen scoring-core and contract digest verification (`workcell verify-digests`). Four commits appear across the 112 runs with zero physics or scoring math changes between commits:
 
 | Harness Commit | Official Runs | Scope & Changes Only (Physics & Scoring Unchanged) |
 |---|---:|---|
 | `1fdd95a9` | `8` | Fixed diagnostic dossier `NameError`, raised post-run QA output limits, tightened compaction handoff guards, added `Gemini 4 Hydrogen` route (`L2 7001` × 7 models + `DeepSeek L3 7001`). |
 | `f001a79` | `70` | Preserved OpenRouter SSE error details, rejected exhausted compaction stubs cleanly, and hardened post-run QA retries (`60` remaining base runs + `10` DeepSeek reruns of `5a95abe` / stub). |
 | `8398d8c` | `6` | Caught `FileNotFoundError` / `IsADirectoryError` in `submit_background_job` `snapshot_files` handling and guarded snapshots ending on unanswered `tool_calls` (`3 Sol` + `3 Hydrogen` reruns). |
-| `4bf74ac` | `28` | Certified 4 extra sealed `L3` seeds (`7014`, `7016`, `7027`, `7030`) for the balanced `n = 8` `L3` matrix (`4` seeds × `7` models; identical frozen simulator digest `1a548511...` and `7/7` checked digests). |
-| **Total** | **112** | **100% identical `world_physics_sha256 = 1a548511...` (`7/7` frozen digests verified)** |
+| `4bf74ac` | `28` | Certified 4 extra sealed `L3` seeds (`7014`, `7016`, `7027`, `7030`) for the balanced `n = 8` `L3` matrix (`4` seeds × `7` models; identical frozen simulator digest `1a548511...` and frozen scoring-core digests). |
+| **Total** | **112** | **100% identical `world_physics_sha256 = 1a548511...` (`workcell verify-digests` OK)** |
 
 ---
 

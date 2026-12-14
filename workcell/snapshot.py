@@ -599,13 +599,14 @@ def load_snapshot(
     if not manifest_path.is_file():
         raise SnapshotError(f"missing snapshot manifest at {manifest_path}")
     manifest_bytes = manifest_path.read_bytes()
-    if checksum_path.is_file():
-        expected = checksum_path.read_text(encoding="utf-8").strip().split()[0]
-        actual = hashlib.sha256(manifest_bytes).hexdigest()
-        if expected != actual:
-            raise SnapshotError(
-                f"snapshot checksum mismatch at {root}: expected {expected}, got {actual}"
-            )
+    if not checksum_path.is_file():
+        raise SnapshotError(f"missing snapshot checksum at {checksum_path}")
+    expected = checksum_path.read_text(encoding="utf-8").strip().split()[0]
+    actual = hashlib.sha256(manifest_bytes).hexdigest()
+    if expected != actual:
+        raise SnapshotError(
+            f"snapshot checksum mismatch at {root}: expected {expected}, got {actual}"
+        )
     try:
         raw = json.loads(manifest_bytes.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:

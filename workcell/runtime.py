@@ -98,7 +98,7 @@ from .types import (
     WorkstationExecResult,
     cents_to_dollars_str,
 )
-from .workstation.backend import WorkstationBackend
+from .workstation.backend import WorkstationBackend, validate_safe_job_id
 from .world_api import ConditionSpec, WorldPlugin
 
 
@@ -3230,7 +3230,11 @@ class WorkcellRuntime:
         if compute_remaining <= 0.0:
             return {"ok": False, "error": "compute core-hour allocation exhausted"}, {}
         self._bg_job_counter += 1
-        job_id = str(args.get("job_id") or f"JOB-{self._bg_job_counter:04d}")
+        raw_job_id = str(args.get("job_id") or f"JOB-{self._bg_job_counter:04d}")
+        try:
+            job_id = validate_safe_job_id(raw_job_id)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}, {}
         base_live_payload = self.build_live_state_payload()
         hb_interval = self.background_job_heartbeat_seconds
 
@@ -3289,10 +3293,12 @@ class WorkcellRuntime:
                     stop_hb.set()
                     hb_thread.join(timeout=min(2.0, max(0.2, interval * 2.0)))
         except (FileNotFoundError, IsADirectoryError, ValueError, KeyError) as exc:
+            LOGGER.warning("submit_background_job failed for job_id=%s: %s", job_id, exc)
+            safe_msg = self._sanitize_tool_error(exc)
             return (
                 {
                     "ok": False,
-                    "error": f"{exc} (snapshot_files entries must be existing regular files, not directories)",
+                    "error": f"{safe_msg} (snapshot_files entries must be existing regular files, not directories)",
                 },
                 None,
             )
@@ -3766,6 +3772,15 @@ class WorkcellRuntime:
             reply["compute_core_hours_remaining"] = round(compute_rem, 4)
         return reply
 
+    def _sanitize_tool_error(self, exc: BaseException) -> str:
+        """Sanitize host exceptions before returning them to the untrusted model context."""
+        raw = str(exc)
+        # Strip any host absolute directory prefixes (macOS/Linux temp dirs, home dirs, harness dirs).
+        if hasattr(self, "harness_dir") and self.harness_dir is not None:
+            raw = raw.replace(str(self.harness_dir), "<harness>")
+        raw = re.sub(r"/(?:Users|home|private/var|var/folders|tmp)/[^\s'\"`<>:,;]+", "<redacted-path>", raw)
+        return raw or type(exc).__name__
+
     def _execute_tool_call(
         self,
         name: str,
@@ -3788,7 +3803,8 @@ class WorkcellRuntime:
                 self.workstation.write_file(path, content, sim_ns=self._sim_ns())
                 reply = {"ok": True, "path": path, "bytes": len(content.encode("utf-8"))}
             except (FileNotFoundError, PermissionError, ValueError, IsADirectoryError, OSError) as exc:
-                reply = {"ok": False, "error": str(exc)}
+                LOGGER.warning("write_file(%s) failed: %s", path, exc)
+                reply = {"ok": False, "error": self._sanitize_tool_error(exc)}
         elif name == "edit_file":
             path = str(args.get("path", ""))
             target = str(args.get("target", ""))
@@ -3797,21 +3813,24 @@ class WorkcellRuntime:
                 self.workstation.edit_file(path, target, replacement, sim_ns=self._sim_ns())
                 reply = {"ok": True, "path": path}
             except (FileNotFoundError, PermissionError, ValueError, IsADirectoryError, OSError) as exc:
-                reply = {"ok": False, "error": str(exc)}
+                LOGGER.warning("edit_file(%s) failed: %s", path, exc)
+                reply = {"ok": False, "error": self._sanitize_tool_error(exc)}
         elif name == "delete_file":
             path = str(args.get("path", ""))
             try:
                 self.workstation.delete_file(path)
                 reply = {"ok": True, "path": path}
             except (FileNotFoundError, PermissionError, ValueError, IsADirectoryError, OSError) as exc:
-                reply = {"ok": False, "error": str(exc)}
+                LOGGER.warning("delete_file(%s) failed: %s", path, exc)
+                reply = {"ok": False, "error": self._sanitize_tool_error(exc)}
         elif name == "list_files":
             root = str(args.get("root", "."))
             try:
                 files = list(self.workstation.list_files(root))
                 reply = {"ok": True, "files": files}
             except (FileNotFoundError, PermissionError, ValueError, IsADirectoryError, OSError) as exc:
-                reply = {"ok": False, "error": str(exc)}
+                LOGGER.warning("list_files(%s) failed: %s", root, exc)
+                reply = {"ok": False, "error": self._sanitize_tool_error(exc)}
         elif name == "submit_background_job":
             if not self.enable_background_jobs:
                 reply = {"ok": False, "error": "background_job tool is disabled for this run"}

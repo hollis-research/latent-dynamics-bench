@@ -1,8 +1,8 @@
 # Expert Briefing Packet: Latent Dynamics Bench v1 (`LDB v1 · Bioreactor`, rev 2)
 
-Thank you for participating in this human time-horizon calibration study for **Latent Dynamics Bench v1 (`LDB v1 · Bioreactor`, rev 2)**, an open scientific benchmark developed by Hollis Research.
+Thank you for participating in the preregistered empirical Level 3 human baseline pilot for **Latent Dynamics Bench v1 (`LDB v1 · Bioreactor`, rev 2)**, an open scientific benchmark developed by Hollis Research.
 
-This packet summarizes the simulated laboratory workstation, vessel hardware, analytical suite, and the exact scope of the three benchmark tasks (**Level 1**, **Level 2**, and **Level 3**). Everything below matches what a scientist or AI agent sees in the public work orders and equipment manual. After reading this packet (~10–15 minutes), please complete the companion **`elicitation_questionnaire.md`** (~25–35 minutes).
+This packet summarizes the simulated laboratory workstation, vessel hardware, analytical suite, and the exact scope of the benchmark tiers (**Level 1**, **Level 2**, and **Level 3**). Everything below matches what a scientist or AI agent sees in the public work orders and equipment manual. Read this packet (~10–15 minutes) before starting your unscored orientation session.
 
 > **Confidentiality & IP Notice:** Please rely strictly on your general engineering judgment. Do **not** include any proprietary employer data, internal recipes, or confidential process metrics. Your responses will be anonymized under an alphanumeric participant ID (`E01`, `E02`, ...) before analysis or publication.
 
@@ -18,7 +18,7 @@ To compare AI agents against real human engineers on an apples-to-apples **time-
    - **Important:** In **Automated Development Suite 2**, simulated cultivation runtimes (14–48 h), CIP/SIP turnarounds (1–12 h), and offline analytical turnarounds (1–3 business days) advance **instantaneously** whenever the scientist waits for results. Waiting consumes **0 active work-hours** (though it still consumes the simulated project calendar toward the deadline).
 2. **Real-World Wet-Lab Calendar Weeks (Secondary Context):** End-to-end calendar duration if a comparable campaign were executed in a physical bioprocess facility (including vessel turnaround, analytical lab queues, weekends/holidays, and cross-functional coordination).
 
-Your estimates should assume a **competent industrial bioprocess / MSAT engineer with working Python fluency** who has read the manual and SDK reference and is aiming for **strong, defensible industrial performance** (both high commercial margin at 1,200 L and an accurate multi-scale forecasting model — not a quick guess).
+During your scored `L3` session, your standing recipe and forecasting script are snapshotted automatically at **`2 h`, `4 h`, `8 h`, and `12 h`** of active engineering time and scored offline with the same deterministic evaluators used for AI agents. No target score thresholds are prescribed; focus on building a defensible 1,200 L commercial recipe and an accurate multi-scale forecasting script under the stated budget and calendar rules.
 
 ---
 
@@ -133,17 +133,15 @@ All three tiers run on the **same underlying physical & operational engine**; di
 
 Every tier requires **two independent deliverables** evaluated separately (never blended into a single score):
 
-1. **1,200 L Commercial Production Recipe → `D_recipe` (`0–100` scale)**
+1. **1,200 L Commercial Production Recipe → `D_recipe` (`−100 to 100` scale)**
    - Evaluated by expected commercial campaign margin across `N` batches at `1,200 L` under realistic plant execution tolerances and run-to-run variability (`K = 2,000` Monte Carlo production draws).
-   - Normalized so **`0` = legacy `SOP-PRG-114` margin** (or **`$0` campaign cancellation** on `L3`) and **`100` = theoretical optimum margin** achievable for that specific strain and plant.
+   - Normalized so **`0` = legacy `SOP-PRG-114` margin** (or **`$0` campaign cancellation** on `L3`), **`100` = theoretical optimum margin** achievable for that specific strain and plant, and negative scores are floored at **`−100`** when a recipe loses money relative to baseline (e.g., failing release specifications).
    - Spending within the authorized development budget does **not** penalize `D_recipe` (development spend efficiency is tracked separately).
-   - *Calibration anchor:* A typical strong industrial MSAT outcome — uncovering key process constraints/faults and centering the recipe inside a robust Proven Acceptable Range away from cliffs — corresponds to **`D_recipe ≈ 75–90`**.
 
-2. **Multi-Scale Forecasting Script `predict(condition)` → `P` (`0–100` scale)**
+2. **Multi-Scale Forecasting Script `predict(condition)` → `P` (`−100 to 100` scale)**
    - A deterministic, self-contained Python file (`<= 2.0 CPU-s/call`, no file/network I/O) taking `condition = {"scale_vessel": "bench"|"pilot"|"production", "volume_l": 2.0|200.0|1200.0, "recipe": {...}}` (bench + production in L3) and returning five monotonically non-decreasing quantiles `[q05, q25, q50, q75, q95]` for true harvest **`intact_titer_g_l`** and **`final_dry_biomass_g_l`** (calibrated probes, run-to-run process variability, free of offline analytical bias).
-   - Evaluated via average quantile pinball loss over **`N = 160` unseen conditions** (`60%` inside the historical operating range, `40%` anywhere in the broader legal range), normalized so **`0` = best constant baseline** and **`100` = noise-floor oracle**.
-   - *Calibration anchor:* Because `40%` of test conditions extrapolate across scales and into the outer legal operating envelope, purely local curve fits typically score poorly (`< 50`), whereas a well-calibrated mechanistic/hybrid kinetic + transport model reaches **`P ≈ 70–85+`**.
+   - Evaluated via average quantile pinball loss over **`N = 160` unseen conditions** (`60%` inside the historical operating range, `40%` anywhere in the broader legal range), normalized so **`0` = best constant baseline**, **`100` = noise-floor oracle**, and negative scores are floored at **`−100`** (with crashed or invalid cases scored at `-1.0` skill).
 
 ---
 
-*Ready to estimate? Open `elicitation_questionnaire.md` and record your responses directly in the form.*
+*Ready to begin? Your study coordinator will provision your isolated orientation workstation and confirm active-hour timer logging before the scored Level 3 session starts.*

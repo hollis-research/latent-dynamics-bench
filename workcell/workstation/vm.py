@@ -26,7 +26,13 @@ import weakref
 from zoneinfo import ZoneInfo
 
 from ..types import ConcurrencyConfig, WorkstationExecResult
-from .backend import format_inline_output
+from .backend import (
+    format_inline_output,
+    safe_copy_regular_file,
+    safe_copytree_no_symlinks,
+    validate_safe_job_id,
+    validate_safe_snapshot_tag,
+)
 from .container import (
     _atomic_write_text,
     _format_synthetic_proc_stat,
@@ -397,16 +403,17 @@ class QMPClient:
         timeout_seconds: float = 120.0,
         restore_timeout_seconds: float = 10.0,
     ) -> Mapping[str, Any]:
+        safe_tag = validate_safe_snapshot_tag(tag)
         if self._sock is not None:
             self._sock.settimeout(timeout_seconds)
         try:
-            resp = self.execute("human-monitor-command", {"command-line": f"{verb} {tag}"})
+            resp = self.execute("human-monitor-command", {"command-line": f"{verb} {safe_tag}"})
         finally:
             if self._sock is not None:
                 self._sock.settimeout(restore_timeout_seconds)
         hmp_out = resp.get("return")
         if isinstance(hmp_out, str) and hmp_out.strip():
-            raise RuntimeError(f"QMP HMP {verb} {tag!r} failed: {hmp_out.strip()}")
+            raise RuntimeError(f"QMP HMP {verb} {safe_tag!r} failed: {hmp_out.strip()}")
         return resp
 
     def savevm(self, tag: str) -> Mapping[str, Any]:
@@ -1708,8 +1715,10 @@ class QEMUWorkstationBackend:
                         " env={'PATH':'/usr/local/bin:/usr/bin:/bin','HOME':td,'TMPDIR':td,"
                         "'LANG':'C.UTF-8','PYTHONHASHSEED':str(d['hash_seed']),"
                         "'PYTHONNOUSERSITE':'1','PYTHONDONTWRITEBYTECODE':'1','NO_PROXY':'*'}\n"
-                        " subprocess.run([sys.executable,'-I',rp,qp,op,sp],cwd=td,env=env,check=False)\n"
-                        " if os.path.isfile(op): sys.stdout.write(open(op,'r',encoding='utf-8').read())\n"
+                        " subprocess.run([sys.executable,'-I',rp,qp,op,sp],cwd=td,env=env,"
+                        "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False)\n"
+                        " if os.path.isfile(op) and not os.path.islink(op): "
+                        "sys.stdout.write(open(op,'r',encoding='utf-8').read())\n"
                         "finally:\n"
                         " shutil.rmtree(td,ignore_errors=True)\n"
                     )
@@ -1753,7 +1762,11 @@ class QEMUWorkstationBackend:
         if not self._started:
             raise RuntimeError("VM workstation has not been started")
 
-        job_root = self._jobs_staging_dir / job_id
+        job_id = validate_safe_job_id(job_id)
+        staging_resolved = self._jobs_staging_dir.resolve()
+        job_root = (staging_resolved / job_id).resolve()
+        if job_root.parent != staging_resolved:
+            raise ValueError(f"job_id escapes staging directory: {job_id!r}")
         job_work = job_root / "work"
         job_outputs = job_root / "outputs"
         if job_root.exists():
@@ -1774,11 +1787,11 @@ class QEMUWorkstationBackend:
                 if isinstance(content, str):
                     src.parent.mkdir(parents=True, exist_ok=True)
                     src.write_text(content, encoding="utf-8")
-            if not src.is_file():
+            if src.is_symlink() or not src.is_file():
                 raise FileNotFoundError(f"snapshot file not found: {rel}")
             dst = job_work / rel_posix
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
+            if not safe_copy_regular_file(src, dst, src_root=self._workspace_dir, dst_root=job_work):
+                raise FileNotFoundError(f"snapshot file not found: {rel}")
             copied_rel_paths.append(rel_posix)
 
         pre_manifest = _snapshot_tree_manifest(job_work)
@@ -1902,14 +1915,18 @@ class QEMUWorkstationBackend:
             ready_dt = datetime.fromisoformat(str(record["ready_at_iso"]))
             if now_dt < ready_dt:
                 continue
-            outputs_dir = self._jobs_staging_dir / job_id / "outputs"
+            safe_job_id = validate_safe_job_id(job_id)
+            outputs_dir = (self._jobs_staging_dir.resolve() / safe_job_id / "outputs").resolve()
             ready_ns = _iso_to_ns(str(record["ready_at_iso"]))
             for rel_posix in record.get("output_paths", ()):
                 src = outputs_dir / rel_posix
-                if src.is_file():
-                    dst = self._workspace_dir / rel_posix
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src, dst)
+                dst = self._resolve_path(rel_posix)
+                if safe_copy_regular_file(
+                    src,
+                    dst,
+                    src_root=outputs_dir,
+                    dst_root=self._workspace_dir,
+                ):
                     os.utime(dst, ns=(ready_ns, ready_ns))
                     if not self._config.dry_run_local:
                         if self._frozen:
@@ -2115,10 +2132,10 @@ class QEMUWorkstationBackend:
             if target.exists():
                 shutil.rmtree(target)
 
-        shutil.copytree(self._workspace_dir, ws_snap)
-        shutil.copytree(self._clock_dir, clk_snap)
+        safe_copytree_no_symlinks(self._workspace_dir, ws_snap)
+        safe_copytree_no_symlinks(self._clock_dir, clk_snap)
         if self._jobs_staging_dir.exists():
-            shutil.copytree(self._jobs_staging_dir, jobs_snap)
+            safe_copytree_no_symlinks(self._jobs_staging_dir, jobs_snap)
 
         self._snapshot_counter += 1
         vm_tag = f"ws_snap_{self._snapshot_counter:04d}"
@@ -2215,10 +2232,10 @@ class QEMUWorkstationBackend:
         if self._jobs_staging_dir.exists():
             shutil.rmtree(self._jobs_staging_dir)
 
-        shutil.copytree(ws_snap, self._workspace_dir)
-        shutil.copytree(clk_snap, self._clock_dir)
+        safe_copytree_no_symlinks(ws_snap, self._workspace_dir)
+        safe_copytree_no_symlinks(clk_snap, self._clock_dir)
         if jobs_snap.exists():
-            shutil.copytree(jobs_snap, self._jobs_staging_dir)
+            safe_copytree_no_symlinks(jobs_snap, self._jobs_staging_dir)
         else:
             self._jobs_staging_dir.mkdir(parents=True, exist_ok=True)
 
@@ -2241,10 +2258,15 @@ class QEMUWorkstationBackend:
         self._pending_file_sync_ops.clear()
 
         if not self._config.dry_run_local:
-            vm_tag = str(metadata.get("vm_snapshot_tag", ""))
+            vm_tag_raw = str(metadata.get("vm_snapshot_tag", "")).strip()
+            vm_tag = validate_safe_snapshot_tag(vm_tag_raw) if vm_tag_raw else ""
             overlay_snap = metadata.get("overlay_qcow2")
-            if overlay_snap and Path(str(overlay_snap)).is_file():
-                shutil.copy2(Path(str(overlay_snap)), self._overlay_path)
+            if overlay_snap:
+                overlay_path = Path(str(overlay_snap)).resolve()
+                if not overlay_path.is_relative_to(snapshot_dir):
+                    raise ValueError("snapshot overlay_qcow2 escapes snapshot directory")
+                if overlay_path.is_file():
+                    shutil.copy2(overlay_path, self._overlay_path)
             if self._qmp._transport is None:
                 for sock_path in (self._qmp_socket_path, self._agent_socket_path):
                     if sock_path.exists():

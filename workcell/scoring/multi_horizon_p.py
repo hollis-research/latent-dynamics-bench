@@ -18,6 +18,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from ..types import QUANTILE_LEVELS, ConditionSpec, PredictionScore
+from ..workstation.backend import read_regular_file_nofollow
 from ..world_api import WorldPlugin
 from .decision import derive_seeds
 from .prediction import (
@@ -36,6 +37,13 @@ from .prediction import (
 
 
 _HARDENED_SUBPROCESS_RUNNER_CODE = r'''
+import json
+import os
+import subprocess
+import sys
+
+
+_INNER_WORKER_CODE = r"""
 import json
 import os
 import random
@@ -85,15 +93,6 @@ def _to_jsonable(obj):
     return obj
 
 
-def _exec_predictor(script_path):
-    namespace = {"__name__": "submitted_forecast", "__file__": script_path}
-    with open(script_path, "r", encoding="utf-8") as fh:
-        code = fh.read()
-    compiled = compile(code, script_path, "exec")
-    exec(compiled, namespace, namespace)
-    return namespace
-
-
 def _format_exc(exc, *, sanitize_exceptions):
     cls_name = type(exc).__name__
     if sanitize_exceptions:
@@ -101,32 +100,119 @@ def _format_exc(exc, *, sanitize_exceptions):
     return cls_name, f"{cls_name}: {exc}"
 
 
-def _run_batch(predict_fn, items, *, fail_fast, sanitize_exceptions, np_mod):
-    out = []
-    for item in items:
+def _main():
+    script_path = sys.argv[1]
+    air_gapped = sys.argv[2] == "1"
+    sanitize_exceptions = sys.argv[3] == "1"
+    max_cpu_seconds = float(sys.argv[4])
+    sys.argv[:] = [script_path]
+
+    # Duplicate protocol stdout/stdin onto private FDs and silence user print().
+    proto_out_fd = os.dup(1)
+    proto_in_fd = os.dup(0)
+    devnull_fd = os.open(os.devnull, os.O_RDWR)
+    try:
+        os.dup2(devnull_fd, 0)
+        os.dup2(devnull_fd, 1)
+    finally:
+        os.close(devnull_fd)
+    proto_in = os.fdopen(proto_in_fd, "r", encoding="utf-8", buffering=1)
+    proto_out = os.fdopen(proto_out_fd, "w", encoding="utf-8", buffering=1)
+
+    def _send(obj):
+        proto_out.write(json.dumps(obj, allow_nan=True) + "\n")
+        proto_out.flush()
+
+    _apply_resource_limits(max_cpu_seconds)
+    if air_gapped:
+        socket.socket.connect = _block_network
+        socket.socket.connect_ex = _block_network
+        socket.create_connection = _block_network
+        urllib.request.urlopen = _block_network
+
+    try:
+        import numpy as np
+    except Exception:
+        np = None
+
+    namespace = {"__name__": "submitted_forecast", "__file__": script_path}
+    try:
+        with open(script_path, "r", encoding="utf-8") as fh:
+            code = fh.read()
+        compiled = compile(code, script_path, "exec")
+        exec(compiled, namespace, namespace)
+    except Exception as exc:
+        err_type, err_msg = _format_exc(exc, sanitize_exceptions=sanitize_exceptions)
+        _send({"import_error_type": err_type, "import_error": err_msg})
+        return
+
+    predict_fn = namespace.get("predict")
+    if not callable(predict_fn):
+        _send({
+            "import_error_type": "MissingPredict",
+            "import_error": "script must define a callable predict(condition) function",
+        })
+        return
+
+    _send({"ready": True})
+
+    # Process strictly ONE condition at a time so sibling sealed cases and
+    # response paths never exist in this process's frames or heap.
+    for line in proto_in:
+        line = line.strip()
+        if not line:
+            continue
+        item = json.loads(line)
         call_seed = int(item["call_seed"])
         cond = dict(item["condition"])
+        del item
         random.seed(call_seed)
-        if np_mod is not None:
-            np_mod.random.seed(call_seed & 0xFFFFFFFF)
+        if np is not None:
+            np.random.seed(call_seed & 0xFFFFFFFF)
         t0 = time.process_time()
         try:
             raw_out = predict_fn(cond)
             cpu_s = time.process_time() - t0
-            out.append({"ok": True, "output": raw_out, "cpu_seconds": cpu_s})
+            _send({"ok": True, "output": _to_jsonable(raw_out), "cpu_seconds": cpu_s})
         except Exception as exc:
             cpu_s = time.process_time() - t0
             err_type, err_msg = _format_exc(exc, sanitize_exceptions=sanitize_exceptions)
-            out.append(
-                {
-                    "ok": False,
-                    "error_type": err_type,
-                    "error": err_msg,
-                    "cpu_seconds": cpu_s,
-                }
-            )
+            _send({
+                "ok": False,
+                "error_type": err_type,
+                "error": err_msg,
+                "cpu_seconds": cpu_s,
+            })
+
+
+if __name__ == "__main__":
+    _main()
+"""
+
+
+def _run_stream(proc, items, *, fail_fast):
+    out = []
+    for item in items:
+        try:
+            proc.stdin.write(json.dumps(item, allow_nan=True) + "\n")
+            proc.stdin.flush()
+            resp_line = proc.stdout.readline()
+        except OSError:
+            resp_line = ""
+        if not resp_line:
+            out.append({
+                "ok": False,
+                "error_type": "WorkerExited",
+                "error": "WorkerExited",
+                "cpu_seconds": 0.0,
+            })
             if fail_fast:
                 break
+            continue
+        res = json.loads(resp_line)
+        out.append(res)
+        if not res.get("ok") and fail_fast:
+            break
     return out
 
 
@@ -139,14 +225,12 @@ def main():
     with open(req_path, "r", encoding="utf-8") as fh:
         req = json.load(fh)
 
-    # Immediately unlink the request payload and strip sys.argv before exec()
-    # so adversarial predict() or module-level code cannot inspect batched conditions.
-    os.unlink(req_path)
-    try:
-        os.unlink(runner_path)
-    except OSError:
-        pass
-    sys.argv[:] = [script_path]
+    # Best-effort unlink of request/runner files (no-op on read-only mounts).
+    for p in (req_path, runner_path):
+        try:
+            os.unlink(p)
+        except OSError:
+            pass
 
     air_gapped = bool(req.get("air_gapped", True))
     fail_fast = bool(req.get("fail_fast", True))
@@ -154,65 +238,60 @@ def main():
     max_cpu_seconds = float(req.get("max_cpu_seconds", 60.0))
     calls = list(req["calls"])
     repeat_calls = list(req.get("repeat_calls", ()))
-    del req, req_path, runner_path
 
-    _apply_resource_limits(max_cpu_seconds)
-
-    if air_gapped:
-        socket.socket.connect = _block_network
-        socket.socket.connect_ex = _block_network
-        socket.create_connection = _block_network
-        urllib.request.urlopen = _block_network
-
-    try:
-        import numpy as np
-    except Exception:
-        np = None
-
-    try:
-        namespace = _exec_predictor(script_path)
-    except Exception as exc:
-        err_type, err_msg = _format_exc(exc, sanitize_exceptions=sanitize_exceptions)
-        with open(out_path, "w", encoding="utf-8") as fh:
-            json.dump({"import_error_type": err_type, "import_error": err_msg}, fh)
-        return
-
-    predict_fn = namespace.get("predict")
-    if not callable(predict_fn):
-        with open(out_path, "w", encoding="utf-8") as fh:
-            json.dump(
-                {
-                    "import_error_type": "MissingPredict",
-                    "import_error": "script must define a callable predict(condition) function",
-                },
-                fh,
-            )
-        return
-
-    results = _run_batch(
-        predict_fn,
-        calls,
-        fail_fast=fail_fast,
-        sanitize_exceptions=sanitize_exceptions,
-        np_mod=np,
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            _INNER_WORKER_CODE,
+            script_path,
+            "1" if air_gapped else "0",
+            "1" if sanitize_exceptions else "0",
+            str(max_cpu_seconds),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
     )
+    try:
+        init_line = proc.stdout.readline()
+        if not init_line:
+            payload = {
+                "import_error_type": "WorkerExited",
+                "import_error": "WorkerExited",
+            }
+        else:
+            init_msg = json.loads(init_line)
+            if not init_msg.get("ready"):
+                payload = {
+                    "import_error_type": init_msg.get("import_error_type", "ImportError"),
+                    "import_error": init_msg.get("import_error", "ImportError"),
+                }
+            else:
+                results = _run_stream(proc, calls, fail_fast=fail_fast)
+                repeat_results = []
+                if len(results) == len(calls) and all(r.get("ok") for r in results) and repeat_calls:
+                    repeat_results = _run_stream(proc, repeat_calls, fail_fast=True)
+                payload = {
+                    "import_error": None,
+                    "import_error_type": None,
+                    "results": results,
+                    "repeat_results": repeat_results,
+                }
+    finally:
+        try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2.0)
 
-    repeat_results = []
-    if len(results) == len(calls) and all(r["ok"] for r in results) and repeat_calls:
-        repeat_results = _run_batch(
-            predict_fn,
-            repeat_calls,
-            fail_fast=True,
-            sanitize_exceptions=sanitize_exceptions,
-            np_mod=np,
-        )
-
-    payload = {
-        "import_error": None,
-        "import_error_type": None,
-        "results": _to_jsonable(results),
-        "repeat_results": _to_jsonable(repeat_results),
-    }
     with open(out_path, "w", encoding="utf-8") as fh:
         json.dump(payload, fh, allow_nan=True)
 
@@ -381,11 +460,17 @@ def run_isolated_predictor_batch(
         image = resolved_image or "workstation-runtime:latest"
         with TemporaryDirectory(prefix="forecast_eval_ctr_") as tmp_dir:
             tmp = Path(tmp_dir)
-            os.chmod(tmp, 0o777)
-            script_path = tmp / "submitted_forecast.py"
-            runner_path = tmp / "runner.py"
-            req_path = tmp / "request.json"
-            out_path = tmp / "response.json"
+            in_dir = tmp / "in"
+            out_dir = tmp / "out"
+            in_dir.mkdir(mode=0o755)
+            out_dir.mkdir(mode=0o777)
+            os.chmod(tmp, 0o755)
+            os.chmod(in_dir, 0o755)
+            os.chmod(out_dir, 0o777)
+            script_path = in_dir / "submitted_forecast.py"
+            runner_path = in_dir / "runner.py"
+            req_path = in_dir / "request.json"
+            out_path = out_dir / "response.json"
             script_path.write_text(script_code, encoding="utf-8")
             runner_path.write_text(_HARDENED_SUBPROCESS_RUNNER_CODE, encoding="utf-8")
             req_path.write_text(
@@ -402,7 +487,7 @@ def run_isolated_predictor_batch(
                 encoding="utf-8",
             )
             for p in (script_path, runner_path, req_path):
-                os.chmod(p, 0o666)
+                os.chmod(p, 0o644)
             docker_cmd = [
                 "docker",
                 "run",
@@ -426,16 +511,18 @@ def run_isolated_predictor_batch(
                 "-e",
                 "NO_PROXY=*",
                 "-v",
-                f"{tmp}:/eval:rw",
+                f"{in_dir}:/eval_in:ro",
+                "-v",
+                f"{out_dir}:/eval_out:rw",
                 "-w",
-                "/eval",
+                "/tmp",
                 image,
                 "python3",
                 "-I",
-                "/eval/runner.py",
-                "/eval/request.json",
-                "/eval/response.json",
-                "/eval/submitted_forecast.py",
+                "/eval_in/runner.py",
+                "/eval_in/request.json",
+                "/eval_out/response.json",
+                "/eval_in/submitted_forecast.py",
             ]
             proc = subprocess.run(
                 docker_cmd,
@@ -444,13 +531,15 @@ def run_isolated_predictor_batch(
                 timeout=wall_timeout,
                 check=False,
             )
-            if not out_path.is_file():
+            if not out_path.is_file() or out_path.is_symlink():
                 stderr = (proc.stderr or "").strip() if not sanitize_exceptions else ""
                 raise RuntimeError(
                     f"forecast container exited with code {proc.returncode}"
                     + (f": {stderr}" if stderr else "")
                 )
-            return json.loads(out_path.read_text(encoding="utf-8"))
+            return json.loads(
+                read_regular_file_nofollow(out_path, max_bytes=32 * 1024 * 1024).decode("utf-8")
+            )
 
     # 3. Hardened isolated child subprocess (zero host frames, scrubbed env, -I isolated mode).
     exe = python_executable or sys.executable

@@ -16,7 +16,15 @@ from .visible_registry import audit_all_model_visible_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+FROZEN_LDB_V1_SCORING_DIGESTS: dict[str, str] = {
+    "workcell/scoring/decision.py": "4aae7616fda3d879d508471a16015f3750814d3b54d3e4e3070990573e801502",
+    "workcell/scoring/prediction.py": "64f777021aa6d7d3f9ae0cd37696fa55325c82a870ca26d0feca4787f09a6fcf",
+    "workcell/scoring/self_forecast.py": "bbe7ace44192e6005b86f44babb44d4e1de1eeab167781fb8b084df31bbce0f2",
+    "workcell/scoring/funnel.py": "d8bbc7828a1c7ac0a417611aed9354ce976d5c707cb519f28f077be9234c6ac5",
+}
+
 FROZEN_CONTRACT_DIGESTS: dict[str, str] = {
+    **FROZEN_LDB_V1_SCORING_DIGESTS,
     "organon/gyms/mechanics.py": "3bfc1bab6f3ab618a2084093976466e61dc760864a65f0d077cb401f9f242d6f",
     "organon/gyms/thermal_v2.py": "1492f4896676aa305b1ae32005c56cbf0cccec4a3b74ecc53282935dbae534bb",
     "organon/gyms/gene_regulation_v2.py": "5a1aba9681ce48c706260aff78bc0813cb7fef4cdc63bde5317c8a28499a77a8",

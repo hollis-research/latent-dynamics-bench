@@ -2,7 +2,7 @@
 """Export completed LDB v1 · Bioreactor run directories to Epoch AI ECI-ready JSON and CSV.
 
 Publishes strictly unpooled commercial decision (``D_recipe``) and out-of-distribution
-mechanistic forecasting (``P``) headlines on both native ``0–100`` and clipped ``0–1``
+mechanistic forecasting (``P``) headlines on both native ``-100 to 100`` and clipped ``0–1``
 ECI scales (``min(1.0, max(0.0, score) / 100.0)``), separated by seed pool
 (``validation`` vs ``sealed_leaderboard``) with full provenance and eligibility flags.
 """
@@ -204,7 +204,7 @@ def _world_revision(world_id: str) -> int:
 
 
 def to_eci_scale(score_native: float) -> float:
-    """Convert native ``0–100`` LDB score to clipped ``0–1`` Epoch ECI scale."""
+    """Convert native ``-100 to 100`` LDB score to clipped ``0–1`` Epoch ECI scale."""
     return min(1.0, max(0.0, float(score_native)) / 100.0)
 
 
@@ -652,7 +652,7 @@ def _summarize_seed_clustered(
 
 
 def _native_stats_to_eci(native_stats: Mapping[str, Any]) -> dict[str, Any]:
-    """Map seed-clustered native 0–100 stats to clipped 0–1 ECI scale (post-aggregation).
+    """Map seed-clustered native -100 to 100 stats to clipped 0–1 ECI scale (post-aggregation).
 
     Applies ``min(1.0, max(0.0, score) / 100.0)`` after seed-clustered averaging
     to both the point estimate and CI bounds, avoiding Jensen's inequality
@@ -1038,11 +1038,7 @@ def build_epoch_eci_export(
         "bootstrap_seed": DEFAULT_BOOTSTRAP_SEED,
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "source_dirs": [
-            (
-                Path(d).expanduser().resolve().relative_to(REPO_ROOT).as_posix()
-                if Path(d).expanduser().resolve().is_relative_to(REPO_ROOT)
-                else Path(d).expanduser().name
-            )
+            Path(d).expanduser().name or "runs"
             for d in runs_dirs
         ],
         "summary": {
@@ -1159,7 +1155,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="export_epoch_eci",
         description=(
             "Export completed LDB v1 · Bioreactor run directories to unpooled "
-            "Epoch AI ECI-ready JSON and CSV (0–100 native + 0–1 clipped ECI)."
+            "Epoch AI ECI-ready JSON and CSV (-100 to 100 native + 0–1 clipped ECI)."
         ),
     )
     parser.add_argument(

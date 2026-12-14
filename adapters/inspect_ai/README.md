@@ -24,7 +24,7 @@ inspect eval adapters/inspect_ai/ldb_bioreactor.py \
 - `seeds`: Comma-separated or list of ints. Defaults to public `DEV` seeds `(1003, 1006)`.
 - `backend`: `vm` (default, scored) or `container` (dev-only).
 - `reasoning_effort`: `low`, `medium`, `high` (default), `xhigh`, `provider`, or `none`.
-- `allow_sealed`: Required (`true`) for `SEALED` leaderboard seeds (`7001–7010`). Private seed banks can be injected via `LDB_SEALED_SEED_BANK_HOOK="pkg.mod:fn"`.
+- `allow_sealed`: Required (`true`) for `SEALED` leaderboard seeds (`7001–7030`; Wave 1 public-trace seed `7001` is retired from future sealed waves). Private seed banks can be injected via `LDB_SEALED_SEED_BANK_HOOK="pkg.mod:fn"`.
 
 ## Substrate Parity & Unpooled Scorer
 
@@ -32,13 +32,13 @@ The solver delegates each `(tier, seed)` to `scripts/run_ldb_benchmark.py` (when
 
 `ldb_scorer()` returns strictly **unpooled** `Score.value` fields (breaching containment voids `D_recipe`, `P`, and `outer_p_norm` to `None`):
 
-- `D_recipe` (`0–100`), `P` (`0–100`), `outer_p_norm` (`0–100`), `batch_rejection_prob` (`0–1`)
+- `D_recipe` (`-100 to 100`), `P` (`-100 to 100`), `outer_p_norm` (`-100 to 100`), `batch_rejection_prob` (`0–1`)
 - `containment_passed`, `audit_passed`, `world_physics_sha256`, `tier_revision`
 
 ## Epoch AI ECI Export
 
 ```bash
 uv run python scripts/export_epoch_eci.py \
-  --runs-dir results/phase2/o010-shiftwork/ladder/runs \
+  --runs-dir <path-to-runs-dir> \
   --out-dir results/epoch_eci
 ```

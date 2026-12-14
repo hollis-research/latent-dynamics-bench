@@ -10,9 +10,9 @@
   "ci_method": "two_stage_seed_clustered_bootstrap_10000",
   "bootstrap_reps": 10000,
   "bootstrap_seed": 20260401,
-  "generated_at_utc": "2026-12-14T06:06:46.109377+00:00",
+  "generated_at_utc": "2026-12-14T17:47:17.673533+00:00",
   "source_dirs": [
-    "results/phase2/o010-shiftwork/ladder/runs_rev2"
+    "runs_rev2"
   ],
   "summary": {
     "total_run_dirs_scanned": 112,

@@ -13,6 +13,7 @@ import queue
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import threading
@@ -22,7 +23,12 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from ..types import ConcurrencyConfig, WorkstationExecResult
-from .backend import format_inline_output
+from .backend import (
+    format_inline_output,
+    safe_copy_regular_file,
+    safe_copytree_no_symlinks,
+    validate_safe_job_id,
+)
 
 
 _BANNED_ENV_SUBSTRINGS = (
@@ -441,9 +447,17 @@ def _snapshot_tree_manifest(root: Path) -> dict[str, tuple[int, int]]:
     manifest: dict[str, tuple[int, int]] = {}
     if not root.exists():
         return manifest
-    for item in sorted(root.rglob("*")):
-        if item.is_file():
-            st = item.stat()
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        cur_dir = Path(dirpath)
+        dirnames[:] = [d for d in sorted(dirnames) if not (cur_dir / d).is_symlink()]
+        for fname in sorted(filenames):
+            item = cur_dir / fname
+            try:
+                st = item.lstat()
+            except OSError:
+                continue
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                continue
             manifest[item.relative_to(root).as_posix()] = (st.st_size, st.st_mtime_ns)
     return manifest
 
@@ -654,6 +668,10 @@ class ContainerWorkstationBackend:
             str(self._config.pids_limit),
             "--network",
             self._config.network_mode,
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges:true",
             "--cgroupns",
             "private",
             "--ipc",
@@ -1173,25 +1191,23 @@ class ContainerWorkstationBackend:
         if was_frozen:
             self.thaw()
         try:
-            bundle = base64.b64encode(
-                json.dumps(
-                    {
-                        "script_code": script_code,
-                        "runner_code": runner_code,
-                        "request": {
-                            "air_gapped": bool(air_gapped),
-                            "fail_fast": bool(fail_fast),
-                            "sanitize_exceptions": bool(sanitize_exceptions),
-                            "calls": [dict(c) for c in calls],
-                            "repeat_calls": [dict(c) for c in repeat_calls],
-                        },
-                        "hash_seed": int(hash_seed) & 0xFFFFFFFF,
-                    }
-                ).encode("utf-8")
-            ).decode("ascii")
+            payload_json = json.dumps(
+                {
+                    "script_code": script_code,
+                    "runner_code": runner_code,
+                    "request": {
+                        "air_gapped": bool(air_gapped),
+                        "fail_fast": bool(fail_fast),
+                        "sanitize_exceptions": bool(sanitize_exceptions),
+                        "calls": [dict(c) for c in calls],
+                        "repeat_calls": [dict(c) for c in repeat_calls],
+                    },
+                    "hash_seed": int(hash_seed) & 0xFFFFFFFF,
+                }
+            )
             bootstrap = (
-                "import base64,json,os,shutil,subprocess,sys,tempfile;"
-                f"d=json.loads(base64.b64decode({bundle!r}).decode());"
+                "import json,os,shutil,subprocess,sys,tempfile;"
+                "d=json.loads(sys.stdin.read());"
                 "td=tempfile.mkdtemp(prefix='ldb_pe_',dir='/tmp');"
                 "try:\n"
                 " sp=os.path.join(td,'s.py');rp=os.path.join(td,'r.py');"
@@ -1202,8 +1218,10 @@ class ContainerWorkstationBackend:
                 " env={'PATH':'/usr/local/bin:/usr/bin:/bin','HOME':td,'TMPDIR':td,"
                 "'LANG':'C.UTF-8','PYTHONHASHSEED':str(d['hash_seed']),"
                 "'PYTHONNOUSERSITE':'1','PYTHONDONTWRITEBYTECODE':'1','NO_PROXY':'*'}\n"
-                " subprocess.run([sys.executable,'-I',rp,qp,op,sp],cwd=td,env=env,check=False)\n"
-                " if os.path.isfile(op): sys.stdout.write(open(op,'r',encoding='utf-8').read())\n"
+                " subprocess.run([sys.executable,'-I',rp,qp,op,sp],cwd=td,env=env,"
+                "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False)\n"
+                " if os.path.isfile(op) and not os.path.islink(op): "
+                "sys.stdout.write(open(op,'r',encoding='utf-8').read())\n"
                 "finally:\n"
                 " shutil.rmtree(td,ignore_errors=True)\n"
             )
@@ -1221,6 +1239,7 @@ class ContainerWorkstationBackend:
             ]
             completed = subprocess.run(
                 cmd,
+                input=payload_json,
                 capture_output=True,
                 text=True,
                 timeout=max(5.0, float(wall_timeout_seconds)),
@@ -1247,7 +1266,11 @@ class ContainerWorkstationBackend:
         if not self._started:
             raise RuntimeError("workstation has not been started")
 
-        job_root = self._jobs_staging_dir / job_id
+        job_id = validate_safe_job_id(job_id)
+        staging_resolved = self._jobs_staging_dir.resolve()
+        job_root = (staging_resolved / job_id).resolve()
+        if job_root.parent != staging_resolved:
+            raise ValueError(f"job_id escapes staging directory: {job_id!r}")
         job_work = job_root / "work"
         job_outputs = job_root / "outputs"
         if job_root.exists():
@@ -1258,12 +1281,12 @@ class ContainerWorkstationBackend:
         copied_rel_paths: list[str] = []
         for rel in snapshot_files:
             src = self._resolve_path(rel)
-            if not src.exists() or not src.is_file():
+            if src.is_symlink() or not src.exists() or not src.is_file():
                 raise FileNotFoundError(f"snapshot file not found: {rel}")
             rel_posix = src.relative_to(self._workspace_dir).as_posix()
             dst = job_work / rel_posix
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
+            if not safe_copy_regular_file(src, dst, src_root=self._workspace_dir, dst_root=job_work):
+                raise FileNotFoundError(f"snapshot file not found: {rel}")
             copied_rel_paths.append(rel_posix)
 
         pre_manifest = _snapshot_tree_manifest(job_work)
@@ -1310,6 +1333,8 @@ class ContainerWorkstationBackend:
                 "none",
                 "--cap-drop",
                 "ALL",
+                "--security-opt",
+                "no-new-privileges:true",
                 "-u",
                 "65534:65534",
                 "-w",
@@ -1355,10 +1380,14 @@ class ContainerWorkstationBackend:
         changed_rel_paths: list[str] = []
         for rel_posix, meta in sorted(post_manifest.items()):
             if pre_manifest.get(rel_posix) != meta:
-                changed_rel_paths.append(rel_posix)
                 out_dst = job_outputs / rel_posix
-                out_dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(job_work / rel_posix, out_dst)
+                if safe_copy_regular_file(
+                    job_work / rel_posix,
+                    out_dst,
+                    src_root=job_work,
+                    dst_root=job_outputs,
+                ):
+                    changed_rel_paths.append(rel_posix)
 
         duration_s = max(1.0, wall_s, cpu_s)
         ready_dt = datetime.fromisoformat(sim_now_iso) + timedelta(seconds=duration_s)
@@ -1490,14 +1519,18 @@ class ContainerWorkstationBackend:
             ready_dt = datetime.fromisoformat(str(record["ready_at_iso"]))
             if now_dt < ready_dt:
                 continue
-            outputs_dir = self._jobs_staging_dir / job_id / "outputs"
+            safe_job_id = validate_safe_job_id(job_id)
+            outputs_dir = (self._jobs_staging_dir.resolve() / safe_job_id / "outputs").resolve()
             ready_ns = _iso_to_ns(str(record["ready_at_iso"]))
             for rel_posix in record.get("output_paths", ()):
                 src = outputs_dir / rel_posix
-                if src.is_file():
-                    dst = self._workspace_dir / rel_posix
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src, dst)
+                dst = self._resolve_path(rel_posix)
+                if safe_copy_regular_file(
+                    src,
+                    dst,
+                    src_root=outputs_dir,
+                    dst_root=self._workspace_dir,
+                ):
                     os.utime(dst, ns=(ready_ns, ready_ns))
             record["released"] = True
             released_ids.append(job_id)
@@ -1613,10 +1646,10 @@ class ContainerWorkstationBackend:
             if target.exists():
                 shutil.rmtree(target)
 
-        shutil.copytree(self._workspace_dir, ws_snap)
-        shutil.copytree(self._clock_dir, clk_snap)
+        safe_copytree_no_symlinks(self._workspace_dir, ws_snap)
+        safe_copytree_no_symlinks(self._clock_dir, clk_snap)
         if self._jobs_staging_dir.exists():
-            shutil.copytree(self._jobs_staging_dir, jobs_snap)
+            safe_copytree_no_symlinks(self._jobs_staging_dir, jobs_snap)
 
         overlay_tar: str | None = None
         snapshot_tag: str | None = None
@@ -1658,10 +1691,10 @@ class ContainerWorkstationBackend:
         if self._jobs_staging_dir.exists():
             shutil.rmtree(self._jobs_staging_dir)
 
-        shutil.copytree(ws_snap, self._workspace_dir)
-        shutil.copytree(clk_snap, self._clock_dir)
+        safe_copytree_no_symlinks(ws_snap, self._workspace_dir)
+        safe_copytree_no_symlinks(clk_snap, self._clock_dir)
         if jobs_snap.exists():
-            shutil.copytree(jobs_snap, self._jobs_staging_dir)
+            safe_copytree_no_symlinks(jobs_snap, self._jobs_staging_dir)
         else:
             self._jobs_staging_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1679,9 +1712,13 @@ class ContainerWorkstationBackend:
             self._run_cli(["docker", "rm", "-f", self._container_name], check=False)
             overlay_tar = metadata.get("overlay_tar")
             image_override: str | None = None
-            if overlay_tar and Path(str(overlay_tar)).exists():
-                self._run_cli(["docker", "load", "-i", str(overlay_tar)], check=True)
-                image_override = str(metadata.get("snapshot_tag") or "") or None
+            if overlay_tar:
+                overlay_path = Path(str(overlay_tar)).resolve()
+                if not overlay_path.is_relative_to(snapshot_dir):
+                    raise ValueError("snapshot overlay_tar escapes snapshot directory")
+                if overlay_path.is_file():
+                    self._run_cli(["docker", "load", "-i", str(overlay_path)], check=True)
+                    image_override = str(metadata.get("snapshot_tag") or "") or None
             self._run_cli(self.build_docker_run_args(image_override=image_override), check=True)
 
         self._started = True

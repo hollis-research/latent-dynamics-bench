@@ -6,18 +6,12 @@ Coordinator guide for running the **preregistered RE-Bench-style empirical `L3` 
 
 ---
 
-## 1. Study Summary & `$8,000` Starter-Grant Scope
+## 1. Study Summary & Scope
 
 - **Cohort:** `n = 3–5` industrial bioprocess / MSAT engineers (`>= 3` years USP/DSP/MSAT fed-batch scale-up + Python/modeling fluency; personal time, zero employer IP).
 - **Task:** Frozen **`Bioreactor rev 2` Level 3** (`world_physics_sha256 = 1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`) on preregistered, hash-committed seeds from **`ACTIVE_SEALED_LEADERBOARD_SEEDS`** (strictly excluding retired public-trace seed **`7001`**).
 - **Substrate Parity:** Identical air-gapped Linux workstation, `$75,000` lab budget, `42`-day simulated calendar, `2` parallel `2 L` bench reactors, `0` pilots, weekday FIFO analytical queues (`28` HPLC / `24` wet-lab slots/business day), `MAX_QUEUED_ORDERS = 64`, and verbatim `work_order.md` / `equipment_manual.md` / `sdk_reference.md`. No external LLMs or internet egress permitted.
 - **Checkpoints:** Automated snapshots of standing `submit_decision` and `submit_predictor` at **`2 h`, `4 h`, `8 h`, and `12 h`** of real active working time, scored offline with the exact deterministic `K = 2,000` (`D_recipe`) and `N = 160` (`P`) evaluators.
-- **Budget (`$8,000` Starter-Grant Line Item):**
-  - `5` MSAT engineers × `12 h` @ `$110/h` = **`$6,600`**
-  - `5` warmup + debrief stipends (`45 min` each) = **`$400`**
-  - Screening & compliance admin = **`$500`**
-  - Isolated VM hosting & contingency = **`$500`**
-  - **Total = `$8,000`** (`$4,800` at minimum `n = 3`).
 
 ---
 
@@ -30,7 +24,7 @@ Coordinator guide for running the **preregistered RE-Bench-style empirical `L3` 
    - Verified identity + signed personal-time / zero-employer-IP / NDA agreement.
 3. **Two 60-Second Screening Sanity Checks:**
    - *"In a 1,200 L E. coli fed-batch run where oxygen transfer hits the kLa ceiling post-induction, what happens to acetate, pH/base addition, and product quality — and what two levers do you adjust first?"*
-   - *"Why can an incoming yeast-extract/peptone lot pass a standard chemical CoA (amino-N, moisture, ash, endotoxin) yet still depress active holoenzyme titer at scale?"*
+   - *"When transferring a microbial fed-batch process from a 2 L bench reactor to a 1,200 L production vessel, which scale-dependent heat/mass-transfer or mixing shifts most commonly require redesigning the feed and induction strategy?"*
 
 ---
 
@@ -51,7 +45,7 @@ Coordinator guide for running the **preregistered RE-Bench-style empirical `L3` 
 
 | File | Status | Purpose |
 |---|---|---|
-| [`README.md`](README.md) | **Active** | Coordinator SOP for the preregistered `n = 3–5` empirical `L3` human pilot (`$8,000` budget) |
+| [`README.md`](README.md) | **Active** | Coordinator SOP for the preregistered `n = 3–5` empirical `L3` human pilot |
 | [`expert_briefing_packet.md`](expert_briefing_packet.md) | **Active** | Participant-safe overview of Automated Development Suite 2 (`DEV_SEED` visible facts only; zero leaked parameters or sealed seeds) |
 | [`elicitation_questionnaire.md`](elicitation_questionnaire.md) | *Archived (legacy)* | Retired survey draft retained only for provenance; not used in the active empirical pilot |
 | [`analyze_human_horizon.py`](analyze_human_horizon.py) | *Archived (legacy)* | Legacy survey analysis script retained for backward test compatibility; not used for `T_50` extrapolation |

@@ -1,6 +1,6 @@
 # Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)
 
-**Latent Dynamics Bench (`LDB`)** is an autonomous scientific discovery and decision-making benchmark published by **[Hollis Research](https://hollisresearch.org)** (nonprofit). In each scored run, an AI agent executes a budgeted, deadline-bound R&D work order inside an isolated Linux workstation connected to a seeded, asynchronous simulated laboratory, delivering two unpooled outputs: a commercial production decision (**Production, `D_recipe`**, `<= 100`, unbounded below; clipped to `[0, 1]` only in normalized ECI exports) and a held-out quantile forecasting script (**Forecast, `P`**, `<= 100`, unbounded below across `N = 160` sealed conditions).
+**Latent Dynamics Bench (`LDB`)** is an autonomous scientific discovery and decision-making benchmark published by **[Hollis Research](https://hollisresearch.org)** (501(c)(3) nonprofit). In each scored run, an AI agent executes a budgeted, deadline-bound R&D work order inside an isolated Linux workstation connected to a seeded, asynchronous simulated laboratory, delivering two unpooled outputs: a commercial production decision (**Production, `D_recipe`**, `−100 to 100`; `0` = baseline, `100` = optimal, floored at `−100`) and a held-out quantile forecasting script (**Forecast, `P`**, `−100 to 100`; `0` = marginal baseline, `100` = oracle, floored at `−100` across `N = 160` sealed conditions). Clipped `[0, 1]` scores are provided only in Epoch ECI export columns.
 
 **`Latent Dynamics Bench v1 — Bioreactor (Levels 1–3)`** ships with the permanently frozen **`Bioreactor` (`rev 2`)** suite across tiers **`L1`**, **`L2`**, and **`L3`** (`world_physics_sha256 = 1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`), built on the world-agnostic `workcell/` engine (`BaseWorldPlugin` + `importlib.metadata` `workcell.worlds` entry-point discovery).
 
@@ -109,13 +109,13 @@ To explore whether `Gemini 4 Hydrogen*`'s `16/16` `hours_exhausted` terminations
 Requirements: macOS or Linux, Python `>= 3.11`, [`uv`](https://docs.astral.sh/uv/), and QEMU / Docker for sandboxed VM or container runs.
 
 ```sh
-uv sync
+uv sync --no-lock
 uv run pytest -q
 uv run python -m workcell.cli info
 uv run python -m workcell.cli verify-digests
 ```
 
-`pytest` defaults to `-ra -n auto --dist load` (see `pyproject.toml`; pass `-n0` for serial runs).
+`pytest` defaults to `-ra -n auto --dist load` (see `pyproject.toml`; pass `-n0` for serial runs). `verify-digests` checks the frozen LDB v1 `workcell/scoring/` core files (`decision.py`, `prediction.py`, `self_forecast.py`, `funnel.py`) alongside legacy contract files (`10/10` in this public checkout).
 
 Common `workcell` CLI commands (no LLM API key required):
 
@@ -147,7 +147,7 @@ Once installed alongside this package (`pip install -e .`), `workcell.registry.l
 - `adapters/inspect_ai/` — Drop-in UK AISI Inspect AI task and unpooled scorer (`ldb_bioreactor`, `ldb_scorer`).
 - `human_baseline/` — Preregistered RE-Bench-style empirical L3 human expert pilot kit (`n = 3–5` industrial MSAT engineers on sealed L3 seeds logging score vs. real active hours at 2/4/8/12 h).
 - `paper/` — Technical report notes and preprint artifact location.
-- `organon/` — Shared transport, receipt, containment, and spend-accounting primitives.
+- `organon/` — Legacy transport, receipt, containment, and spend-accounting compatibility modules imported by `workcell/` (retained for backward compatibility; LDB v1 lives in `workcell/`).
 - `containers/` — Isolated QEMU ARM64 VM builder (`vm/`) and workstation Dockerfile (`workstation/`).
 - `docs/` — World authoring guide (`WORLD_AUTHORING.md`).
 - `research/` — Benchmark pillars, evaluation card, release split protocol, and human time-horizon protocol.

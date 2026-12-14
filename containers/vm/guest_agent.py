@@ -23,6 +23,7 @@ import select
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -656,25 +657,61 @@ def _sample_linux_pgid_cpu_seconds(root_pid: int, pgid: int) -> float:
     return float(total_ticks) / clk_tck
 
 
+def _read_regular_nofollow(path: Path, *, max_bytes: int) -> bytes | None:
+    """Read a regular file without following symlinks (defense against guest->root symlink read)."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return None
+    if st.st_size > max_bytes:
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError:
+        return None
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                return None
+            chunks.append(chunk)
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
 def _workspace_manifest(root: Path) -> dict[str, tuple[int, int, int, int]]:
     manifest: dict[str, tuple[int, int, int, int]] = {}
     if not root.exists():
         return manifest
-    for dirpath, _dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        cur_dir = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if not (cur_dir / d).is_symlink()]
         for fname in filenames:
-            p = Path(dirpath) / fname
+            p = cur_dir / fname
             try:
                 st = p.lstat()
             except OSError:
                 continue
-            if not Path(p).is_file():
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
                 continue
             crc = 0
             if st.st_size <= MAX_MANIFEST_CRC_BYTES:
-                try:
-                    crc = zlib.crc32(p.read_bytes())
-                except OSError:
-                    crc = 0
+                raw = _read_regular_nofollow(p, max_bytes=MAX_MANIFEST_CRC_BYTES)
+                crc = zlib.crc32(raw) if raw is not None else 0
             rel = p.relative_to(root).as_posix()
             manifest[rel] = (st.st_mtime_ns, st.st_size, st.st_ino, crc)
     return manifest
@@ -1054,10 +1091,12 @@ class GuestAgent:
             if pre_manifest.get(rel) != meta:
                 target = WORKSPACE_ROOT / rel
                 if meta[1] <= MAX_INLINE_SYNC_FILE_BYTES:
-                    try:
-                        changed_files[rel] = target.read_bytes().decode("utf-8")
-                    except (OSError, UnicodeDecodeError):
-                        pass
+                    raw_bytes = _read_regular_nofollow(target, max_bytes=MAX_INLINE_SYNC_FILE_BYTES)
+                    if raw_bytes is not None:
+                        try:
+                            changed_files[rel] = raw_bytes.decode("utf-8")
+                        except UnicodeDecodeError:
+                            pass
         deleted_files = sorted(rel for rel in pre_manifest if rel not in post_manifest)
 
         return {
@@ -1413,7 +1452,8 @@ class GuestAgent:
             except subprocess.TimeoutExpired:
                 return {"ok": True, "timed_out": True, "payload": None}
 
-            if not out_path.is_file():
+            raw_resp = _read_regular_nofollow(out_path, max_bytes=32 * 1024 * 1024)
+            if raw_resp is None:
                 return {
                     "ok": True,
                     "timed_out": False,
@@ -1424,7 +1464,7 @@ class GuestAgent:
                 "ok": True,
                 "timed_out": False,
                 "exit_code": int(proc.returncode),
-                "payload": json.loads(out_path.read_text(encoding="utf-8")),
+                "payload": json.loads(raw_resp.decode("utf-8")),
             }
         finally:
             shutil.rmtree(eval_root, ignore_errors=True)

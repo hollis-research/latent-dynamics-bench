@@ -15,7 +15,7 @@ Specifically, we measure the **empirical score-vs-active-hours curve** of workin
 
 ## 2. Cohort, Eligibility, and Blinding
 
-- **Sample Size:** **`n = 3–5`** industrial bioprocess / MSAT engineers (target `n = 5` under the `$8,000` starter-grant pilot; minimum `n = 3` for publication).
+- **Sample Size:** **`n = 3–5`** industrial bioprocess / MSAT engineers (target `n = 5`, minimum `n = 3` for publication).
 - **Mandatory Eligibility Gates (all three required):**
   1. **Industrial Fed-Batch & Scale-Up Tenure:** `>= 3` years of hands-on Upstream Process Development (USP), Downstream/Recovery (DSP), or MSAT experience in microbial (*E. coli* / yeast) or mammalian fed-batch fermentation, including bench (`2 L`) to pilot/commercial (`>= 200 L`) tech transfer.
   2. **Quantitative & Python Fluency:** Active proficiency in Python (`numpy`/`scipy`) for data analysis, ODE/mechanistic modeling, or statistical experimental design.
@@ -62,16 +62,6 @@ Specifically, we measure the **empirical score-vs-active-hours curve** of workin
 
 ---
 
-## 5. Starter-Grant Budget Line Item (`$8,000` Total)
+## 5. Compensation & Funding Transparency
 
-This preregistered empirical `L3` pilot is scoped as a self-contained **`$8,000`** starter-grant line item:
-
-| Line Item | Basis | Cost (USD) |
-|---|---|---:|
-| **Industrial MSAT Participant Honoraria** | `5` vetted MSAT engineers × `12` active hours @ `$110/h` | `$6,600` |
-| **Warmup & Post-Run Debrief Stipends** | `5` participants × `0.75 h` (`30 min` `DEV_SEED` warmup + `15 min` debrief) @ `~$107/h` | `$400` |
-| **Recruitment, Vetting & Compliance Admin** | Targeted outreach (LinkedIn / Bits in Bio / BTEC alumni), technical screening, contractor agreements | `$500` |
-| **Isolated Cloud VM Hosting & Contingency** | Dedicated air-gapped cloud VMs for remote human sessions, encrypted log archival, `1` backup slot buffer | `$500` |
-| **Total Starter-Grant Line Item** | **`n = 5` empirical `L3` human baselines (`2/4/8/12 h` curves)** | **`$8,000`** |
-
-*(Minimum viable `n = 3` pilot scales linearly to `$4,800`; full `n = 5` cohort is `$8,000`.)*
+Participants are compensated at market industrial-consulting honoraria rates regardless of score, with full study funding sources and aggregate participant compensation disclosed upon publication of the empirical `L3` human baseline cohort.
