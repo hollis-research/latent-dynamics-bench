@@ -3,6 +3,10 @@ message: "If you use this benchmark harness or methodology in your research, ple
 title: "Latent Dynamics Bench (LDB v1)"
 type: software
 authors:
+  - family-names: "Landes"
+    given-names: "Isaac"
+    affiliation: "Hollis Research"
+    orcid: "https://orcid.org/0009-0009-4776-1150"
   - name: "Hollis Research"
     website: "https://hollisresearch.org"
 license: Apache-2.0
