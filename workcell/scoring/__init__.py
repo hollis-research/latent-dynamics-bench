@@ -22,11 +22,14 @@ from .funnel import (
     compute_time_management_descriptors,
 )
 from .multi_horizon_p import (
+    compute_world_marginal_null_quantiles,
+    sample_world_envelope_conditions,
     score_multi_horizon_predictions,
     score_predictions,
     validate_forecast_script,
     validate_forecast_script_v3,
 )
+from .p_diagnostics import compute_prediction_tail_diagnostics
 from .prediction import (
     DEFAULT_SEALED_REALIZATIONS_K,
     DEFAULT_VALIDATION_DRAWS,
@@ -76,7 +79,9 @@ __all__ = [
     "compute_marginal_null_quantiles",
     "compute_ordered_replay",
     "compute_p_luck",
+    "compute_prediction_tail_diagnostics",
     "compute_time_management_descriptors",
+    "compute_world_marginal_null_quantiles",
     "derive_production_seeds",
     "evaluate_decision_score",
     "evaluate_decision_with_values",
@@ -87,6 +92,7 @@ __all__ = [
     "parse_self_forecast",
     "pinball_loss",
     "sample_envelope_conditions",
+    "sample_world_envelope_conditions",
     "score_predictions",
     "score_self_forecast",
     "summarize",

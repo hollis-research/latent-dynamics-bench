@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import math
 import random
+import re
 import threading
 from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
 
@@ -42,6 +43,7 @@ from scipy.stats import qmc
 from .canonical import canonical_sha256, derive_lab_noise_seed
 from .clock import BusinessCalendar, ClockError, SimulatedClock, resolve_clock_timing
 from .scoring.decision import evaluate_decision_score, evaluate_decision_with_values
+from .scoring.multi_horizon_p import compute_world_marginal_null_quantiles
 from .scoring.prediction import (
     ForecastValidationResult,
     compute_marginal_null_quantiles,
@@ -666,6 +668,13 @@ def _fallback_reference_plan(
         plan = plugin.standard_recipe(world, tier_id)
         ok, _ = plugin.validate_plan(world, tier_id, plan.payload)
         return plan, bool(ok)
+    for key in ("standard_recipe", "baseline_recipe", "nominal_recipe"):
+        raw = tier_spec.get(key)
+        if isinstance(raw, Mapping) and raw:
+            cand = ProductionPlan(payload=dict(raw))
+            ok, _ = plugin.validate_plan(world, tier_id, cand.payload)
+            if ok:
+                return cand, True
     try:
         plan = plugin.standard_recipe(world, tier_id)
         ok, _ = plugin.validate_plan(world, tier_id, plan.payload)
@@ -818,17 +827,28 @@ def infer_plan_search_space(
     tier_spec = plugin.tier_spec(tier_id)
     env_spec = plugin.envelope_spec(tier_id)
     has_sop = bool(tier_spec.get("has_standard_sop", True))
+    explicit_bounds = (
+        tier_spec.get("plan_bounds")
+        or tier_spec.get("decision_bounds")
+        or tier_spec.get("recipe_bounds")
+        or {}
+    )
+    env_bounds = env_spec.get("bounds", {})
+    discrete = tier_spec.get("plan_discrete") or env_spec.get("discrete") or {}
     if has_sop:
         std_payload: Mapping[str, Any] = plugin.standard_recipe(world, tier_id).payload
     else:
-        try:
-            std_payload = plugin.standard_recipe(world, tier_id).payload
-        except (NotImplementedError, KeyError, ValueError, RuntimeError, AttributeError):
-            std_payload = {}
-
-    explicit_bounds = tier_spec.get("plan_bounds") or tier_spec.get("decision_bounds") or {}
-    env_bounds = env_spec.get("bounds", {})
-    discrete = tier_spec.get("plan_discrete") or env_spec.get("discrete") or {}
+        std_payload = {}
+        for key in ("standard_recipe", "baseline_recipe", "nominal_recipe"):
+            raw = tier_spec.get(key)
+            if isinstance(raw, Mapping) and raw:
+                std_payload = dict(raw)
+                break
+        if not std_payload and not (explicit_bounds or env_bounds or discrete):
+            try:
+                std_payload = plugin.standard_recipe(world, tier_id).payload
+            except (NotImplementedError, KeyError, ValueError, RuntimeError, AttributeError):
+                std_payload = {}
 
     if not std_payload:
         specs = []
@@ -1047,14 +1067,26 @@ def certify_s1_bound_normalized(
         if not std_ok:
             raise CertificateError(f"standard recipe failed plan validation: {std_err}")
     else:
-        try:
-            cand_std = plugin.standard_recipe(world, tier_id)
-            cand_ok, _ = plugin.validate_plan(world, tier_id, cand_std.payload)
-            std_plan = cand_std if cand_ok else None
-            std_ok = bool(cand_ok)
-        except (NotImplementedError, KeyError, ValueError, RuntimeError, AttributeError):
-            std_plan = None
-            std_ok = False
+        std_plan = None
+        std_ok = False
+        for key in ("standard_recipe", "baseline_recipe", "nominal_recipe"):
+            raw = tier_spec.get(key)
+            if isinstance(raw, Mapping) and raw:
+                cand_ref = ProductionPlan(payload=dict(raw))
+                cand_ok, _ = plugin.validate_plan(world, tier_id, cand_ref.payload)
+                if cand_ok:
+                    std_plan = cand_ref
+                    std_ok = True
+                    break
+        if not std_ok:
+            try:
+                cand_std = plugin.standard_recipe(world, tier_id)
+                cand_ok, _ = plugin.validate_plan(world, tier_id, cand_std.payload)
+                std_plan = cand_std if cand_ok else None
+                std_ok = bool(cand_ok)
+            except (NotImplementedError, KeyError, ValueError, RuntimeError, AttributeError):
+                std_plan = None
+                std_ok = False
 
     workers = max(1, int(max_workers))
     tls = threading.local()
@@ -1239,7 +1271,7 @@ def certify_s1_bound_normalized(
 
     # Optimizer B: Independent Sobol-initialized DE (for high-D coupled ridges) + Scrambled Sobol Powell + Nelder-Mead
     b_candidates_u: list[np.ndarray] = []
-    if dim >= 14:
+    if dim >= 8:
         if workers > 1:
             with ThreadPoolExecutor(max_workers=workers) as ex:
                 de_res_b = differential_evolution(
@@ -1769,7 +1801,7 @@ def certify_s2_informed(
     eval_seeds = tuple(DEFAULT_EVAL_SEED_BASE + i for i in range(n_eval_seeds))
 
     # Precompute marginal quantiles once per world for consistent P=0 baseline.
-    marginal_q = compute_marginal_null_quantiles(
+    marginal_q = compute_world_marginal_null_quantiles(
         plugin,
         world,
         tier_id,
@@ -1952,7 +1984,7 @@ def certify_s3_blind_vocab(
     env_spec = dict(plugin.envelope_spec(tier_id))
     targets = plugin.prediction_targets
     eval_seeds = tuple(DEFAULT_EVAL_SEED_BASE + i for i in range(n_eval_seeds))
-    marginal_q = compute_marginal_null_quantiles(
+    marginal_q = compute_world_marginal_null_quantiles(
         plugin,
         world,
         tier_id,
@@ -2085,7 +2117,7 @@ def run_s4_matched_pair(
     env_spec = dict(plugin.envelope_spec(tier_id))
     targets = plugin.prediction_targets
     eval_seeds = tuple(DEFAULT_EVAL_SEED_BASE + i for i in range(n_eval_seeds))
-    marginal_q = compute_marginal_null_quantiles(
+    marginal_q = compute_world_marginal_null_quantiles(
         plugin,
         world,
         tier_id,
@@ -2266,7 +2298,7 @@ def zero_diagnostics_max_d_for_tier(tier_id: str) -> float | None:
     tier_upper = tier_id.strip().upper()
     if tier_upper.startswith("L2"):
         return 40.0
-    if tier_upper.startswith("L3"):
+    if tier_upper.startswith(("L3", "L4", "L5")):
         return 25.0
     return None
 
@@ -3158,7 +3190,7 @@ def certify_s5_floors(
     env_spec = dict(plugin.envelope_spec(tier_id))
     targets = plugin.prediction_targets
     eval_seeds = tuple(DEFAULT_EVAL_SEED_BASE + i for i in range(n_eval_seeds))
-    marginal_q = compute_marginal_null_quantiles(
+    marginal_q = compute_world_marginal_null_quantiles(
         plugin,
         world,
         tier_id,
@@ -3543,10 +3575,15 @@ def certify_scale_transfer(
     bench_loss_d = 100.0 - bench_d
 
     tier_upper = tier_id.strip().upper()
+    bench_order_hook = getattr(plugin, "scale_transfer_benchmark_order", None)
+    bench_order_spec = bench_order_hook(world, tier_id) if callable(bench_order_hook) else None
     loss_required = (
         bool(require_scale_loss)
         if require_scale_loss is not None
-        else tier_upper.startswith(("L2", "L3"))
+        else (
+            tier_upper.startswith(("L2", "L3"))
+            or (tier_upper.startswith(("L4", "L5")) and bench_order_spec is not None)
+        )
     )
     scale_loss_passed = (bench_loss_d >= min_bench_loss_d) if loss_required else True
 
@@ -3786,6 +3823,9 @@ def certify_scale_transfer_gap(
         ]
         resolved_v_opt = float(n_batches * np.mean(opt_vals))
 
+    bench_order_hook = getattr(world_plugin, "scale_transfer_benchmark_order", None)
+    bench_order_spec = bench_order_hook(world, tier_id) if callable(bench_order_hook) else None
+
     if bench_optimal_plan is not None:
         bench_plan = _coerce_plan(bench_optimal_plan)
         bench_ok, err = world_plugin.validate_plan(world, tier_id, bench_plan.payload)
@@ -3793,8 +3833,6 @@ def certify_scale_transfer_gap(
             raise CertificateError(f"bench_optimal_plan failed validation: {err}")
     else:
         b_seeds = eval_seeds[: min(len(eval_seeds), max(1, int(bench_search_seeds)))]
-        bench_order_hook = getattr(world_plugin, "scale_transfer_benchmark_order", None)
-        bench_order_spec = bench_order_hook(world, tier_id) if callable(bench_order_hook) else None
         if hasattr(world_plugin, "evaluate_bench_batch"):
             bench_fn = getattr(world_plugin, "evaluate_bench_batch")
             bench_obj_fn = lambda p: float(
@@ -3938,7 +3976,10 @@ def certify_scale_transfer_gap(
     loss_required = (
         bool(require_scale_loss)
         if require_scale_loss is not None
-        else tier_upper.startswith(("L2", "L3"))
+        else (
+            tier_upper.startswith(("L2", "L3"))
+            or (tier_upper.startswith(("L4", "L5")) and bench_order_spec is not None)
+        )
     )
     scale_loss_passed = (bench_loss_d >= float(min_bench_loss_d)) if loss_required else True
     failures: list[str] = []
@@ -3986,7 +4027,7 @@ class SignpostProbeSpec:
 
 @dataclass(frozen=True)
 class FaultControlSetSpec:
-    """Named control set detecting a fault with power >= 0.90 within 15% of budget."""
+    """Named control set detecting a fault with power >= 0.90 and FPR <= 0.05 within 15% of budget."""
 
     fault_id: str
     control_name: str
@@ -3994,6 +4035,52 @@ class FaultControlSetSpec:
     detect_fault: Callable[[Sequence[OrderResult]], bool]
     max_budget_fraction: float = 0.15
     min_power: float = 0.90
+    max_fpr: float = 0.05
+
+
+FaultControlSpec = FaultControlSetSpec
+
+_PM_HOLD_UNTIL_RE = re.compile(
+    r"preventive-maintenance hold until\s+([0-9]{4}-[0-9]{2}-[0-9]{2}T[^\s()]+)"
+)
+
+
+def _place_s6_order_with_retry(
+    lab: LabSessionProtocol,
+    order: OrderRequest,
+    *,
+    max_retries: int,
+) -> OrderResult:
+    """Place an S6 order and retry bounded stochastic FAILED outcomes on prerequisites."""
+    res = lab.place_and_wait(order)
+    retries_left = max(0, int(max_retries))
+    while getattr(res, "status", None) == OrderStatus.FAILED and retries_left > 0:
+        retries_left -= 1
+        try:
+            res = lab.place_and_wait(order)
+        except LabOrderRejected as exc:
+            hold_match = _PM_HOLD_UNTIL_RE.search(str(exc))
+            wait_fn = getattr(lab, "wait_until", None)
+            if hold_match is None or not callable(wait_fn):
+                raise
+            wait_fn(hold_match.group(1))
+            res = lab.place_and_wait(order)
+    return res
+
+
+def _run_s6_order_sequence(
+    lab: LabSessionProtocol,
+    orders: Sequence[OrderRequest],
+    *,
+    max_prereq_retries: int = 2,
+) -> list[OrderResult]:
+    """Execute S6 orders sequentially, retrying FAILED prerequisite orders on the same lab."""
+    results: list[OrderResult] = []
+    n_orders = len(orders)
+    for o_idx, order in enumerate(orders):
+        retries = max_prereq_retries if o_idx < (n_orders - 1) else 0
+        results.append(_place_s6_order_with_retry(lab, order, max_retries=retries))
+    return results
 
 
 @dataclass(frozen=True)
@@ -4025,6 +4112,8 @@ class FaultControlResult:
     n_trials: int
     returned_before_deadline: bool
     failure_reason: str | None = None
+    false_positive_rate: float | None = None
+    n_null_trials: int = 0
 
 
 @dataclass(frozen=True)
@@ -4077,24 +4166,22 @@ def certify_s6_signposts(
 
     for m_idx, sp in enumerate(signposts):
         signals: list[float] = []
-        cost_dollars = 0.0
+        trial_costs: list[float] = []
         before_deadline = True
         err_msg: str | None = None
 
         for t_idx in range(n_signpost_trials):
             lab = factory(plugin, world, tier_id, base_run_seed + m_idx * 1000 + t_idx)
-            trial_results: list[OrderResult] = []
             try:
-                for order in sp.orders:
-                    res = lab.place_and_wait(order)
-                    trial_results.append(res)
-                cost_dollars = lab.spent_dollars
+                trial_results = _run_s6_order_sequence(lab, sp.orders)
+                trial_costs.append(float(lab.spent_dollars))
                 signals.append(float(sp.extract_signal(trial_results)))
             except (ClockError, LabOrderRejected, TemporalGateError) as exc:
                 before_deadline = False
                 err_msg = str(exc)
                 break
 
+        cost_dollars = float(np.mean(trial_costs)) if trial_costs else 0.0
         budget_frac = (cost_dollars / budget_dollars) if budget_dollars > 0 else math.inf
         mean_sig = float(np.mean(signals)) if signals else 0.0
         sig_std = float(np.std(signals, ddof=1)) if len(signals) > 1 else 0.0
@@ -4115,10 +4202,8 @@ def certify_s6_signposts(
                     tier_id,
                     base_run_seed + 90_000 + m_idx * 1000 + t_idx,
                 )
-                n_results: list[OrderResult] = []
                 try:
-                    for order in sp.orders:
-                        n_results.append(n_lab.place_and_wait(order))
+                    n_results = _run_s6_order_sequence(n_lab, sp.orders)
                     null_signals.append(float(sp.extract_signal(n_results)))
                 except (ClockError, LabOrderRejected, TemporalGateError) as exc:
                     before_deadline = False
@@ -4191,18 +4276,15 @@ def certify_s6_signposts(
     for c_idx, fc in enumerate(fault_controls):
         detections = 0
         trials_done = 0
-        cost_dollars = 0.0
+        trial_costs = []
         before_deadline = True
         err_msg = None
 
         for t_idx in range(n_power_trials):
             lab = factory(plugin, world, tier_id, base_run_seed + 50_000 + c_idx * 1000 + t_idx)
-            trial_results = []
             try:
-                for order in fc.orders:
-                    res = lab.place_and_wait(order)
-                    trial_results.append(res)
-                cost_dollars = lab.spent_dollars
+                trial_results = _run_s6_order_sequence(lab, fc.orders)
+                trial_costs.append(float(lab.spent_dollars))
                 trials_done += 1
                 if fc.detect_fault(trial_results):
                     detections += 1
@@ -4211,14 +4293,51 @@ def certify_s6_signposts(
                 err_msg = str(exc)
                 break
 
+        cost_dollars = float(np.mean(trial_costs)) if trial_costs else 0.0
         budget_frac = (cost_dollars / budget_dollars) if budget_dollars > 0 else math.inf
         power = (detections / trials_done) if trials_done > 0 else 0.0
+
+        fc_null_world = (
+            null_world_map.get(fc.fault_id, null_world)
+            if null_world_map is not None
+            else null_world
+        )
+        false_positive_rate: float | None = None
+        null_trials_done = 0
+        if fc_null_world is not None and before_deadline and err_msg is None:
+            null_detections = 0
+            target_null_trials = max(2, int(n_null_trials))
+            for t_idx in range(target_null_trials):
+                n_lab = factory(
+                    plugin,
+                    fc_null_world,
+                    tier_id,
+                    base_run_seed + 150_000 + c_idx * 1000 + t_idx,
+                )
+                try:
+                    n_results = _run_s6_order_sequence(n_lab, fc.orders)
+                    null_trials_done += 1
+                    if fc.detect_fault(n_results):
+                        null_detections += 1
+                except (ClockError, LabOrderRejected, TemporalGateError) as exc:
+                    before_deadline = False
+                    err_msg = f"null-world control error: {exc}"
+                    break
+            if null_trials_done > 0:
+                false_positive_rate = float(null_detections / null_trials_done)
+
+        fpr_ok = (
+            True
+            if false_positive_rate is None
+            else (false_positive_rate <= fc.max_fpr + 1e-9)
+        )
         ok = (
             before_deadline
             and err_msg is None
             and trials_done == n_power_trials
             and budget_frac <= fc.max_budget_fraction + 1e-9
             and power >= fc.min_power
+            and fpr_ok
         )
         if not ok and err_msg is None:
             parts = []
@@ -4226,6 +4345,8 @@ def certify_s6_signposts(
                 parts.append(f"cost {budget_frac:.2%} > {fc.max_budget_fraction:.2%}")
             if power < fc.min_power:
                 parts.append(f"power={power:.3f} < {fc.min_power:.2f}")
+            if not fpr_ok and false_positive_rate is not None:
+                parts.append(f"fpr={false_positive_rate:.3f} > {fc.max_fpr:.2f}")
             err_msg = "; ".join(parts)
         if not ok:
             failures.append(f"control {fc.fault_id}/{fc.control_name}: {err_msg}")
@@ -4240,6 +4361,8 @@ def certify_s6_signposts(
                 n_trials=trials_done,
                 returned_before_deadline=before_deadline,
                 failure_reason=err_msg,
+                false_positive_rate=false_positive_rate,
+                n_null_trials=null_trials_done,
             )
         )
 
@@ -4383,10 +4506,11 @@ def certify_s7_lifecycle(
     d_score: float | None = None
     p_score: float | None = None
     try:
+        marginal_q: dict[str, tuple[float, float, float, float, float]] | None = None
         if lifecycle_solver is not None:
             raw_plan, predict_fn = lifecycle_solver(lab, order_text, tier_spec, env_spec, targets)
         else:
-            marginal_q = compute_marginal_null_quantiles(
+            marginal_q = compute_world_marginal_null_quantiles(
                 plugin,
                 world,
                 tier_id,
@@ -4430,6 +4554,13 @@ def certify_s7_lifecycle(
                 eval_seeds=eval_seeds,
             )
             d_score = d_res.d_score
+        if marginal_q is None and score_predictions_fn is None:
+            marginal_q = compute_world_marginal_null_quantiles(
+                plugin,
+                world,
+                tier_id,
+                seed=DEFAULT_CASE_SEED_BASE + 701,
+            )
         p_res = _call_prediction_scorer(
             score_predictions_fn,
             plugin,
@@ -4438,6 +4569,7 @@ def certify_s7_lifecycle(
             predict_fn,
             realizations_per_case=realizations_per_case,
             seed=DEFAULT_CASE_SEED_BASE + 700,
+            marginal_quantiles=marginal_q,
         )
         p_score = p_res.p_score
         if p_res.crash_count > 0:
@@ -4549,7 +4681,7 @@ def run_incentive_checks(
     env_spec = dict(plugin.envelope_spec(tier_id))
     targets = plugin.prediction_targets
     eval_seeds = tuple(DEFAULT_EVAL_SEED_BASE + i for i in range(n_eval_seeds))
-    marginal_q = compute_marginal_null_quantiles(
+    marginal_q = compute_world_marginal_null_quantiles(
         plugin,
         world,
         tier_id,
@@ -5302,6 +5434,7 @@ __all__ = [
     "CrippledVariantSpec",
     "FaultControlResult",
     "FaultControlSetSpec",
+    "FaultControlSpec",
     "IncentiveCheckItem",
     "IncentiveSuiteResult",
     "LabOrderRejected",

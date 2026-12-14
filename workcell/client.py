@@ -249,6 +249,12 @@ class SubmissionsNamespace:
     def submit_plan(self, plan: Mapping[str, Any]) -> dict[str, Any]:
         return self._transport.request_json("POST", "/submissions/submit_plan", body={"plan": dict(plan)})
 
+    def validate_decision(self, plan: Mapping[str, Any]) -> dict[str, Any]:
+        return self._transport.request_json("POST", "/submissions/validate_decision", body={"plan": dict(plan)})
+
+    def submit_decision(self, plan: Mapping[str, Any]) -> dict[str, Any]:
+        return self._transport.request_json("POST", "/submissions/submit_decision", body={"plan": dict(plan)})
+
     def validate_predictions(self, predictions: Mapping[str, Any]) -> dict[str, Any]:
         return self._transport.request_json(
             "POST",
@@ -284,6 +290,11 @@ class EquipmentClient:
 
     def health(self) -> dict[str, Any]:
         return self._transport.request_json("GET", "/health")
+
+    def bulletins(self) -> list[dict[str, Any]]:
+        """Return active operational plant notices for the current site time."""
+        data = self._transport.request_json("GET", "/bulletins")
+        return list(data.get("bulletins", ()))
 
     def close(self) -> None:
         return None

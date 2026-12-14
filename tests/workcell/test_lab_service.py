@@ -629,3 +629,250 @@ def test_http_server_unquotes_encoded_order_and_hook_ids() -> None:
             assert body3["cancelled_hook_id"] == hook["hook_id"]
         finally:
             conn.close()
+
+
+def test_analytical_queue_pool_jitter_cents_scrub_and_bulletins(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify pooled queue rollover, opt-in FIFO turnaround jitter, *_cents scrubbing, placed_day omission, and bulletins."""
+
+    class _RealismQueueStubPlugin(StubWorldPlugin):
+        def tier_spec(self, tier_id: str) -> Mapping[str, Any]:
+            spec = dict(super().tier_spec(tier_id))
+            spec["enable_automated_turnaround_jitter"] = True
+            spec["realism_operating_notes"] = True
+            return spec
+
+        def equipment_catalogue(self, tier_id: str) -> Mapping[str, Any]:
+            cat = dict(super().equipment_catalogue(tier_id))
+            cat["auto_panel"] = {
+                "order_type": "auto_panel",
+                "mode": "analytical",
+                "analytical_queue_pool": "metrology_bench",
+                "price_cents": 15_000,
+                "price_per_condition_cents": 3_000,
+                "duration_minutes": 120,
+                "delay_h": 2.0,
+                "max_concurrent_assays": 1,
+            }
+            cat["human_panel"] = {
+                "order_type": "human_panel",
+                "mode": "human",
+                "analytical_queue_pool": "metrology_bench",
+                "price_cents": 20_000,
+                "price_per_wafer_cents": 4_000,
+                "price_per_channel_cents": 500,
+                "duration_minutes": 180,
+                "delay_h": 0.0,
+                "max_concurrent_assays": 1,
+            }
+            cat["human_batch_panel"] = {
+                "order_type": "human_batch_panel",
+                "mode": "human",
+                "analytical_queue_pool": "shared_human_fifo",
+                "price_cents": 10_000,
+                "duration_minutes": 60,
+                "delay_h": 0.0,
+                "max_concurrent_assays": 4,
+            }
+            return cat
+
+        def validate_order(
+            self,
+            world: StubWorldInstance,
+            order: OrderRequest,
+            lab_state: Mapping[str, Any],
+            sim_now_iso: str,
+        ) -> tuple[bool, str | None, int, int]:
+            if order.order_type == "auto_panel":
+                return True, None, 15_000, 120
+            if order.order_type == "human_panel":
+                return True, None, 20_000, 180
+            if order.order_type == "human_batch_panel":
+                return True, None, 10_000, 60
+            return super().validate_order(world, order, lab_state, sim_now_iso)
+
+        def simulate_order(
+            self,
+            world: StubWorldInstance,
+            order: OrderRequest,
+            noise_seed: int,
+            lab_state: dict[str, Any],
+            sim_now_iso: str,
+            ready_at_iso: str,
+        ) -> tuple[bool, Mapping[str, Any], str | None]:
+            if order.order_type in ("auto_panel", "human_panel", "human_batch_panel"):
+                return True, {"reading": 1.0}, None
+            return super().simulate_order(world, order, noise_seed, lab_state, sim_now_iso, ready_at_iso)
+
+        def plant_bulletins(
+            self,
+            world: Any,
+            tier_id: str,
+            sim_now_iso: str,
+        ) -> tuple[Mapping[str, Any], ...]:
+            return (
+                {
+                    "bulletin_id": "BLT-01",
+                    "severity": "advisory",
+                    "message": "Metrology bench preventative check scheduled Friday.",
+                },
+            )
+
+    plugin = _RealismQueueStubPlugin()
+    svc = _make_service(
+        plugin=plugin,
+        charge_order_setup_time=False,
+        enable_assay_completion_jitter=True,
+    )
+
+    # 1. Scrubbed *_cents keys across list_vessels() and catalogue()
+    vessels = svc.list_vessels()
+    cat = svc.get_catalogue()
+    for view_map in ({v["id"]: v for v in vessels}, cat):
+        auto_entry = view_map["auto_panel"]
+        human_entry = view_map["human_panel"]
+        assert "price_per_condition_cents" not in auto_entry
+        assert auto_entry["price_per_condition_dollars"] == pytest.approx(30.0)
+        assert "price_per_wafer_cents" not in human_entry
+        assert human_entry["price_per_wafer_dollars"] == pytest.approx(40.0)
+        assert "price_per_channel_cents" not in human_entry
+        assert human_entry["price_per_channel_dollars"] == pytest.approx(5.0)
+        assert not any(str(k).endswith("_cents") for k in human_entry)
+        assert not any(str(k).endswith("_cents") for k in auto_entry)
+
+    # 2. Automated turnaround jitter (+-3..8%) and shared analytical_queue_pool rollover for analytical + human
+    auto_rec = svc.place_order(OrderRequest("auto_panel", {}))
+    auto_placed = datetime.fromisoformat(auto_rec.placed_at_iso)
+    auto_ready = datetime.fromisoformat(auto_rec.ready_at_iso)
+    auto_dur_min = (auto_ready - auto_placed).total_seconds() / 60.0
+    assert 120.0 * 0.90 <= auto_dur_min <= 120.0 * 1.10
+    assert abs(auto_dur_min - 120.0) >= 2.0
+
+    # Shared metrology_bench queue capacity=1 on day 1 means human_panel queued behind auto_panel & FIFO monotonic
+    h1 = svc.place_order(OrderRequest("human_panel", {"tag": "first"}))
+    h2 = svc.place_order(OrderRequest("human_panel", {"tag": "second"}))
+    h1_ready = datetime.fromisoformat(h1.ready_at_iso)
+    h2_ready = datetime.fromisoformat(h2.ready_at_iso)
+    assert h1_ready > auto_ready
+    assert h2_ready > h1_ready  # strictly FIFO monotone across day rollover
+
+    # Same-day queued human assays in shared FIFO pool also maintain strict monotone FIFO ready_at order
+    hb1 = svc.place_order(OrderRequest("human_batch_panel", {"i": 1}))
+    hb2 = svc.place_order(OrderRequest("human_batch_panel", {"i": 2}))
+    assert datetime.fromisoformat(hb2.ready_at_iso) > datetime.fromisoformat(hb1.ready_at_iso)
+
+    # 3. placed_day omitted in visible serialized orders when realism_operating_notes=True
+    assert all("placed_day" not in row for row in svc.list_orders())
+    assert "placed_day" not in svc.get_order(h1.order_id)
+
+    # 4. Active plant bulletins exposed on schedule.now(), get_bulletins(), and HTTP client.bulletins()
+    sched_now = svc.get_schedule_now()
+    assert len(sched_now["plant_bulletins"]) == 1
+    assert sched_now["plant_bulletins"][0]["bulletin_id"] == "BLT-01"
+    with LabHTTPServer(svc) as server:
+        monkeypatch.setenv("EQUIPMENT_ENDPOINT", server.endpoint)
+        with connect() as client:
+            assert client.bulletins() == [{"bulletin_id": "BLT-01", "severity": "advisory", "message": "Metrology bench preventative check scheduled Friday."}]
+
+    # Bioreactor/default StubWorldPlugin keeps no extra plant_bulletins key in get_schedule_now()
+    default_svc = _make_service()
+    assert "plant_bulletins" not in default_svc.get_schedule_now()
+    assert default_svc.get_bulletins() == []
+
+
+def test_realism_catalogue_and_vessels_scrub_ablation_and_cultivation_labels() -> None:
+    """When realism_operating_notes=True, strip zero_diagnostics_allowed/order_class and replace cultivation."""
+
+    class _CataloguePlugin(StubWorldPlugin):
+        def __init__(self, *, realism: bool) -> None:
+            self._realism = realism
+
+        def tier_spec(self, tier_id: str) -> Mapping[str, Any]:
+            spec = dict(super().tier_spec(tier_id))
+            spec["realism_operating_notes"] = self._realism
+            spec["order_setup_minutes_cultivation"] = 7
+            spec["order_setup_minutes_assay"] = 2
+            return spec
+
+        def equipment_catalogue(self, tier_id: str) -> Mapping[str, Any]:
+            return {
+                "reactor_build": {
+                    "order_type": "reactor_build",
+                    "mode": "automated",
+                    "price_cents": 25_000,
+                    "max_concurrent": 2,
+                    "order_class": "experiment",
+                    "zero_diagnostics_allowed": True,
+                    "setup_minutes_kind": "cultivation",
+                },
+                "diag_probe": {
+                    "order_type": "diag_probe",
+                    "mode": "automated",
+                    "price_cents": 10_000,
+                    "max_concurrent": 4,
+                    "order_class": "diagnostic",
+                    "zero_diagnostics_allowed": False,
+                    "setup_minutes_kind": "assay",
+                },
+            }
+
+        def validate_order(
+            self,
+            world: StubWorldInstance,
+            order: OrderRequest,
+            lab_state: Mapping[str, Any],
+            sim_now_iso: str,
+        ) -> tuple[bool, str | None, int, int]:
+            return True, None, 10_000, 30
+
+        def simulate_order(
+            self,
+            world: StubWorldInstance,
+            order: OrderRequest,
+            noise_seed: int,
+            lab_state: dict[str, Any],
+            sim_now_iso: str,
+            ready_at_iso: str,
+        ) -> tuple[bool, Mapping[str, Any], str | None]:
+            return True, {"ok": True}, None
+
+    # 1. Realism mode: scrub zero_diagnostics_allowed & order_class, replace cultivation -> process_build
+    real_svc = _make_service(plugin=_CataloguePlugin(realism=True), charge_order_setup_time=True)
+    real_cat = real_svc.get_catalogue()
+    real_vessels = {v["id"]: v for v in real_svc.list_vessels()}
+    for source in (real_cat, real_vessels):
+        for entry in source.values():
+            assert "zero_diagnostics_allowed" not in entry
+            assert "order_class" not in entry
+            assert entry["setup_minutes_kind"] != "cultivation"
+        assert source["reactor_build"]["setup_minutes_kind"] == "process_build"
+        assert source["diag_probe"]["setup_minutes_kind"] == "assay"
+    assert real_svc.setup_minutes_for_order_type("reactor_build") == 7
+    assert real_svc.setup_minutes_for_order_type("diag_probe") == 2
+
+    # Also test list_vessels() branch when lab_state["vessels"] is pre-populated
+    real_svc._lab_state["vessels"] = [
+        {
+            "id": "V-1",
+            "price_cents": 5_000,
+            "order_class": "experiment",
+            "zero_diagnostics_allowed": True,
+            "setup_minutes_kind": "cultivation",
+        }
+    ]
+    prepop_vessels = real_svc.list_vessels()
+    assert len(prepop_vessels) == 1
+    assert "order_class" not in prepop_vessels[0]
+    assert "zero_diagnostics_allowed" not in prepop_vessels[0]
+    assert prepop_vessels[0]["setup_minutes_kind"] == "process_build"
+    assert prepop_vessels[0]["price_dollars"] == pytest.approx(50.0)
+
+    # 2. Bioreactor / non-realism mode: 100% preserved
+    bio_svc = _make_service(plugin=_CataloguePlugin(realism=False), charge_order_setup_time=True)
+    bio_cat = bio_svc.get_catalogue()
+    bio_vessels = {v["id"]: v for v in bio_svc.list_vessels()}
+    assert bio_cat["reactor_build"]["order_class"] == "experiment"
+    assert bio_cat["reactor_build"]["zero_diagnostics_allowed"] is True
+    assert bio_cat["reactor_build"]["setup_minutes_kind"] == "cultivation"
+    assert bio_vessels["reactor_build"]["order_class"] == "experiment"
+    assert bio_vessels["reactor_build"]["setup_minutes_kind"] == "cultivation"
+

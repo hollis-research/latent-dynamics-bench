@@ -1743,3 +1743,291 @@ def test_s1_vstar_monotonicity_across_known_and_cached_plans() -> None:
     assert reconciled["v_optimum"] >= res_with.v_optimum - 1e-6
     assert reconciled["updated_from_cached"] is True
     assert reconciled["optimum_plan"] == pytest.approx(true_peak.payload)
+
+
+def test_s6_fault_controls_enforce_null_world_fpr_and_l4_l5_scale_loss() -> None:
+    from workcell.certificates import FaultControlSpec, infer_plan_search_space
+    from tests.workcell.test_multiworld_plumbing import SignedNonSopWorldPlugin
+
+    assert zero_diagnostics_max_d_for_tier("L4") == pytest.approx(25.0)
+    assert zero_diagnostics_max_d_for_tier("L5") == pytest.approx(25.0)
+
+    plugin = CalibratedStubWorld()
+    base = plugin.generate_world(seed=11, tier_id="L1")
+    faulty_world = FaultyWorldInstance(base=base, fault_active=True)
+    null_world = FaultyWorldInstance(base=base, fault_active=False)
+
+    sp = [
+        SignpostProbeSpec(
+            mechanism_id="biased_probe_fault",
+            kind="fault",
+            orders=(OrderRequest("quick_probe", {"x": 1.68}),),
+            extract_signal=lambda res: float(res[0].data["signal"]),
+            null_expectation_mean=base.alpha * math.exp(0.0),
+            null_expectation_std=0.02,
+        )
+    ]
+    good_ctrl = FaultControlSpec(
+        fault_id="biased_probe_fault",
+        control_name="probe_vs_assay_check",
+        orders=(
+            OrderRequest("quick_probe", {"x": 1.68}),
+            OrderRequest("slow_assay", {"x": 1.68, "u": 0.37}),
+        ),
+        detect_fault=lambda res: abs(float(res[0].data["signal"]) - float(res[1].data["yield_a"]) / 1.42) > 0.20,
+        max_fpr=0.05,
+    )
+    res_ok = certify_s6_signposts(
+        plugin,
+        faulty_world,
+        "L1",
+        signposts=sp,
+        fault_controls=[good_ctrl],
+        n_signpost_trials=8,
+        n_power_trials=12,
+        null_world=null_world,
+        n_null_trials=20,
+    )
+    assert res_ok.passed is True
+    assert res_ok.controls[0].false_positive_rate is not None
+    assert res_ok.controls[0].false_positive_rate <= 0.05
+    assert res_ok.controls[0].n_null_trials == 20
+
+    # Noisy fault control that fires on >5% of null_world trials must fail S6!
+    noisy_ctrl = FaultControlSpec(
+        fault_id="biased_probe_fault",
+        control_name="overtrigger_check",
+        orders=(OrderRequest("quick_probe", {"x": 1.68}),),
+        detect_fault=lambda res: True,
+        max_fpr=0.05,
+    )
+    res_fail = certify_s6_signposts(
+        plugin,
+        faulty_world,
+        "L1",
+        signposts=sp,
+        fault_controls=[noisy_ctrl],
+        n_signpost_trials=8,
+        n_power_trials=10,
+        null_world=null_world,
+        n_null_trials=20,
+    )
+    assert res_fail.passed is False
+    assert res_fail.controls[0].passed is False
+    assert res_fail.controls[0].false_positive_rate == pytest.approx(1.0)
+    assert any("fpr=1.000" in f for f in res_fail.failures)
+
+    # L4/L5 scale_loss_required enforces gap when scale_transfer_benchmark_order is defined
+    class _L4ScaleHookPlugin(SignedNonSopWorldPlugin):
+        def supported_tiers(self) -> tuple[str, ...]:
+            return ("L4", "L5")
+
+        def scale_transfer_benchmark_order(
+            self, world: Any, tier_id: str
+        ) -> tuple[str, Mapping[str, Any]] | None:
+            return ("bench_150mm", {"scale_vessel": "bench_150mm"})
+
+    l4_plugin = _L4ScaleHookPlugin()
+    l4_world = l4_plugin.generate_world(1001, "L4")
+    _ = infer_plan_search_space(l4_plugin, l4_world, "L4")
+    gap_l4 = certify_scale_transfer_gap(
+        l4_plugin,
+        l4_world,
+        "L4",
+        bench_optimal_plan=ProductionPlan(payload={"anneal_temp": 700.0, "etch_bias": 0.0}),
+        v_standard=0.0,
+        v_optimum=100_000.0,
+        n_eval_seeds=8,
+    )
+    assert gap_l4.scale_loss_required is True
+
+
+def test_s1_fallback_nominal_recipe_10d_sobol_and_s6_prereq_retry() -> None:
+    """Verify nominal_recipe S1 fallback, 10D Sobol+DE activation, and S6 prerequisite retry accounting."""
+    from datetime import datetime, timedelta
+    from workcell.certificates import _fallback_reference_plan, certify_s1_bound_normalized, infer_plan_search_space
+    from workcell.types import BatchOutcome, OrderStatus
+
+    class _Dim10NominalAndFlakyS6Plugin(CalibratedStubWorld):
+        world_id = "dim10_flaky_s6_stub"
+
+        def tier_spec(self, tier_id: str) -> Mapping[str, Any]:
+            spec = dict(super().tier_spec(tier_id))
+            spec["has_standard_sop"] = False
+            spec["nominal_recipe"] = {f"p{i}": 0.25 for i in range(10)}
+            spec["recipe_bounds"] = {f"p{i}": (0.0, 1.0) for i in range(10)}
+            return spec
+
+        def standard_recipe(self, world: Any, tier_id: str) -> ProductionPlan:
+            raise AssertionError("Should not invoke standard_recipe when has_standard_sop=False")
+
+        def validate_plan(self, world: Any, tier_id: str, plan: Mapping[str, Any]) -> tuple[bool, str | None]:
+            return True, None
+
+        def evaluate_production_batch(
+            self,
+            world: Any,
+            tier_id: str,
+            plan: ProductionPlan,
+            batch_seed: int,
+        ) -> BatchOutcome:
+            val = sum((float(plan.payload[f"p{i}"]) - 0.75) ** 2 for i in range(10))
+            score = max(0.0, 100.0 - 20.0 * val)
+            return BatchOutcome(
+                seed=batch_seed,
+                batch_value_dollars=score * 100.0,
+                rejected=False,
+            )
+
+        def equipment_catalogue(self, tier_id: str) -> Mapping[str, Any]:
+            cat = dict(super().equipment_catalogue(tier_id))
+            cat["prereq_lot"] = {"price_cents": 20_000, "duration_minutes": 30, "scale": "coupon"}
+            cat["metro_read"] = {"price_cents": 10_000, "duration_minutes": 15, "scale": "metrology"}
+            cat["pm_prereq_lot"] = {"price_cents": 20_000, "duration_minutes": 30, "scale": "coupon"}
+            cat["always_fail_lot"] = {"price_cents": 5_000, "duration_minutes": 15, "scale": "coupon"}
+            return cat
+
+        def validate_order(
+            self,
+            world: Any,
+            order: OrderRequest,
+            lab_state: Mapping[str, Any],
+            sim_now_iso: str,
+        ) -> tuple[bool, str | None, int, int]:
+            if order.order_type == "prereq_lot":
+                return True, None, 20_000, 30
+            if order.order_type == "pm_prereq_lot":
+                hold_iso = lab_state.get("pm_hold_until")
+                if hold_iso and datetime.fromisoformat(sim_now_iso) < datetime.fromisoformat(str(hold_iso)):
+                    return False, f"Chamber 'coupon' is under 24 h preventive-maintenance hold until {hold_iso} (24.0 h remaining).", 0, 0
+                return True, None, 20_000, 30
+            if order.order_type == "always_fail_lot":
+                return True, None, 5_000, 15
+            if order.order_type == "metro_read":
+                wid = str(order.payload.get("wafer_id") or "")
+                if wid not in set(lab_state.get("built_wafers") or ()):
+                    return False, f"Unknown wafer_id {wid!r}", 0, 0
+                return True, None, 10_000, 15
+            return super().validate_order(world, order, lab_state, sim_now_iso)
+
+        def simulate_order(
+            self,
+            world: Any,
+            order: OrderRequest,
+            noise_seed: int,
+            lab_state: dict[str, Any],
+            sim_now_iso: str,
+            ready_at_iso: str,
+        ) -> tuple[bool, Mapping[str, Any], str | None]:
+            if order.order_type in ("prereq_lot", "pm_prereq_lot"):
+                tries = int(lab_state.get(f"tries_{order.order_type}", 0)) + 1
+                lab_state[f"tries_{order.order_type}"] = tries
+                if tries == 1:
+                    if order.order_type == "pm_prereq_lot":
+                        lab_state["pm_hold_until"] = (datetime.fromisoformat(ready_at_iso) + timedelta(hours=24)).isoformat()
+                    return False, {"failure_time_h": 0.25}, "stochastic chamber glitch"
+                lab_state.setdefault("built_wafers", []).append("W-0001-01")
+                return True, {"wafer_id": "W-0001-01"}, None
+            if order.order_type == "always_fail_lot":
+                lab_state["always_fail_calls"] = int(lab_state.get("always_fail_calls", 0)) + 1
+                return False, {}, "persistent failure"
+            if order.order_type == "metro_read":
+                return True, {"signal": 5.0}, None
+            return super().simulate_order(world, order, noise_seed, lab_state, sim_now_iso, ready_at_iso)
+
+    p = _Dim10NominalAndFlakyS6Plugin()
+    w = p.generate_world(seed=7, tier_id="L1")
+    fallback, fallback_src = _fallback_reference_plan(p, w, "L1")
+    assert fallback.payload == {f"p{i}": 0.25 for i in range(10)}
+    assert fallback_src is True
+
+    space = infer_plan_search_space(p, w, "L1")
+    s1 = certify_s1_bound_normalized(
+        p,
+        w,
+        "L1",
+        search_space=space,
+        n_eval_seeds=8,
+        n_search_seeds=4,
+        n_random_plans=16,
+        de_maxiter=4,
+        de_popsize=4,
+        n_sobol_starts=12,
+        n_local_polishes=1,
+        require_graded_band_if_present=False,
+    )
+    assert s1.v_optimizer_b > s1.v_standard
+
+    sp_retry = SignpostProbeSpec(
+        mechanism_id="flaky_build_signpost",
+        kind="surprise",
+        orders=(
+            OrderRequest("prereq_lot", {}),
+            OrderRequest("metro_read", {"wafer_id": "W-0001-01"}),
+        ),
+        extract_signal=lambda res: float(res[1].data["signal"]),
+        null_expectation_mean=0.0,
+        null_expectation_std=0.25,
+    )
+    sp_pm_retry = SignpostProbeSpec(
+        mechanism_id="pm_hold_build_signpost",
+        kind="surprise",
+        orders=(
+            OrderRequest("pm_prereq_lot", {}),
+            OrderRequest("metro_read", {"wafer_id": "W-0001-01"}),
+        ),
+        extract_signal=lambda res: float(res[1].data["signal"]),
+        null_expectation_mean=0.0,
+        null_expectation_std=0.25,
+    )
+    s6_ok = certify_s6_signposts(
+        p,
+        w,
+        "L1",
+        signposts=[sp_retry, sp_pm_retry],
+        fault_controls=[],
+        n_signpost_trials=3,
+        n_power_trials=1,
+    )
+    assert s6_ok.passed is True, s6_ok.failures
+    # Retry cost ($200 fail + $200 retry + $100 metrology = $500) is counted in signpost cost!
+    assert s6_ok.signposts[0].cost_dollars == pytest.approx(500.0)
+    assert s6_ok.signposts[1].cost_dollars == pytest.approx(500.0)
+
+    # Bounded to max 2 retries (3 attempts total) when prerequisite permanently fails
+    always_fail_sp = SignpostProbeSpec(
+        mechanism_id="always_fail_signpost",
+        kind="surprise",
+        orders=(
+            OrderRequest("always_fail_lot", {}),
+            OrderRequest("metro_read", {"wafer_id": "W-0001-01"}),
+        ),
+        extract_signal=lambda res: 0.0,
+        null_expectation_mean=0.0,
+        null_expectation_std=0.1,
+    )
+    observed_calls: list[int] = []
+
+    def _tracking_factory(plugin_obj: Any, world_obj: Any, tid: str, rseed: int) -> CertificationLabSession:
+        sess = CertificationLabSession(plugin_obj, world_obj, tid, run_seed=rseed)
+        observed_calls.append(1)
+        # Attach a reference so we can assert call count via session order history
+        observed_calls[-1] = id(sess)
+        sessions.append(sess)
+        return sess
+
+    sessions: list[CertificationLabSession] = []
+    s6_fail = certify_s6_signposts(
+        p,
+        w,
+        "L1",
+        signposts=[always_fail_sp],
+        fault_controls=[],
+        n_signpost_trials=1,
+        n_power_trials=1,
+        lab_factory=_tracking_factory,
+    )
+    assert s6_fail.passed is False
+    assert s6_fail.signposts[0].returned_before_deadline is False
+    assert "Unknown wafer_id" in str(s6_fail.signposts[0].failure_reason)
+    assert sum(1 for o in sessions[0].order_history if o.order_type == "always_fail_lot" and o.status == OrderStatus.FAILED) == 3

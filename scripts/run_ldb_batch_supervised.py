@@ -85,12 +85,16 @@ def build_run_id(
     seed: int,
     backend: str = "vm",
     run_tag: str | None = None,
+    world: str | None = None,
 ) -> str:
     """Construct the exact run_id used by ``scripts/run_o010_3model_ladder.py``."""
     norm_tier = normalize_tier_id(tier)
     raw_tag = str(run_tag or "").strip()
     tag_suffix = f"-{re.sub(r'[^a-zA-Z0-9._-]+', '-', raw_tag).strip('-')}" if raw_tag else ""
-    return f"o010-{model}-{norm_tier.lower()}-seed{int(seed)}-{backend}{tag_suffix}"
+    resolved_world = str(world or DEFAULT_WORLD_ID).strip() or DEFAULT_WORLD_ID
+    world_slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", resolved_world).strip("-") or "world"
+    world_prefix = f"{world_slug}-" if resolved_world != DEFAULT_WORLD_ID else ""
+    return f"o010-{world_prefix}{model}-{norm_tier.lower()}-seed{int(seed)}-{backend}{tag_suffix}"
 
 
 def write_json_atomic(path: Path, payload: Mapping[str, Any]) -> Path:
@@ -589,6 +593,7 @@ class BatchRunSpec:
             seed=self.seed,
             backend=self.backend,
             run_tag=self.run_tag,
+            world=self.world,
         )
 
     @property

@@ -258,6 +258,7 @@ class SimulatedClock:
         if minutes < 0:
             raise ValueError("minutes must be non-negative")
         crossed_shift = False
+        next_shift_start_iso: str | None = None
         if minutes == 0:
             return {"crossed_shift": False, "now_iso": self.now_iso}
 
@@ -269,23 +270,28 @@ class SimulatedClock:
             crossed_shift = True
             completion = self._now + timedelta(minutes=minutes)
             next_shift = self._next_shift_start_after(completion)
+            next_shift_start_iso = next_shift.isoformat()
             self._now = min(self._deadline, next_shift)
             self._shift_index += 1
             self._shift_minutes_used = 0
         else:
             crossed_shift = True
             next_shift = self._next_shift_start_after(self._now)
+            next_shift_start_iso = next_shift.isoformat()
             self._shift_index += 1
             self._shift_minutes_used = min(self._shift_duration_minutes, minutes)
             self._now = min(self._deadline, next_shift + timedelta(minutes=minutes))
 
-        return {
+        result: dict[str, object] = {
             "crossed_shift": crossed_shift,
             "now_iso": self.now_iso,
             "hours_remaining": self.hours_remaining,
             "deadline_reached": self.deadline_reached,
             "hours_exhausted": self.hours_exhausted,
         }
+        if next_shift_start_iso is not None:
+            result["next_shift_start_iso"] = next_shift_start_iso
+        return result
 
     def charge_agent_turn(self, *, used_tools: bool) -> dict[str, object]:
         """Charge configured action minutes if tools ran, or empty-turn minutes if none ran."""

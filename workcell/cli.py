@@ -86,17 +86,144 @@ def _cmd_audit_visible(args: argparse.Namespace) -> int:
 
 
 def _cmd_scripted_lifecycle(args: argparse.Namespace) -> int:
-    from .runtime import run_scripted_lifecycle
+    from contextlib import nullcontext
+    from datetime import datetime, timedelta
+    import inspect
+    import tempfile
+
+    from .canonical import canonical_sha256
+    from .clock import SimulatedClock, resolve_clock_timing
+    from .events import EventQueue, HookRegistry
+    from .lab_service import LabService
+    from .ledger import ProjectLedger
+    from .runtime import DefaultPredictorValidator, run_scripted_lifecycle
+    from .seeds import compute_world_physics_sha256
+    from .types import ConcurrencyConfig, RunMetadata
+    from .workstation.container import (
+        ContainerBackendConfig,
+        ContainerWorkstationBackend,
+        resolve_container_image,
+    )
 
     plugin = load_world(args.world)
-    out_dir = Path(args.output_dir) if args.output_dir else None
-    result = run_scripted_lifecycle(
-        plugin,
-        tier_id=args.tier,
-        run_seed=args.seed,
-        output_dir=out_dir,
+    tier_id = str(args.tier)
+    seed = int(args.seed)
+    world = plugin.generate_world(seed, tier_id)
+    tier_spec = dict(plugin.tier_spec(tier_id))
+    env_spec = dict(plugin.envelope_spec(tier_id))
+
+    start_iso = str(tier_spec["start_iso"])
+    if tier_spec.get("deadline_iso"):
+        deadline_iso = str(tier_spec["deadline_iso"])
+    else:
+        deadline_days = int(tier_spec.get("deadline_days", 28))
+        deadline_iso = (datetime.fromisoformat(start_iso) + timedelta(days=deadline_days)).isoformat()
+
+    clock = SimulatedClock(
+        start_iso=start_iso,
+        deadline_iso=deadline_iso,
+        timezone=plugin.site_timezone,
+        hours_allocated=float(tier_spec.get("hours_allocated", 40.0)),
+        **resolve_clock_timing(tier_spec),
     )
-    print(json.dumps({"stop_reason": str(result.stop_reason), "requests_used": result.requests_used}, indent=2))
+    event_queue = EventQueue(run_seed=seed)
+    hook_registry = HookRegistry()
+    ledger = ProjectLedger.from_tier_spec(tier_spec)
+    ledger.bind_clock(clock)
+    lab_service = LabService(
+        world_plugin=plugin,
+        run_seed=seed,
+        tier_id=tier_id,
+        world=world,
+        clock=clock,
+        event_queue=event_queue,
+        hook_registry=hook_registry,
+        ledger=ledger,
+    )
+
+    out_dir = Path(args.output_dir).expanduser().resolve() if args.output_dir else None
+    dir_ctx = (
+        nullcontext(out_dir)
+        if out_dir is not None
+        else tempfile.TemporaryDirectory(prefix=f"workcell-scripted-{plugin.world_id}-{tier_id}-")
+    )
+    with dir_ctx as raw_root:
+        root = Path(raw_root)
+        ws_dir = root / "workstation"
+        harness_dir = root / "harness"
+        snapshot_dir = root / "snapshot"
+        ws_dir.mkdir(parents=True, exist_ok=True)
+        harness_dir.mkdir(parents=True, exist_ok=True)
+        snapshot_dir.mkdir(parents=True, exist_ok=True)
+
+        workstation = ContainerWorkstationBackend(
+            work_dir=ws_dir,
+            config=ContainerBackendConfig(
+                image=resolve_container_image(plugin),
+                dry_run_local=True,
+                timezone=plugin.site_timezone,
+                shift_duration_seconds=float(clock.shift_duration_minutes * 60),
+            ),
+        )
+        phys_fn = getattr(plugin, "physics_sha256", None)
+        if callable(phys_fn):
+            world_physics_sha = str(phys_fn())
+        else:
+            plugin_file = inspect.getsourcefile(type(plugin))
+            if plugin_file:
+                world_physics_sha = compute_world_physics_sha256(Path(plugin_file).resolve().parent)
+            else:
+                world_physics_sha = canonical_sha256({"world_id": plugin.world_id})
+
+        metadata = RunMetadata(
+            git_commit="cli",
+            spec_sha256=canonical_sha256(env_spec),
+            lab_order_sha256=canonical_sha256({"text": plugin.lab_order_text(world, tier_id)}),
+            tier_spec_sha256=canonical_sha256(tier_spec),
+            model_profile={"model": "scripted-lifecycle"},
+            concurrency=ConcurrencyConfig(max_concurrent_runs=1, threads_per_run=1, housekeeping_threads=1),
+            world_id=plugin.world_id,
+            tier_id=tier_id,
+            run_seed=seed,
+            is_development_world=True,
+            tier_revision=str(tier_spec.get("tier_revision") or "LDB-v2.0"),
+            world_physics_sha256=world_physics_sha,
+            envelope_spec_sha256=canonical_sha256(env_spec),
+        )
+        result = run_scripted_lifecycle(
+            plugin,
+            tier_id=tier_id,
+            run_seed=seed,
+            workstation=workstation,
+            ledger=ledger,
+            lab_service=lab_service,
+            clock=clock,
+            event_queue=event_queue,
+            hook_registry=hook_registry,
+            harness_dir=harness_dir,
+            metadata=metadata,
+            snapshot_dir=snapshot_dir,
+            predictor_validator=DefaultPredictorValidator(n_draws=10, determinism_checks=2),
+        )
+
+    print(
+        json.dumps(
+            {
+                "world_id": plugin.world_id,
+                "tier_id": tier_id,
+                "stop_reason": str(result.stop_reason),
+                "requests_used": result.requests_used,
+                "hours_used": result.hours_used,
+                "has_standing_decision": result.standing_decision is not None,
+                "has_standing_predictor": result.standing_predictor is not None,
+                "final_window_status": (
+                    result.final_window_outcome.status if result.final_window_outcome is not None else None
+                ),
+                "output_dir": str(out_dir) if out_dir is not None else None,
+            },
+            indent=2,
+        )
+    )
     return 0
 
 

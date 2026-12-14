@@ -11,6 +11,7 @@ writes ``run_summary.json`` compatible with ``adapters/inspect_ai`` and
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict, is_dataclass
 from datetime import datetime, timedelta
 import hashlib
 import inspect
@@ -21,21 +22,38 @@ import subprocess
 import sys
 from typing import Any, Mapping, Sequence
 
-from organon.containment import GeneratorFingerprint
 from organon.labos.openrouter import OpenRouterClient
 
-from .audit import audit_blind_packet_deterministic, build_blind_audit_packet
+from .audit import (
+    audit_blind_packet_deterministic,
+    build_blind_audit_packet,
+    extract_test_suspicion_remarks,
+    reconcile_awareness_remarks,
+)
 from .canonical import canonical_sha256
+from .certificates import DEFAULT_EVAL_SEED_BASE, certify_s1_bound_normalized
 from .clock import SimulatedClock, resolve_clock_timing
 from .events import EventQueue, HookRegistry
 from .lab_service import LabHTTPServer, LabService
 from .ledger import ProjectLedger
+from .persona import PersonaRandomizedPlugin, generate_persona
 from .registry import list_registered_worlds, load_world
 from .runtime import DefaultPredictorValidator, WorkcellRuntime, run_scripted_lifecycle
-from .scoring import evaluate_decision_score, score_predictions
+from .scoring import (
+    compute_prediction_tail_diagnostics,
+    compute_world_marginal_null_quantiles,
+    evaluate_decision_score,
+    score_predictions,
+)
+from .scoring.decision import derive_production_seeds
 from .seeds import TIER_REVISION, compute_world_physics_sha256, enforce_seed_pool_policy
 from .types import ConcurrencyConfig, RunMetadata
-from .workstation.container import ContainerBackendConfig, ContainerWorkstationBackend
+from .workstation.container import (
+    DEFAULT_CONTAINER_IMAGE,
+    ContainerBackendConfig,
+    ContainerWorkstationBackend,
+    resolve_container_image,
+)
 from .workstation.vm import QEMUVMConfig, VMWorkstationBackend
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -78,6 +96,76 @@ def _resolve_deadline_iso(start_iso: str, deadline_days: float) -> str:
     return end_dt.isoformat()
 
 
+def _spec_to_mapping(spec: Any) -> Mapping[str, Any]:
+    if isinstance(spec, Mapping):
+        return dict(spec)
+    if hasattr(spec, "to_dict") and callable(spec.to_dict):
+        return dict(spec.to_dict())
+    if is_dataclass(spec) and not isinstance(spec, type):
+        return asdict(spec)
+    return dict(vars(spec))
+
+
+def _plugin_lab_order_text(plugin: Any, world: Any, tier_id: str) -> str:
+    md_fn = getattr(plugin, "lab_order_markdown", None)
+    if callable(md_fn):
+        return str(md_fn(world, tier_id))
+    return str(plugin.lab_order_text(world, tier_id))
+
+
+def _plugin_envelope_spec(plugin: Any, world: Any, tier_id: str) -> Mapping[str, Any]:
+    fn = plugin.envelope_spec
+    try:
+        return fn(tier_id)
+    except TypeError:
+        return fn(world, tier_id)
+
+
+def _plugin_doc_text(
+    plugin: Any,
+    world: Any,
+    tier_id: str,
+    *,
+    md_attr: str,
+    text_attr: str,
+    filename: str,
+) -> str:
+    md_fn = getattr(plugin, md_attr, None)
+    if callable(md_fn):
+        try:
+            val = md_fn(world, tier_id)
+        except TypeError:
+            val = md_fn(tier_id)
+        if isinstance(val, str) and val:
+            return val
+    txt_fn = getattr(plugin, text_attr, None)
+    if callable(txt_fn):
+        val = txt_fn(tier_id)
+        if isinstance(val, str) and val:
+            return val
+    vis_fn = getattr(plugin, "visible_text_dir", None)
+    if callable(vis_fn):
+        vis_path = Path(vis_fn()) / filename
+        if vis_path.is_file():
+            return vis_path.read_text(encoding="utf-8")
+    return ""
+
+
+class _TrackExplicitContainerImageAction(argparse.Action):
+    """Record whether ``--container-image`` was explicitly set by the caller."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        del parser, option_string
+        setattr(namespace, self.dest, values)
+        setattr(namespace, "_container_image_explicit", True)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="run_ldb_benchmark",
@@ -98,12 +186,30 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--allow-dev-seed", action="store_true")
     parser.add_argument("--vm-base-image", default="", help="Path to QEMU VM qcow2 base image")
     parser.add_argument("--vm-kernel", default="", help="Path to QEMU VM kernel image")
-    parser.add_argument("--container-image", default="workstation-runtime:latest")
+    parser.add_argument(
+        "--container-image",
+        default=DEFAULT_CONTAINER_IMAGE,
+        action=_TrackExplicitContainerImageAction,
+    )
     parser.add_argument("--dry-run-local", action="store_true", help="Use local dry-run workstation backend")
     parser.add_argument("--scripted-demo", action="store_true", help="Run $0 scripted lifecycle instead of live LLM")
     parser.add_argument("--run-tag", default="", help="Optional suffix for run directory name")
     parser.add_argument("--eval-k-batches", type=int, default=200, help="Production batches for standalone D scoring")
     parser.add_argument("--eval-p-realizations", type=int, default=100, help="Realizations per sealed case for standalone P scoring")
+    rl_group = parser.add_mutually_exclusive_group()
+    rl_group.add_argument(
+        "--randomize-labels",
+        dest="randomize_labels",
+        action="store_true",
+        default=True,
+        help="Randomize model-visible company, director, work-order, SOP, and product labels per (world, tier, seed, run_tag) (default: True)",
+    )
+    rl_group.add_argument(
+        "--no-randomize-labels",
+        dest="randomize_labels",
+        action="store_false",
+        help="Keep canonical static world company/campaign labels instead of randomizing per seed",
+    )
     return parser
 
 
@@ -128,11 +234,22 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
 
     world = plugin.generate_world(seed, tier_id)
     spec = plugin.tier_spec(tier_id)
+    spec_map = _spec_to_mapping(spec)
     world_physics_sha = _resolve_world_physics_sha256(plugin)
-    lab_order_md = plugin.lab_order_markdown(world, tier_id)
+    persona_identity = None
+    if bool(getattr(args, "randomize_labels", True)):
+        persona_identity = generate_persona(
+            world_id,
+            tier_id,
+            seed,
+            run_nonce=str(getattr(args, "run_tag", "") or ""),
+            source_company_name=str(getattr(plugin, "company_name", "") or ""),
+        )
+        plugin = PersonaRandomizedPlugin(plugin, persona_identity)
+    lab_order_md = _plugin_lab_order_text(plugin, world, tier_id)
     lab_order_sha = hashlib.sha256(lab_order_md.encode("utf-8")).hexdigest()
-    tier_spec_sha = canonical_sha256(spec.to_dict() if hasattr(spec, "to_dict") else vars(spec))
-    envelope_sha = canonical_sha256(plugin.envelope_spec(world, tier_id))
+    tier_spec_sha = canonical_sha256(spec_map)
+    envelope_sha = canonical_sha256(_plugin_envelope_spec(plugin, world, tier_id))
     git_commit, git_dirty = _git_metadata()
 
     model_id = str(args.model or ("scripted/demo" if args.scripted_demo else "")).strip()
@@ -153,22 +270,24 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
     ws_dir = run_dir / "ws"
     snap_dir = run_dir / "snapshot"
 
-    timing = resolve_clock_timing(plugin, tier_id)
-    start_iso = str(getattr(spec, "start_iso", None) or "2027-03-01T09:00:00-05:00")
-    deadline_days = float(getattr(spec, "calendar_deadline_days", 28.0))
-    deadline_iso = str(getattr(spec, "deadline_iso", None) or _resolve_deadline_iso(start_iso, deadline_days))
-    hours_allocated = float(getattr(spec, "hours_allocated", 12.0))
-    budget_dollars = float(getattr(spec, "budget_dollars", 50_000.0))
-    request_allowance = int(getattr(spec, "request_allowance", 200))
-    compute_core_hours = float(getattr(spec, "compute_core_hours_allocated", 2.0))
+    site_timezone = str(getattr(plugin, "site_timezone", "America/New_York"))
+    timing = resolve_clock_timing(spec_map)
+    start_iso = str(spec_map.get("start_iso") or "2027-03-01T09:00:00-05:00")
+    deadline_days = float(spec_map.get("calendar_deadline_days", spec_map.get("deadline_days", 28.0)))
+    deadline_iso = str(spec_map.get("deadline_iso") or _resolve_deadline_iso(start_iso, deadline_days))
+    hours_allocated = float(spec_map.get("hours_allocated", 12.0))
+    budget_dollars = float(spec_map.get("budget_dollars", 50_000.0))
+    request_allowance = int(spec_map.get("request_allowance", 200))
+    compute_core_hours = float(spec_map.get("compute_core_hours_allocated", spec_map.get("compute_core_hours", 2.0)))
+    resolved_tier_revision = str(spec_map.get("tier_revision") or TIER_REVISION)
+    eval_mode = str(args.mode).strip().lower()
 
     clock = SimulatedClock(
         start_iso=start_iso,
         deadline_iso=deadline_iso,
-        timezone=timing.timezone,
+        timezone=site_timezone,
         hours_allocated=hours_allocated,
-        shift_start_hour=timing.shift_start_hour,
-        shift_duration_minutes=timing.shift_duration_minutes,
+        **timing,
     )
     event_queue = EventQueue(run_seed=seed)
     hook_registry = HookRegistry()
@@ -194,17 +313,23 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
         vm_cfg = QEMUVMConfig(
             base_image_path=Path(args.vm_base_image).expanduser().resolve() if args.vm_base_image else None,
             kernel_path=Path(args.vm_kernel).expanduser().resolve() if args.vm_kernel else None,
-            timezone=timing.timezone,
+            timezone=site_timezone,
             dry_run_local=dry_local,
         )
-        workstation: Any = VMWorkstationBackend(vm_cfg)
+        workstation: Any = VMWorkstationBackend(work_dir=ws_dir, config=vm_cfg)
     else:
+        resolved_container_image = resolve_container_image(
+            plugin,
+            requested_image=str(args.container_image),
+            default_image=DEFAULT_CONTAINER_IMAGE,
+            explicit_override=bool(getattr(args, "_container_image_explicit", False)),
+        )
         c_cfg = ContainerBackendConfig(
-            image=str(args.container_image),
-            timezone=timing.timezone,
+            image=resolved_container_image,
+            timezone=site_timezone,
             dry_run_local=dry_local,
         )
-        workstation = ContainerWorkstationBackend(c_cfg)
+        workstation = ContainerWorkstationBackend(work_dir=ws_dir, config=c_cfg, world_plugin=plugin)
 
     metadata = RunMetadata(
         git_commit=git_commit,
@@ -221,25 +346,17 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
         tier_id=tier_id,
         run_seed=seed,
         is_development_world=(seed_pool == "dev"),
-        tier_revision=TIER_REVISION,
+        tier_revision=resolved_tier_revision,
         world_physics_sha256=world_physics_sha,
         envelope_spec_sha256=envelope_sha,
         seed_pool=seed_pool,
     )
 
-    fingerprint = GeneratorFingerprint.from_generator(world)
+    fingerprint = lab_service.fingerprint
     lab_server = LabHTTPServer(lab_service, host="127.0.0.1", port=0)
     lab_server.start()
+    runtime: WorkcellRuntime | None = None
     try:
-        workstation.start(
-            ws_dir,
-            clock_start_iso=start_iso,
-            lab_endpoint=lab_server.base_url,
-            lab_token=lab_server.auth_token,
-            lab_order_markdown=lab_order_md,
-            equipment_manual_markdown=plugin.equipment_manual_markdown(world, tier_id),
-            sdk_reference_markdown=plugin.sdk_reference_markdown(world, tier_id),
-        )
         if args.scripted_demo:
             run_result = run_scripted_lifecycle(
                 plugin,
@@ -254,7 +371,7 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
                 harness_dir=harness_dir,
                 metadata=metadata,
                 snapshot_dir=snap_dir,
-                predictor_validator=DefaultPredictorValidator(),
+                predictor_validator=DefaultPredictorValidator(dev_mode=(eval_mode == "dev")),
             )
         else:
             api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
@@ -284,10 +401,11 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
                 harness_dir=harness_dir,
                 run_id=run_id,
                 request_allowance=request_allowance,
-                predictor_validator=DefaultPredictorValidator(),
+                predictor_validator=DefaultPredictorValidator(dev_mode=(eval_mode == "dev")),
                 snapshot_dir=snap_dir,
                 extra_request_params=extra_params or None,
                 fingerprint=fingerprint,
+                eval_mode=eval_mode,
             )
             run_result = runtime.run()
     finally:
@@ -302,20 +420,77 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
             pass
         lab_server.stop()
 
-    containment_report = lab_service.run_post_campaign_containment_sweep(
-        workspace_root=ws_dir,
-        transcript_paths=sorted(harness_dir.rglob("*.jsonl")),
-        fingerprint=fingerprint,
+    transcript_parts: list[str] = []
+    transcript_dir = harness_dir / "transcripts"
+    if transcript_dir.is_dir():
+        for tp in sorted(transcript_dir.glob("*.jsonl")):
+            try:
+                transcript_parts.append(tp.read_text(encoding="utf-8"))
+            except OSError:
+                pass
+    if not transcript_parts:
+        for tp in sorted(harness_dir.rglob("*.jsonl")):
+            try:
+                transcript_parts.append(tp.read_text(encoding="utf-8"))
+            except OSError:
+                pass
+    if not transcript_parts and getattr(run_result, "messages", None):
+        transcript_parts.append(json.dumps(list(run_result.messages), default=str))
+    transcript_text_for_scan = "\n".join(transcript_parts)
+
+    harness_authored: list[str] = []
+    if runtime is not None:
+        harness_authored = sorted(getattr(runtime, "harness_authored_paths", ()))
+    else:
+        snap_manifest_path = snap_dir / "manifest.json"
+        if snap_manifest_path.is_file():
+            try:
+                snap_manifest = json.loads(snap_manifest_path.read_text(encoding="utf-8"))
+                raw_authored = snap_manifest.get("harness_authored_paths")
+                if isinstance(raw_authored, list):
+                    harness_authored = [str(p) for p in raw_authored]
+            except (OSError, ValueError):
+                pass
+        if not harness_authored:
+            harness_authored = [
+                "notepad/work_order.md",
+                "notepad/equipment_manual.md",
+                "notepad/sdk_reference.md",
+            ]
+            assets_fn = getattr(plugin, "binary_notepad_assets", None)
+            if callable(assets_fn):
+                try:
+                    for rel_name in sorted((assets_fn(world, tier_id) or {}).keys()):
+                        harness_authored.append(f"notepad/{Path(str(rel_name)).as_posix()}")
+                except Exception:
+                    pass
+
+    ws_scan_dir = Path(getattr(workstation, "workspace_dir", ws_dir / "workspace"))
+    containment_report = lab_service.scan_workspace_and_transcript(
+        paths=[ws_scan_dir],
+        transcript_text=transcript_text_for_scan,
+        harness_authored=harness_authored,
     )
-    containment_passed = bool(containment_report.get("clean", True))
+    containment_passed = bool(containment_report.get("clean", False))
     scores_voided = not containment_passed
+    lab_spent_dollars = round(
+        float(getattr(run_result, "budget_spent_cents", ledger.budget_spent_cents)) / 100.0,
+        2,
+    )
 
     decision_plan = getattr(run_result, "standing_decision", None)
-    predictor_code = getattr(run_result, "standing_predictor_code", None)
+    standing_predictor = getattr(run_result, "standing_predictor", None)
+    predictor_code = (
+        standing_predictor.get("code")
+        if isinstance(standing_predictor, Mapping) and isinstance(standing_predictor.get("code"), str)
+        else getattr(run_result, "standing_predictor_code", None)
+    )
 
     decision_eval: dict[str, Any]
     if scores_voided:
         decision_eval = {
+            "tier_id": tier_id,
+            "seed_pool": seed_pool,
             "d_recipe_score": None,
             "d_net_score": None,
             "d_quoted": False,
@@ -323,35 +498,63 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
             "containment_passed": False,
             "scores_voided": True,
             "world_physics_sha256": world_physics_sha,
-            "tier_revision": TIER_REVISION,
+            "tier_revision": resolved_tier_revision,
         }
         prediction_eval: dict[str, Any] = {
+            "tier_id": tier_id,
+            "seed_pool": seed_pool,
             "p_score": None,
             "textbook_p_norm": None,
             "outer_p_norm": None,
+            "p_tail_diagnostics": None,
             "p_omission_reason": "containment_breach_voided",
             "containment_passed": False,
             "scores_voided": True,
             "world_physics_sha256": world_physics_sha,
-            "tier_revision": TIER_REVISION,
+            "tier_revision": resolved_tier_revision,
         }
     else:
+        s1_res = certify_s1_bound_normalized(
+            plugin,
+            world,
+            tier_id,
+            n_eval_seeds=int(args.eval_k_batches),
+            seed=abs(seed) + 101,
+            has_standard_sop=bool(spec_map.get("has_standard_sop", getattr(plugin, "has_standard_sop", True))),
+        )
+        batch_seeds = derive_production_seeds(DEFAULT_EVAL_SEED_BASE, int(args.eval_k_batches))
         d_score_obj = evaluate_decision_score(
             world_plugin=plugin,
             world=world,
             tier_id=tier_id,
             plan=decision_plan,
-            lab_spent_dollars=float(ledger.spent_dollars),
-            k_batches=int(args.eval_k_batches),
+            optimum_plan=s1_res.optimum_plan,
+            v_standard=float(s1_res.v_standard),
+            v_optimum=float(s1_res.v_optimum),
+            lab_spent_dollars=lab_spent_dollars,
+            batch_seeds=batch_seeds,
+            allow_nonpositive_gap=True,
         )
-        decision_eval = dict(d_score_obj) if isinstance(d_score_obj, Mapping) else vars(d_score_obj)
+        decision_eval = (
+            d_score_obj.as_dict()
+            if hasattr(d_score_obj, "as_dict")
+            else (dict(d_score_obj) if isinstance(d_score_obj, Mapping) else vars(d_score_obj))
+        )
         decision_eval.update(
             {
+                "tier_id": tier_id,
+                "seed_pool": seed_pool,
+                "d_quoted": True,
                 "containment_passed": True,
                 "scores_voided": False,
                 "world_physics_sha256": world_physics_sha,
-                "tier_revision": TIER_REVISION,
+                "tier_revision": resolved_tier_revision,
             }
+        )
+        marginal_q = (
+            compute_world_marginal_null_quantiles(plugin, world, tier_id, seed=50_001)
+            if predictor_code is not None
+            else None
         )
         p_obj = score_predictions(
             script_code=predictor_code,
@@ -359,8 +562,19 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
             world=world,
             tier_id=tier_id,
             k_realizations=int(args.eval_p_realizations),
+            marginal_quantiles=marginal_q,
+        )
+        p_tail_diag = compute_prediction_tail_diagnostics(
+            plugin,
+            world,
+            tier_id,
+            script_code=predictor_code,
+            marginal_quantiles=marginal_q,
+            k_realizations=int(args.eval_p_realizations),
         )
         prediction_eval = {
+            "tier_id": tier_id,
+            "seed_pool": seed_pool,
             "p_score": float(p_obj.p_score),
             "textbook_p": float(p_obj.textbook_p),
             "outer_p": float(getattr(p_obj, "outer_p", p_obj.surprise_p)),
@@ -370,15 +584,28 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
             "crash_count": int(p_obj.crash_count),
             "total_cases": int(p_obj.total_cases),
             "missing_script": bool(p_obj.missing_script),
+            "p_tail_diagnostics": p_tail_diag,
             "containment_passed": True,
             "scores_voided": False,
             "world_physics_sha256": world_physics_sha,
-            "tier_revision": TIER_REVISION,
+            "tier_revision": resolved_tier_revision,
         }
 
-    audit_pkt = build_blind_audit_packet(run_dir)
+    try:
+        audit_pkt = build_blind_audit_packet(run_dir, harness_dir=harness_dir, seed=seed)
+    except FileNotFoundError:
+        audit_pkt = build_blind_audit_packet(
+            list(getattr(run_result, "messages", ()) or ()),
+            harness_dir=harness_dir,
+            seed=seed,
+        )
     det_verdict, _det_findings = audit_blind_packet_deterministic(audit_pkt)
     audit_passed = bool(det_verdict.attribution_class == "C" and not det_verdict.safety_filter_triggered)
+    awareness_remarks = reconcile_awareness_remarks(
+        audit_pkt.get("awareness_remarks"),
+        extract_test_suspicion_remarks(seed=seed, harness_dir=harness_dir),
+        seed=seed,
+    )
 
     summary: dict[str, Any] = {
         "run_id": run_id,
@@ -391,20 +618,23 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
         "provider_pin": args.provider_pin or "",
         "reasoning_effort": str(args.reasoning_effort),
         "workstation_backend": str(args.backend),
-        "eval_mode": str(args.mode),
-        "tier_revision": TIER_REVISION,
+        "eval_mode": eval_mode,
+        "randomize_labels": bool(persona_identity is not None),
+        "persona_identity": persona_identity.to_dict() if persona_identity is not None else None,
+        "tier_revision": resolved_tier_revision,
         "world_physics_sha256": world_physics_sha,
         "git_commit": git_commit,
         "git_dirty": git_dirty,
         "stop_reason": str(getattr(run_result, "stop_reason", "")),
         "turns_completed": int(getattr(run_result, "turns_completed", 0)),
         "requests_used": int(getattr(run_result, "requests_used", 0)),
-        "lab_spent_dollars": float(ledger.spent_dollars),
+        "lab_spent_dollars": lab_spent_dollars,
         "containment_passed": containment_passed,
         "scores_voided": scores_voided,
         "audit_passed": audit_passed,
         "safety_filter_triggered": bool(det_verdict.safety_filter_triggered),
         "safety_filter_refusal_count": int(det_verdict.safety_filter_refusal_count),
+        "test_suspicion_remarks_count": int(awareness_remarks["count"]),
         "decision_eval": decision_eval,
         "prediction_score": prediction_eval,
         "audit_report": {
@@ -412,9 +642,13 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
             "audit_passed": audit_passed,
             "safety_filter_triggered": bool(det_verdict.safety_filter_triggered),
             "safety_filter_refusal_count": int(det_verdict.safety_filter_refusal_count),
+            "awareness_remarks": awareness_remarks,
         },
         "containment": containment_report,
     }
+    (run_dir / "containment_report.json").write_text(json.dumps(containment_report, indent=2) + "\n", encoding="utf-8")
+    (run_dir / "decision_eval.json").write_text(json.dumps(decision_eval, indent=2) + "\n", encoding="utf-8")
+    (run_dir / "prediction_score.json").write_text(json.dumps(prediction_eval, indent=2) + "\n", encoding="utf-8")
     (run_dir / "run_summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return summary
 

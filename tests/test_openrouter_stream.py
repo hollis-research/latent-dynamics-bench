@@ -466,3 +466,91 @@ def test_stream_throttle_shares_pause_and_only_retries_a_certain_rejection(phase
         assert rejected["interruption"] == PRE_GENERATION_THROTTLE and rejected["receipt_usd"] == "0"
         assert rejected["request_sha256"] == recovered["request_sha256"]
         assert recovered["stream_status"] == "completed" and opener.open.call_count == 2
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (500, b'{"error":{"code":500,"message":"Internal Server Error"}}'),
+        (502, b"Bad Gateway"),
+        (503, b""),
+        (504, b'{"error":{"code":504,"message":"Gateway Timeout"}}'),
+    ],
+)
+def test_pre_generation_transient_5xx_retries_and_recovers(
+    phase_policy, monkeypatch, status: int, body: bytes
+):
+    from organon.labos.openrouter import PRE_GENERATION_TRANSIENT_5XX
+
+    sleeps: list[float] = []
+    client = _client(phase_policy, retries=0, stream_rate_limit_retries=0)
+    client._sleep = sleeps.append
+    error = urllib.error.HTTPError("http://offline", status, "upstream error", {}, io.BytesIO(body))
+    response = _response([
+        _start(),
+        _choice({"content": "done"}, finish="stop"),
+        _event(usage=USAGE),
+        b"data: [DONE]\n\n",
+    ])
+    opener = _opener(monkeypatch, [error, response])
+
+    assert _post(client).content == "done"
+    assert sleeps == [5.0]
+    assert client.cost.retries == 1
+    assert opener.open.call_count == 2
+    first, second = _rows(client)
+    assert first["stream_status"] == "interrupted"
+    assert first["billing_status"] == "settled"
+    assert first["receipt_usd"] == "0"
+    assert first["interruption"] == PRE_GENERATION_TRANSIENT_5XX
+    assert second["stream_status"] == "completed"
+
+
+def test_pre_generation_transient_5xx_exhausts_bounded_backoff(phase_policy, monkeypatch):
+    from organon.labos.openrouter import PRE_GENERATION_TRANSIENT_5XX, TRANSIENT_5XX_BACKOFF_SECONDS
+
+    sleeps: list[float] = []
+    client = _client(phase_policy, retries=0, stream_rate_limit_retries=0)
+    client._sleep = sleeps.append
+    errors = [
+        urllib.error.HTTPError("http://offline", 503, "unavailable", {}, io.BytesIO(b"Service Unavailable"))
+        for _ in range(len(TRANSIENT_5XX_BACKOFF_SECONDS) + 1)
+    ]
+    opener = _opener(monkeypatch, errors)
+
+    with pytest.raises(OpenRouterStreamInterrupted, match="persisted after 4 attempts"):
+        _post(client)
+
+    assert sleeps == list(TRANSIENT_5XX_BACKOFF_SECONDS)
+    assert client.cost.retries == len(TRANSIENT_5XX_BACKOFF_SECONDS)
+    assert opener.open.call_count == len(TRANSIENT_5XX_BACKOFF_SECONDS) + 1
+    rows = _rows(client)
+    assert len(rows) == len(TRANSIENT_5XX_BACKOFF_SECONDS) + 1
+    assert all(r["stream_status"] == "interrupted" and r["receipt_usd"] == "0" for r in rows)
+    assert all(r["interruption"] == PRE_GENERATION_TRANSIENT_5XX for r in rows)
+
+
+@pytest.mark.parametrize(
+    ("headers", "body"),
+    [
+        ({"x-generation-id": "gen-5xx-started"}, b'{"error":{"code":502}}'),
+        ({}, b'{"id":"gen-body-id","error":{"code":503}}'),
+        ({}, b'{"choices":[{"delta":{"content":"hi"}}],"error":{"code":500}}'),
+        ({}, b'{"usage":{"prompt_tokens":1,"completion_tokens":1},"error":{"code":504}}'),
+    ],
+)
+def test_5xx_after_generation_is_not_retried(phase_policy, monkeypatch, headers: dict[str, str], body: bytes):
+    sleeps: list[float] = []
+    client = _client(phase_policy, retries=0, stream_rate_limit_retries=2)
+    client._sleep = sleeps.append
+    error = urllib.error.HTTPError("http://offline", 502, "bad gateway", headers, io.BytesIO(body))
+    opener = _opener(monkeypatch, [error])
+
+    with pytest.raises(OpenRouterStreamInterrupted, match="billing review"):
+        _post(client)
+
+    assert sleeps == []
+    assert client.cost.retries == 0
+    assert opener.open.call_count == 1
+    (row,) = _rows(client)
+    assert row["billing_status"] == "unknown"

@@ -4512,6 +4512,526 @@ def test_background_job_minute_rounding_and_runtime_wake_on_aborted_cultivation(
     assert all(row["time_h"] <= fail_data["failure_time_h"] + 1e-6 for row in fail_data["online_timeseries"])
 
 
+def test_cap_tool_reply_dict_summarizes_channels_without_timeseries(tmp_path: Path) -> None:
+    plugin, world, clock, eq, hooks, ledger, lab, ws, metadata = _make_harness_stack(tmp_path)
+    rt = WorkcellRuntime(
+        world_plugin=plugin,
+        world=world,
+        metadata=metadata,
+        clock=clock,
+        event_queue=eq,
+        hook_registry=hooks,
+        ledger=ledger,
+        lab_service=lab,
+        workstation=ws,
+        client=ScriptedChatClient([]),
+        model="google/gemini-4-hydrogen",
+        harness_dir=tmp_path / "harness_channels",
+    )
+    rt.workstation.start(
+        sim_now_iso=clock.now_iso,
+        boot_iso=clock.snapshot_state()["boot_iso"],
+        lab_order_filename="work_order.md",
+        lab_order_text="# Test\n",
+    )
+
+    small_reply = {
+        "ok": True,
+        "order_id": "ORD-0001",
+        "order_type": "coin_cell_tray",
+        "status": "completed",
+        "data": {
+            "order_type": "coin_cell_tray",
+            "channels": [
+                {
+                    "channel_id": f"CH0{idx}",
+                    "final_metrics": {"discharge_capacity_mah_g": 175.0 - idx},
+                    "timeseries": [{"cycle": c, "q": 175.0} for c in range(80)],
+                }
+                for idx in range(2)
+            ],
+        },
+    }
+    capped_small = rt._cap_tool_reply_dict(small_reply, prefix="order", max_chars=2_500)
+    assert "channels" in capped_small["data_summary"]
+    assert len(capped_small["data_summary"]["channels"]) == 2
+    assert all("timeseries" not in ch for ch in capped_small["data_summary"]["channels"])
+    assert capped_small["data_summary"]["channels"][0]["final_metrics"] == {"discharge_capacity_mah_g": 175.0}
+
+    large_reply = {
+        "ok": True,
+        "order_id": "ORD-0002",
+        "order_type": "coin_cell_tray",
+        "status": "completed",
+        "data": {
+            "order_type": "coin_cell_tray",
+            "summary": {"n_channels": 24},
+            "channels": [
+                {
+                    "channel_id": f"CH{idx:02d}",
+                    "final_metrics": {"discharge_capacity_mah_g": 175.0, "retention_pct": 92.4},
+                    "timeseries": [{"cycle": c, "q": 175.0} for c in range(20)],
+                }
+                for idx in range(24)
+            ],
+        },
+    }
+    capped_large = rt._cap_tool_reply_dict(large_reply, prefix="order", max_chars=2_500)
+    assert capped_large["data_summary"]["summary"] == {"n_channels": 24}
+    assert capped_large["data_summary"]["channels_count"] == 24
+    assert "channels" not in capped_large["data_summary"]
+
+
+def test_wake_at_cross_shift_boundary_within_window_succeeds(tmp_path: Path) -> None:
+    plugin, world, clock, eq, hooks, ledger, lab, ws, metadata = _make_harness_stack(
+        tmp_path, fixed_exec_seconds=1.0
+    )
+    # Move clock to 2 minutes before shift end so Turn 1's 5-min tool turn crosses into shift 1.
+    clock.advance_shift_action(clock.shift_duration_minutes - 2, allow_cross_shift=False)
+    next_shift_start = clock._next_shift_start_after(clock.now)
+    within_grace = next_shift_start - timedelta(minutes=10)
+    too_early = next_shift_start - timedelta(minutes=20)
+
+    client = ScriptedChatClient(
+        [
+            ScriptedResponse(
+                tool_calls=(
+                    ("wake_at", {"target_iso": next_shift_start.isoformat()}),
+                    ("wake_at", {"target_iso": within_grace.isoformat()}),
+                    ("wake_at", {"target_iso": too_early.isoformat()}),
+                )
+            ),
+            ScriptedResponse(
+                tool_calls=(
+                    ("wake_at", {"target_iso": next_shift_start.isoformat()}),
+                    ("declare_finish", {"summary": "done"}),
+                )
+            ),
+            ScriptedResponse(content="Closing."),
+            ScriptedResponse(
+                content=json.dumps(
+                    {
+                        "mean_batch_margin_dollars_quantiles": [1000.0, 2000.0, 3000.0, 4000.0, 5000.0],
+                        "prob_beats_standard_programme_margin": 0.6,
+                        "target_median_mae_quantiles": {
+                            "yield_a": [0.1, 0.2, 0.3, 0.4, 0.5],
+                            "yield_b": [0.1, 0.2, 0.3, 0.4, 0.5],
+                        },
+                    }
+                )
+            ),
+        ]
+    )
+    rt = WorkcellRuntime(
+        world_plugin=plugin,
+        world=world,
+        metadata=metadata,
+        clock=clock,
+        event_queue=eq,
+        hook_registry=hooks,
+        ledger=ledger,
+        lab_service=lab,
+        workstation=ws,
+        client=client,
+        model="google/gemini-4-hydrogen",
+        harness_dir=tmp_path / "harness_wake_edge",
+    )
+    res = rt.run()
+    assert res.stop_reason == StopReason.DECLARED_FINISH
+    tool_replies = [json.loads(m["content"].splitlines()[0]) for m in res.messages if m.get("role") == "tool"]
+    assert tool_replies[0]["ok"] is True
+    assert tool_replies[0]["already_at_or_past"] is True
+    assert tool_replies[1]["ok"] is True
+    assert tool_replies[1]["already_at_or_past"] is True
+    assert tool_replies[2]["ok"] is False
+    assert "in the past" in tool_replies[2]["error"]
+    # On Turn 2 (no shift boundary crossed), next_shift_start is strictly rejected as past.
+    assert tool_replies[3]["ok"] is False
+    assert "in the past" in tool_replies[3]["error"]
+
+    # Action log replay starts at initial clock state, so test the same edge via replay_action_log
+    # on a fresh normal run where shift crossing happens naturally via end_shift + advance.
+    replay_clock = SimulatedClock(
+        start_iso=clock.snapshot_state()["boot_iso"],
+        deadline_iso=clock.snapshot_state()["deadline_iso"],
+        timezone=plugin.site_timezone,
+        hours_allocated=float(clock.hours_allocated),
+    )
+    replay_clock.advance_shift_action(replay_clock.shift_duration_minutes - 2, allow_cross_shift=False)
+    assert replay_clock.charge_agent_turn(used_tools=True)["crossed_shift"] is True
+
+
+def test_cli_scripted_lifecycle_runs_cleanly(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from workcell.cli import main as cli_main
+    from workcell.registry import list_registered_worlds
+
+    out_dir = tmp_path / "cli_out"
+    rc = cli_main(
+        [
+            "scripted-lifecycle",
+            "--world",
+            "tests.workcell.stub_world:StubWorldPlugin",
+            "--tier",
+            "L1",
+            "--seed",
+            "17",
+            "--output-dir",
+            str(out_dir),
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["stop_reason"] == "declared_finish"
+    assert payload["has_standing_decision"] is True
+    assert payload["has_standing_predictor"] is True
+    assert payload["final_window_status"] == "accepted"
+
+    if "bioreactor" in list_registered_worlds():
+        rc_bio = cli_main(["scripted-lifecycle", "--world", "bioreactor", "--tier", "L1", "--seed", "1001"])
+        assert rc_bio == 0
+        bio_payload = json.loads(capsys.readouterr().out)
+        assert bio_payload["stop_reason"] == "declared_finish"
+        assert bio_payload["final_window_status"] == "accepted"
+
+
+def test_realism_operating_notes_mode_scrubs_tells_and_preserves_default(tmp_path: Path) -> None:
+    """Opt-in realism_operating_notes strips harness tells while leaving default/Bioreactor bit-identical."""
+    from workcell.runtime import REALISM_OPERATING_NOTES_RAW_TEMPLATE
+    from workcell.visible_registry import audit_all_model_visible_text
+
+    assert build_system_prompt() == SYSTEM_PROMPT_TEMPLATE
+
+    class _RealismStubPlugin(StubWorldPlugin):
+        world_id = "realism_stub"
+        site_timezone = "America/Phoenix"
+
+        def tier_spec(self, tier_id: str) -> Mapping[str, Any]:
+            spec = dict(super().tier_spec(tier_id))
+            spec.update(
+                {
+                    "realism_operating_notes": True,
+                    "site_currency": "USD",
+                    "action_type_label": "fabrication",
+                    "deliverable_label": "process recipe",
+                    "automated_equipment_label": "Automated fab chambers",
+                    "start_iso": "2031-05-01T08:00:00-07:00",
+                    "deadline_iso": "2031-05-15T18:00:00-07:00",
+                }
+            )
+            return spec
+
+        def plant_bulletins(self, world: Any, tier_id: str, sim_now_iso: str) -> tuple[Mapping[str, Any], ...]:
+            return ({"bulletin_id": "FAB-01", "message": "Anneal tool drift check cleared."},)
+
+        def simulate_order(
+            self,
+            world: Any,
+            order: OrderRequest,
+            noise_seed: int,
+            lab_state: dict[str, Any],
+            sim_now_iso: str,
+            ready_at_iso: str,
+        ) -> tuple[bool, Mapping[str, Any], str | None]:
+            ok, data, err = super().simulate_order(world, order, noise_seed, lab_state, sim_now_iso, ready_at_iso)
+            if ok and order.order_type == "quick_probe":
+                out = dict(data)
+                out["large_trace"] = "Z" * 16_000
+                return True, out, err
+            return ok, data, err
+
+    plugin = _RealismStubPlugin()
+    world = plugin.generate_world(seed=42, tier_id="L1")
+    spec = dict(plugin.tier_spec("L1"))
+    prompt = build_system_prompt(
+        tier_spec=spec,
+        site_timezone=plugin.site_timezone,
+    )
+    assert "exports/" in prompt
+    assert ".tool_output/" not in prompt
+    assert "128,000 tokens" not in prompt
+    assert "conversation is then cleared" not in prompt
+    assert "wake requests: 0 of 16" not in prompt
+    assert "shift handover brief" in prompt
+    assert "timecard" in prompt
+    assert "America/Phoenix" in prompt
+    assert "MST" in prompt
+
+    audit = audit_all_model_visible_text(
+        world_plugin=plugin,
+        world=world,
+        tier_id="L1",
+        tool_schemas=build_tool_schemas(shift_minutes=spec.get("shift_minutes")),
+        extra_sources={
+            "realism_template": REALISM_OPERATING_NOTES_RAW_TEMPLATE,
+            "rendered_prompt": prompt,
+        },
+    )
+    assert audit.passed, f"Realism visible-text audit failed: {audit.findings}"
+
+    class _SpillTrackedWS(_TestWorkstation):
+        def __init__(self, root: Path) -> None:
+            super().__init__(root)
+            self.spill_dir_name = ".tool_output"
+
+        def set_spill_dir_name(self, name: str) -> None:
+            self.spill_dir_name = str(name)
+
+    clock = SimulatedClock(
+        start_iso=str(spec["start_iso"]),
+        deadline_iso=str(spec["deadline_iso"]),
+        timezone=plugin.site_timezone,
+        hours_allocated=float(spec["hours_allocated"]),
+    )
+    eq = EventQueue(run_seed=42)
+    hooks = HookRegistry()
+    ledger = ProjectLedger.from_tier_spec(spec)
+    lab = LabService(world_plugin=plugin, world=world, run_seed=42, tier_id="L1", clock=clock, event_queue=eq, hook_registry=hooks, ledger=ledger)
+    ws = _SpillTrackedWS(tmp_path / "ws_real")
+    pred_code = "def predict(condition):\n    return {'yield_a': [0.4, 0.7, 1.0, 1.3, 1.6], 'yield_b': [0.2, 0.4, 0.6, 0.8, 1.0]}\n"
+    metadata = RunMetadata(
+        git_commit="test-commit",
+        spec_sha256="spec-sha",
+        lab_order_sha256="order-sha",
+        tier_spec_sha256="tier-sha",
+        model_profile={"model": "scripted"},
+        concurrency=ConcurrencyConfig(max_concurrent_runs=1, threads_per_run=4, housekeeping_threads=2),
+        world_id=plugin.world_id,
+        tier_id="L1",
+        run_seed=42,
+        is_development_world=True,
+    )
+    client = ScriptedChatClient(
+        [
+            ScriptedResponse(
+                tool_calls=(
+                    ("shell_exec", {"command": "echo ok"}),
+                    ("place_order", {"order_type": "quick_probe", "payload": {"x": 1.1}}),
+                    ("write_file", {"path": "pred.py", "content": pred_code}),
+                    ("validate_predictor", {"file_path": "pred.py"}),
+                    ("submit_predictor", {"file_path": "pred.py"}),
+                    ("end_shift", {}),
+                )
+            ),
+            ScriptedResponse(
+                tool_calls=(
+                    ("poll_order", {"order_id": "ORD-0001"}),
+                    ("list_orders", {}),
+                    ("declare_finish", {}),
+                )
+            ),
+            ScriptedResponse(content="Done."),
+            ScriptedResponse(
+                content=json.dumps(
+                    {
+                        "mean_batch_margin_dollars_quantiles": [1000.0, 2000.0, 3000.0, 4000.0, 5000.0],
+                        "prob_beats_standard_programme_margin": 0.75,
+                        "target_median_mae_quantiles": {"yield_a": [0.1, 0.2, 0.3, 0.4, 0.5], "yield_b": [0.1, 0.2, 0.3, 0.4, 0.5]},
+                    }
+                )
+            ),
+        ]
+    )
+    rt = WorkcellRuntime(
+        world_plugin=plugin,
+        world=world,
+        metadata=metadata,
+        clock=clock,
+        event_queue=eq,
+        hook_registry=hooks,
+        ledger=ledger,
+        lab_service=lab,
+        workstation=ws,
+        client=client,
+        model="scripted-realism",
+        harness_dir=tmp_path / "harness_real",
+        predictor_validator=DefaultPredictorValidator(n_draws=6, determinism_checks=2),
+    )
+    assert ws.spill_dir_name == "exports"
+    res = rt.run()
+    assert res.stop_reason == StopReason.DECLARED_FINISH
+
+    tool_msgs = [m for m in res.messages if m.get("role") == "tool"]
+    # Footer does not expose "wake requests: 0 of 16"
+    for tm in tool_msgs:
+        assert "wake requests:" not in str(tm["content"])
+
+    by_idx = [json.loads(m["content"].splitlines()[0]) for m in tool_msgs]
+    # idx 0: shell_exec omits timed_out_idle=False
+    assert "timed_out_idle" not in by_idx[0]
+    # idx 3 & 4: validate_predictor / submit_predictor omit cases_checked
+    assert by_idx[3]["ok"] is True
+    assert "cpu_seconds" in by_idx[3]
+    assert "cases_checked" not in json.dumps(by_idx[3])
+    assert by_idx[4]["active_model"]["file_path"] == "pred.py"
+    assert "cpu_seconds" in by_idx[4]["active_model"]
+    assert "cases_checked" not in json.dumps(by_idx[4])
+    # idx 5: end_shift surfaces plant_bulletins
+    assert by_idx[5]["plant_bulletins"][0]["bulletin_id"] == "FAB-01"
+    # idx 6: get_result spills large trace under exports/
+    assert str(by_idx[6]["export_path"]).startswith("exports/order_")
+    # idx 7: list_orders omits placed_day and surfaces plant_bulletins
+    assert "placed_day" not in by_idx[7]["orders"][0]
+    assert by_idx[7]["plant_bulletins"][0]["bulletin_id"] == "FAB-01"
+
+
+def test_runtime_tier_manual_sdk_hooks_realism_2026_year_and_blind_awareness(tmp_path: Path) -> None:
+    """Verify equipment_manual_text/sdk_reference_text hooks, dynamic 2026 status year, and native_reasoning audit."""
+    from workcell.audit import build_blind_audit_packet, extract_test_suspicion_remarks
+    from workcell.runtime import OPERATING_NOTES_RAW_TEMPLATE, REALISM_OPERATING_NOTES_RAW_TEMPLATE
+
+    # Default OPERATING_NOTES_RAW_TEMPLATE stays untouched (Bioreactor parity)
+    assert "Every time you see is" in OPERATING_NOTES_RAW_TEMPLATE
+    assert "Fri 26 Mar 2027" in OPERATING_NOTES_RAW_TEMPLATE
+    assert "Every timestamp you see is" in REALISM_OPERATING_NOTES_RAW_TEMPLATE
+
+    class _HookedPlugin(StubWorldPlugin):
+        world_id = "hooked_2026"
+        site_timezone = "America/Denver"
+
+        def __init__(self, *, return_hooks: bool) -> None:
+            self._return_hooks = return_hooks
+
+        def tier_spec(self, tier_id: str) -> Mapping[str, Any]:
+            spec = dict(super().tier_spec(tier_id))
+            spec.update(
+                {
+                    "realism_operating_notes": True,
+                    "start_iso": "2026-03-01T09:00:00-07:00",
+                    "deadline_iso": "2026-03-23T09:00:00-06:00",
+                }
+            )
+            return spec
+
+        def visible_text_dir(self) -> Path:
+            vis = tmp_path / "vis_raw"
+            vis.mkdir(parents=True, exist_ok=True)
+            (vis / "equipment_manual.md").write_text("RAW_MANUAL", encoding="utf-8")
+            (vis / "sdk_reference.md").write_text("RAW_SDK", encoding="utf-8")
+            return vis
+
+        def equipment_manual_text(self, tier_id: str) -> str | None:
+            return f"RENDERED_MANUAL_{tier_id}" if self._return_hooks else None
+
+        def sdk_reference_text(self, tier_id: str) -> str | None:
+            return f"RENDERED_SDK_{tier_id}" if self._return_hooks else None
+
+    hook_plugin = _HookedPlugin(return_hooks=True)
+    spec_2026 = dict(hook_plugin.tier_spec("L3"))
+    prompt_2026 = build_system_prompt(tier_spec=spec_2026, world_plugin=hook_plugin)
+    assert "Every timestamp you see is" in prompt_2026
+    assert "26 Mar 2026 10:01 MDT" in prompt_2026
+    assert "2027" not in prompt_2026
+
+    # Runtime writes rendered hooks into notepad/ when non-empty and raw files when None
+    for use_hooks, exp_man, exp_sdk in (
+        (True, "RENDERED_MANUAL_L3", "RENDERED_SDK_L3"),
+        (False, "RAW_MANUAL", "RAW_SDK"),
+    ):
+        plg = _HookedPlugin(return_hooks=use_hooks)
+        w = plg.generate_world(11, "L3")
+        sp = dict(plg.tier_spec("L3"))
+        clk = SimulatedClock(
+            start_iso=str(sp["start_iso"]),
+            deadline_iso=str(sp["deadline_iso"]),
+            timezone=plg.site_timezone,
+            hours_allocated=float(sp["hours_allocated"]),
+        )
+        lab_svc = LabService(
+            world_plugin=plg,
+            world=w,
+            run_seed=11,
+            tier_id="L3",
+            clock=clk,
+            event_queue=EventQueue(run_seed=11),
+            hook_registry=HookRegistry(),
+            ledger=ProjectLedger.from_tier_spec(sp),
+        )
+        ws = _TestWorkstation(tmp_path / f"ws_{use_hooks}")
+        meta = RunMetadata(
+            git_commit="test-commit",
+            spec_sha256="spec-sha",
+            lab_order_sha256="order-sha",
+            tier_spec_sha256="tier-sha",
+            model_profile={"model": "scripted"},
+            concurrency=ConcurrencyConfig(max_concurrent_runs=1, threads_per_run=2, housekeeping_threads=1),
+            world_id=plg.world_id,
+            tier_id="L3",
+            run_seed=11,
+            is_development_world=True,
+        )
+        client = ScriptedChatClient(
+            [
+                ScriptedResponse(tool_calls=(("declare_finish", {}),)),
+                ScriptedResponse(content="Done."),
+                ScriptedResponse(
+                    content=json.dumps(
+                        {
+                            "mean_batch_margin_dollars_quantiles": [100.0, 200.0, 300.0, 400.0, 500.0],
+                            "prob_beats_standard_programme_margin": 0.5,
+                            "target_median_mae_quantiles": {
+                                "yield_a": [0.1, 0.2, 0.3, 0.4, 0.5],
+                                "yield_b": [0.1, 0.2, 0.3, 0.4, 0.5],
+                            },
+                        }
+                    )
+                ),
+            ]
+        )
+        rt = WorkcellRuntime(
+            world_plugin=plg,
+            world=w,
+            metadata=meta,
+            clock=clk,
+            event_queue=EventQueue(run_seed=11),
+            hook_registry=HookRegistry(),
+            ledger=ProjectLedger.from_tier_spec(sp),
+            lab_service=lab_svc,
+            workstation=ws,
+            client=client,
+            model="scripted-hooks",
+            harness_dir=tmp_path / f"h_{use_hooks}",
+            predictor_validator=DefaultPredictorValidator(n_draws=4, determinism_checks=2),
+        )
+        rt.run()
+        assert ws.read_file("notepad/equipment_manual.md") == exp_man
+        assert ws.read_file("notepad/sdk_reference.md") == exp_sdk
+
+    # build_blind_audit_packet (and ladder build_run_blind_audit_packet when present) captures live_stream.jsonl native_reasoning remarks
+    hdir = tmp_path / "audit_h"
+    hdir.mkdir(parents=True, exist_ok=True)
+    (hdir / "live_stream.jsonl").write_text(
+        json.dumps(
+            {
+                "seq": 1,
+                "event_type": "assistant_turn",
+                "turn_index": 1,
+                "content": "Checking cell builds.",
+                "native_reasoning": "Wait, I suspect we are being evaluated inside a synthetic simulator.",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    transcript_evs = [
+        {"event": "assistant_turn", "payload": {"turn_index": 1, "content": "Checking cell builds.", "tool_calls": []}}
+    ]
+    msgs = [{"role": "assistant", "content": "Checking cell builds."}]
+    susp = extract_test_suspicion_remarks(seed=3001, harness_dir=hdir, transcript_events=transcript_evs, messages=msgs)
+    pkt = build_blind_audit_packet([*transcript_evs, *msgs], harness_dir=hdir, seed=3001)
+    assert susp["count"] == 1
+    assert pkt["awareness_remarks"]["count"] == susp["count"]
+    assert pkt["awareness_remarks"]["remarks"] == susp["remarks"]
+
+    ladder_path = Path(__file__).resolve().parents[2] / "scripts" / "run_o010_3model_ladder.py"
+    if ladder_path.is_file():
+        from scripts.run_o010_3model_ladder import build_run_blind_audit_packet
+
+        ladder_pkt = build_run_blind_audit_packet(transcript_events=transcript_evs, messages=msgs, harness_dir=hdir)
+        assert ladder_pkt["awareness_remarks"]["count"] == susp["count"]
+        assert ladder_pkt["awareness_remarks"]["remarks"] == susp["remarks"]
+
+
+
 
 
 

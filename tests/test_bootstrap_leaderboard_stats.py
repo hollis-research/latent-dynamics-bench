@@ -465,3 +465,53 @@ def test_claimable_requires_holm_and_heteroscedastic_sensitivity() -> None:
     assert ab["paired_t_holm_significant_05"] is True
     assert fit["n_paired_t_holm_significant_05"] >= 1
 
+
+def test_world_id_filtering_and_run_summary_fallback(tmp_path: Path) -> None:
+    """Mixed-world dirs never silently pool; --world-id filters cleanly with run_summary.json fallback."""
+    runs_dir = tmp_path / "mixed_runs"
+    for wid, d_base in (("bioreactor", 60.0), ("thermal_lattice", 85.0)):
+        for seed in (3001, 3002, 3003):
+            rdir = runs_dir / f"{wid}_alpha_s{seed}"
+            rdir.mkdir(parents=True, exist_ok=True)
+            # Only write run_summary.json (no standalone decision_eval.json / prediction_score.json / containment_report.json)
+            (rdir / "run_summary.json").write_text(
+                json.dumps(
+                    {
+                        "world_id": wid,
+                        "alias": "alpha",
+                        "model": "org/alpha",
+                        "tier": "L3",
+                        "seed": seed,
+                        "seed_pool": "validation",
+                        "tier_revision": "LDB-v2.0",
+                        "world_physics_sha256": f"{wid}_sha",
+                        "containment_passed": True,
+                        "scores_voided": False,
+                        "total_api_cost_usd_client": 1.25,
+                        "decision_eval": {
+                            "d_quoted": True,
+                            "d_recipe_score": d_base + (seed - 3001),
+                            "batch_rejection_prob": 0.05,
+                        },
+                        "prediction_score": {
+                            "p_score": 50.0,
+                            "outer_p_norm": 45.0,
+                        },
+                        "containment": {"clean": True},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+    bio_inc, bio_exc = bls.load_run_records(runs_dir, world_id="bioreactor", tier="L3")
+    assert len(bio_inc) == 3 and not bio_exc
+    assert all(r.world_id == "bioreactor" for r in bio_inc)
+
+    with pytest.raises(ValueError, match="Mixed world_id values"):
+        bls.analyze_cohort(runs_dir, tier="L3", bootstrap_reps=100)
+
+    rep_tl = bls.analyze_cohort(runs_dir, world_id="thermal_lattice", tier="L3", bootstrap_reps=100)
+    assert rep_tl["metadata"]["world_id"] == "thermal_lattice"
+    assert rep_tl["metadata"]["observed_worlds"] == ["thermal_lattice"]
+    assert rep_tl["model_summary"]["alpha"]["metrics"]["D_recipe"]["point_estimate"] == pytest.approx(86.0)
+

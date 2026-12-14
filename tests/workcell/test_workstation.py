@@ -1561,3 +1561,55 @@ def test_live_vm_multiprocessing_dev_shm_and_bg_job_wall_limit(tmp_path: Path) -
 
     if vm._sock_tmp_dir is not None:
         assert not Path(vm._sock_tmp_dir.name).exists()
+
+
+def test_container_exec_and_bg_set_home_workspace_and_custom_spill_dir(tmp_path: Path) -> None:
+    """Container exec & background docker run export HOME=/workspace and support custom spill_dir_name."""
+    calls: list[list[str]] = []
+
+    def fake_runner(
+        argv: list[str],
+        *,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+        timeout: float | None = None,
+        **kwargs: Any,
+    ) -> subprocess.CompletedProcess[str]:
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(args=argv, returncode=0, stdout="ok\n", stderr="")
+
+    cfg = ContainerBackendConfig(
+        image="workcell/aldervale-workstation:v1",
+        timezone="America/Chicago",
+    )
+    backend = ContainerWorkstationBackend(work_dir=tmp_path, config=cfg, command_runner=fake_runner)
+    backend.set_spill_dir_name("exports")
+    backend.start(
+        sim_now_iso="2031-05-01T09:00:00-05:00",
+        boot_iso="2031-05-01T09:00:00-05:00",
+        lab_order_filename="work_order.md",
+        lab_order_text="# Work Order\n",
+    )
+
+    run_cmd = calls[0]
+    assert any(run_cmd[i : i + 2] == ["-e", "HOME=/workspace"] for i in range(len(run_cmd) - 1))
+
+    res = backend.exec("echo $HOME")
+    assert res.exit_code == 0
+    exec_cmd = calls[-1]
+    assert exec_cmd[:2] == ["docker", "exec"]
+    assert any(exec_cmd[i : i + 2] == ["-e", "HOME=/workspace"] for i in range(len(exec_cmd) - 1))
+    assert any(exec_cmd[i : i + 2] == ["-w", "/workspace"] for i in range(len(exec_cmd) - 1))
+
+    backend.write_file("job.py", "print('hi')\n")
+    bg_res = backend.submit_background_job(
+        job_id="JOB-HOME",
+        command="python3 job.py",
+        snapshot_files=["job.py"],
+        sim_now_iso="2031-05-01T09:05:00-05:00",
+    )
+    assert bg_res["status"] == "completed"
+    bg_run_cmd = next(c for c in reversed(calls) if c[:2] == ["docker", "run"])
+    assert any(bg_run_cmd[i : i + 2] == ["-e", "HOME=/workspace"] for i in range(len(bg_run_cmd) - 1))
+    assert backend._spill_dir_name == "exports"
+

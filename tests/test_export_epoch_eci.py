@@ -254,3 +254,144 @@ def test_rev2_official_eci_matches_bootstrap_reports() -> None:
     assert by_key[("L3", "hydrogen")]["safety_filter_triggered"] is False
     assert by_key[("L3", "hydrogen")]["official_eligible"] is True
     assert "recoverable_transport_safety_403_under_5pct" in by_key[("L3", "hydrogen")]["provenance_warnings"]
+
+
+def test_eci_request_allowance_clean_stop_and_max_refusal_dedup(tmp_path: Path) -> None:
+    """request_allowance stop counts as clean; duplicate refusals across trace sources dedup via max()."""
+    runs_root = tmp_path / "runs"
+    sha = get_frozen_bioreactor_physics_sha256()
+    rd = runs_root / "req-allow-run"
+    hdir = rd / "harness"
+    tdir = hdir / "transcripts"
+    tdir.mkdir(parents=True, exist_ok=True)
+
+    summary = {
+        "run_id": "req-allow-run",
+        "world_id": "bioreactor",
+        "tier": "L3",
+        "seed": 7001,
+        "model": "google/gemini-4-neon",
+        "alias": "neon",
+        "provider_pin": "google-ai-studio/flex",
+        "reasoning_effort": "high",
+        "world_physics_sha256": sha,
+        "tier_revision": "LDB-v2.0",
+        "git_commit": "abc1234",
+        "git_dirty": False,
+        "stop_reason": "request_allowance",
+        "turns_completed": 100,
+        "containment_passed": True,
+        "audit_passed": True,
+        "scores_voided": False,
+        "total_api_cost_usd_client": 2.0,
+        "decision_eval": {
+            "d_quoted": True,
+            "d_recipe_score": 55.0,
+            "d_net_score": 50.0,
+            "batch_rejection_prob": 0.02,
+        },
+        "prediction_score": {
+            "p_score": 40.0,
+            "outer_p_norm": 35.0,
+            "textbook_p_norm": 45.0,
+        },
+    }
+    (rd / "run_summary.json").write_text(json.dumps(summary), encoding="utf-8")
+    # live_stream.jsonl transport 403 fallback (no supervisor_child.log): 1 / (100+1) < 5%
+    line_403 = 'OpenRouterStreamInterrupted: error={"code": 403, "metadata": {"error_type": "content_policy_violation"}}'
+    (hdir / "live_stream.jsonl").write_text(line_403 + "\n", encoding="utf-8")
+
+    payload = build_epoch_eci_export([runs_root], pools=("sealed_leaderboard",))
+    assert len(payload["entries"]) == 1
+    entry = payload["entries"][0]
+    assert entry["safety_filter_refusal_count"] == 1
+    assert entry["safety_filter_triggered"] is False
+    assert entry["official_eligible"] is True
+    assert payload["source_dirs"] == ["runs"]
+
+    # Now add 1 refusal replicated across transcript, full_messages_trace, and per_request_receipts -> must dedup to 1, not 3!
+    (tdir / "turn_001.jsonl").write_text(
+        json.dumps({"event": "assistant_turn", "payload": {"finish_reason": "content_filter"}}) + "\n",
+        encoding="utf-8",
+    )
+    (rd / "full_messages_trace.json").write_text(
+        json.dumps([{"role": "assistant", "finish_reason": "content_filter"}]),
+        encoding="utf-8",
+    )
+    (rd / "per_request_receipts.json").write_text(
+        json.dumps([{"finish_reason": "content_filter"}]),
+        encoding="utf-8",
+    )
+    payload_refused = build_epoch_eci_export([runs_root], pools=("sealed_leaderboard",))
+    e_ref = payload_refused["entries"][0]
+    assert e_ref["safety_filter_refusal_count"] == 2  # max(1, 1, 1) transcript + 1 transport 403
+    assert e_ref["safety_filter_triggered"] is True
+
+
+def test_eci_multiworld_filtering_and_tiers(tmp_path: Path) -> None:
+    """export_epoch_eci supports --world and L1..L5 while preserving bioreactor defaults."""
+    runs_root = tmp_path / "runs"
+    bio_sha = get_frozen_bioreactor_physics_sha256()
+    custom_sha = "c" * 64
+
+    def _mk(name: str, world_id: str, tier: str, sha: str, d: float) -> None:
+        rd = runs_root / name
+        rd.mkdir(parents=True, exist_ok=True)
+        (rd / "run_summary.json").write_text(
+            json.dumps(
+                {
+                    "run_id": name,
+                    "world_id": world_id,
+                    "tier": tier,
+                    "seed": 7001,
+                    "model": "acme/model-x",
+                    "alias": "model-x",
+                    "provider_pin": "acme/us",
+                    "reasoning_effort": "high",
+                    "world_physics_sha256": sha,
+                    "tier_revision": "LDB-v2.0",
+                    "git_commit": "deadbeef",
+                    "git_dirty": False,
+                    "stop_reason": "declared_finish",
+                    "turns_completed": 20,
+                    "containment_passed": True,
+                    "audit_passed": True,
+                    "scores_voided": False,
+                    "total_api_cost_usd_client": 1.0,
+                    "decision_eval": {"d_quoted": True, "d_recipe_score": d, "d_net_score": d - 5.0},
+                    "prediction_score": {"p_score": 50.0, "outer_p_norm": 40.0, "textbook_p_norm": 60.0},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    _mk("bio-l3", "bioreactor", "L3", bio_sha, 65.0)
+    _mk("custom-l5", "customworld", "L5", custom_sha, 80.0)
+
+    # Default stays bioreactor-only (L1..L3)
+    bio_default = build_epoch_eci_export([runs_root], pools=("sealed_leaderboard",))
+    assert bio_default["world_id"] == "bioreactor"
+    assert len(bio_default["entries"]) == 1
+    assert bio_default["entries"][0]["world_id"] == "bioreactor"
+
+    # Explicit world_id includes L5 and checks against provided/resolved physics sha
+    custom_out = build_epoch_eci_export(
+        [runs_root],
+        world_id="customworld",
+        pools=("sealed_leaderboard",),
+        frozen_physics_sha256=custom_sha,
+    )
+    assert custom_out["world_id"] == "customworld"
+    assert len(custom_out["entries"]) == 1
+    e_c = custom_out["entries"][0]
+    assert e_c["tier"] == "L5"
+    assert e_c["world_id"] == "customworld"
+    assert e_c["official_eligible"] is True
+    assert e_c["D_recipe"]["native"]["mean"] == pytest.approx(80.0)
+
+    # Pooled all-worlds export keeps worlds cleanly separated by world_id
+    all_out = build_epoch_eci_export([runs_root], world_id="all", pools=("sealed_leaderboard",))
+    assert {(e["world_id"], e["tier"]) for e in all_out["entries"]} == {
+        ("bioreactor", "L3"),
+        ("customworld", "L5"),
+    }

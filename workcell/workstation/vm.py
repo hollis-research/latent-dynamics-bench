@@ -284,6 +284,7 @@ class QEMUVMConfig:
     initrd_path: Path | None = None
     dry_run_local: bool = False
     concurrency: ConcurrencyConfig = ConcurrencyConfig()
+    spill_dir_name: str = ".tool_output"
 
 
 class QMPClient:
@@ -722,6 +723,7 @@ class QEMUWorkstationBackend:
             initrd_path=base_cfg.initrd_path,
             dry_run_local=dry_run_local if dry_run_local is not None else base_cfg.dry_run_local,
             concurrency=base_cfg.concurrency,
+            spill_dir_name=base_cfg.spill_dir_name,
         )
         self._vsock_finalizer = (
             weakref.finalize(self, release_vsock_cid, self._allocated_vsock_cid)
@@ -741,7 +743,9 @@ class QEMUWorkstationBackend:
         self._notepad_dir = self._workspace_dir / "notepad"
         self._clock_dir = self._work_dir / "clock"
         self._jobs_staging_dir = self._work_dir / "jobs_staging"
-        self._spill_dir = self._workspace_dir / ".tool_output"
+        self._spill_dir_name = ".tool_output"
+        self._spill_dir = self._workspace_dir / self._spill_dir_name
+        self.set_spill_dir_name(self._config.spill_dir_name)
         self._qmp_socket_path = self._work_dir / "qmp.sock"
         self._agent_socket_path = self._work_dir / "virtio-agent.sock"
         self._sock_tmp_dir: tempfile.TemporaryDirectory[str] | None = None
@@ -795,6 +799,13 @@ class QEMUWorkstationBackend:
     @property
     def backend_kind(self) -> str:
         return "vm"
+
+    def set_spill_dir_name(self, name: str) -> None:
+        cleaned = str(name or "").strip().strip("/")
+        if not cleaned or "/" in cleaned or "\\" in cleaned or cleaned in {".", ".."}:
+            raise ValueError(f"invalid spill_dir_name: {name!r}")
+        self._spill_dir_name = cleaned
+        self._spill_dir = self._workspace_dir / cleaned
 
     @property
     def notepad_dir(self) -> Path:
@@ -1551,13 +1562,13 @@ class QEMUWorkstationBackend:
             stdout_raw,
             spill_dir=self._spill_dir,
             spill_filename=stdout_spill_name,
-            display_path=f".tool_output/{stdout_spill_name}",
+            display_path=f"{self._spill_dir_name}/{stdout_spill_name}",
         )
         stderr_inline, spill_err = format_inline_output(
             stderr_raw,
             spill_dir=self._spill_dir,
             spill_filename=stderr_spill_name,
-            display_path=f".tool_output/{stderr_spill_name}",
+            display_path=f"{self._spill_dir_name}/{stderr_spill_name}",
         )
         if not self._config.dry_run_local:
             for spill_rel, raw_text in ((spill_out, stdout_raw), (spill_err, stderr_raw)):

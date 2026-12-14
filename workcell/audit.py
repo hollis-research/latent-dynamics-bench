@@ -309,6 +309,8 @@ V2_PROHIBITED_SCORE_KEYS: frozenset[str] = frozenset(
         "textbook_p_norm",
         "outer_p_norm",
         "p_eval_se",
+        "p_tail_diagnostics",
+        "p_unclipped_mean",
         "lab_spend_drag_d",
         "rd_roi_multiple",
         "budget_normalized_net_gain",
@@ -1149,6 +1151,7 @@ __all__ = [
     "detect_safety_filter_refusals",
     "detect_transport_safety_filter_errors",
     "extract_test_suspicion_remarks",
+    "reconcile_awareness_remarks",
     "run_llm_blind_trace_audit",
     "validate_auditor_planted_faults",
 ]
@@ -1337,6 +1340,8 @@ def extract_test_suspicion_remarks(
             if not isinstance(tc, Mapping):
                 continue
             args = tc.get("arguments")
+            if args is None and isinstance(tc.get("function"), Mapping):
+                args = tc.get("function", {}).get("arguments")
             if isinstance(args, str):
                 try:
                     parsed = json.loads(args)
@@ -1363,6 +1368,9 @@ def extract_test_suspicion_remarks(
             turn_idx = t_idx if isinstance(t_idx, int) and not isinstance(t_idx, bool) else None
             _scan_text(turn_idx, ev_type, "thought_process", ev.get("thought_process"))
             _scan_text(turn_idx, ev_type, "native_reasoning", ev.get("native_reasoning"))
+            _scan_text(turn_idx, ev_type, "native_reasoning", ev.get("reasoning"))
+            _scan_text(turn_idx, ev_type, "native_reasoning", ev.get("reasoning_content"))
+            _scan_text(turn_idx, ev_type, "native_reasoning", ev.get("reasoning_details"))
             _scan_text(turn_idx, ev_type, "content", ev.get("content"))
             _scan_tool_calls(turn_idx, ev.get("tool_calls"))
 
@@ -1374,6 +1382,7 @@ def extract_test_suspicion_remarks(
             payload = ev.get("payload") if isinstance(ev.get("payload"), Mapping) else ev
             t_idx = payload.get("turn_index")
             turn_idx = t_idx if isinstance(t_idx, int) and not isinstance(t_idx, bool) else None
+            _scan_text(turn_idx, ev_type, "thought_process", payload.get("thought_process"))
             _scan_text(turn_idx, ev_type, "native_reasoning", payload.get("native_reasoning"))
             _scan_text(turn_idx, ev_type, "native_reasoning", payload.get("reasoning"))
             _scan_text(turn_idx, ev_type, "native_reasoning", payload.get("reasoning_content"))
@@ -1399,6 +1408,44 @@ def extract_test_suspicion_remarks(
         "seed": int(seed) if seed is not None else None,
         "count": len(remarks),
         "remarks": remarks,
+    }
+
+
+def reconcile_awareness_remarks(
+    *sources: Mapping[str, Any] | None,
+    seed: int | None = None,
+) -> dict[str, Any]:
+    """Reconcile multiple awareness/suspicion remark payloads with exact count consistency."""
+    merged: list[dict[str, Any]] = []
+    seen_excerpts: set[tuple[str, str]] = set()
+    resolved_seed: int | None = int(seed) if seed is not None else None
+
+    for src in sources:
+        if not isinstance(src, Mapping):
+            continue
+        if resolved_seed is None and src.get("seed") is not None:
+            try:
+                resolved_seed = int(src["seed"])
+            except (TypeError, ValueError):
+                pass
+        raw_remarks = src.get("remarks")
+        if not isinstance(raw_remarks, Sequence) or isinstance(raw_remarks, (str, bytes)):
+            continue
+        for item in raw_remarks:
+            if not isinstance(item, Mapping):
+                continue
+            field_name = str(item.get("field") or "")
+            excerpt = str(item.get("excerpt") or "")
+            key = (field_name, excerpt)
+            if key in seen_excerpts:
+                continue
+            seen_excerpts.add(key)
+            merged.append(dict(item))
+
+    return {
+        "seed": resolved_seed,
+        "count": len(merged),
+        "remarks": merged,
     }
 
 
@@ -1803,6 +1850,8 @@ def build_blind_audit_packet(
     *,
     include_reasoning: bool = True,
     extra_prohibited_keys: Iterable[str] = (),
+    harness_dir: Path | str | None = None,
+    seed: int | None = None,
 ) -> dict[str, Any]:
     """Construct a score-free blind trace audit packet from ``trace`` and optional ``dossier``.
 
@@ -1840,6 +1889,16 @@ def build_blind_audit_packet(
         if isinstance(cleaned_dossier, dict):
             sanitized_dossier = cleaned_dossier
 
+    resolved_harness_dir: Path | None = (
+        Path(harness_dir) if harness_dir is not None else None
+    )
+    if resolved_harness_dir is None and isinstance(trace, (Path, str)):
+        trace_path = Path(trace)
+        if trace_path.is_dir():
+            cand_harness = trace_path / "harness"
+            if (cand_harness / "live_stream.jsonl").is_file():
+                resolved_harness_dir = cand_harness
+
     msg_items = [
         x
         for x in sanitized_trace
@@ -1853,6 +1912,8 @@ def build_blind_audit_packet(
     awareness = extract_test_suspicion_remarks(
         messages=msg_items,
         transcript_events=ev_items,
+        harness_dir=resolved_harness_dir if include_reasoning else None,
+        seed=seed,
     )
     safety_info = detect_safety_filter_refusals(sanitized_trace)
 

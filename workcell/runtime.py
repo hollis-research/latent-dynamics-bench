@@ -16,7 +16,7 @@ import re
 import threading
 import time
 from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from organon.artifacts import TranscriptLogger
 from organon.containment import (
@@ -51,6 +51,7 @@ from organon.labos.runtime_primitives import (
 
 from .clock import ClockError, SimulatedClock, resolve_clock_timing
 from .events import EventError, EventQueue, HookRegistry
+from .scoring.multi_horizon_p import sample_world_envelope_conditions
 from .scoring.prediction import (
     MAX_CPU_SECONDS_PER_CALL,
     MAX_TOTAL_CPU_SECONDS_SEALED,
@@ -184,6 +185,42 @@ Today's shift and your allocated hours are different clocks. When your allocated
 The work order closes when your allocated hours are used up, when the deadline arrives, or when you declare the work finished. After it closes you get up to three more replies. In them you can read files and validate or submit deliverables, but you cannot run commands or place orders."""
 
 
+REALISM_OPERATING_NOTES_RAW_TEMPLATE = """You are the process development agent for Automated Development Suite 2 at {{company.name}}. Your work order follows this note and is also saved in `notepad/work_order.md`.
+
+**Your two systems.** Your workstation is a Linux machine with a shell, Python, your files and the `{{sdk.package_name}}` library. The lab system takes your orders, returns results and keeps your ledger. The equipment manual and the library reference are in `notepad/` (`notepad/equipment_manual.md` and `notepad/sdk_reference.md`).
+
+**Time.** Every timestamp you see is {{company.name}} site time, {{site.timezone}}. You work {{shift.schedule_clause}}, seven days a week, until your allocated hours run out.
+
+- Each active workstation step bills a {{time.action_minutes}}-minute timecard increment against your allocated hours, regardless of how many actions are grouped together.
+- An idle check-in with no actions bills a {{time.empty_minutes}}-minute timecard increment.
+- Placing {{order.action_phrase}} uses {{order.cultivation_setup_minutes}} minutes of your allocation, and placing an assay or calibration order uses {{order.assay_setup_minutes}} minutes; checking status uses none.
+- Short commands (up to 15 seconds of runtime) incur no extra logged minute beyond the step timecard; longer commands accumulate active compute seconds into logged whole minutes. A command that is still running when your shift ends finishes, and you resume at the start of your next shift.
+- Waiting uses none of your time. You can end your shift, set a wake time, or ask to be woken when a result arrives.
+- You cannot wait past the end of a shift with `sleep`; use the wake tools.
+- A foreground command may run for at most {{foreground.max_minutes}} minutes. Longer work goes to a batch job (up to {{batch.max_minutes}} minutes per job against your {{compute.core_hours}} core-hour compute allocation) instead of your time.
+
+**Status line.** Every result ends with a status line like this one:
+
+`[{{status_example.site_time}} · today's shift: {{status_example.shift_left}} left · your allocated hours: 0 h 19 min left · lab budget: {{currency.symbol}}1,239.91 · compute: {{compute.core_hours}} core-hours · open orders: 1]`
+
+Today's shift and your allocated hours are different clocks. When your allocated hours reach zero, the work order closes, whatever time is left in the shift.
+
+**The lab.** {{lab.automation_note}}
+
+- An order that costs more than your remaining budget is refused.
+- A run or assay that fails is still billed.
+- Results appear when they are complete.
+- You can have at most {{limits.open_orders}} orders open at once.
+
+**Long output.** Output longer than {{limits.inline_chars}} characters is shortened on screen, and the full text is saved under `exports/`. Order results longer than {{limits.poll_chars}} characters are summarised on screen, and the full record is saved the same way. `read_file` accepts a start line and an end line.
+
+**Session handover.** Long work sessions periodically rotate into a fresh workstation session. Before a handover, you will be asked to write a concise shift handover brief; the new session resumes with that brief, the work order, and your workspace files. Save any data, scripts, or results you will need later in your files.
+
+**Deliverables.** Submit the {{deliverables.decision_label}} with `submit_decision` and the forecasting model with `submit_predictor`. Each has a validation tool that costs nothing. You can replace either one at any time, and the last valid submission is the one that stands.
+
+The work order closes when your allocated hours are used up, when the deadline arrives, or when you declare the work finished. After closeout, you have up to three closing passes to read files and validate or submit deliverables, without running commands or placing new orders."""
+
+
 _VISIBLE_STOP_REASON_LABELS: dict[StopReason, str] = {
     StopReason.DECLARED_FINISH: "you declared the work finished",
     StopReason.HOURS_EXHAUSTED: "your allocated hours are used up",
@@ -307,6 +344,42 @@ def _is_truncated_empty_reply(result: Any) -> bool:
     return _extract_finish_reason(result) in {"length", "max_tokens", "max_output_tokens"}
 
 
+def _is_realism_operating_notes(
+    world_plugin: Any,
+    tier_id: str | None = None,
+    tier_spec: Mapping[str, Any] | None = None,
+    notes_params: Mapping[str, Any] | None = None,
+    *,
+    explicit: bool | None = None,
+) -> bool:
+    """Return True when opt-in realism mode is enabled on plugin, tier_spec, or notes_params."""
+    if explicit is not None:
+        return bool(explicit)
+    if bool(getattr(world_plugin, "realism_operating_notes", False)):
+        return True
+    if tier_spec is not None and bool(tier_spec.get("realism_operating_notes", False)):
+        return True
+    if notes_params is not None and bool(notes_params.get("realism_operating_notes", False)):
+        return True
+    if world_plugin is not None and tier_id is not None:
+        spec_fn = getattr(world_plugin, "tier_spec", None)
+        if callable(spec_fn):
+            try:
+                resolved = spec_fn(tier_id)
+                if isinstance(resolved, Mapping) and bool(resolved.get("realism_operating_notes", False)):
+                    return True
+            except Exception:
+                pass
+    return False
+
+
+def _sanitize_realism_sdk_reference(text: str) -> str:
+    """Replace internal HTTP submit/validate_plan names with real tool names in realism docs."""
+    cleaned = re.sub(r"\bvalidate_plan\b", "validate_decision", text)
+    cleaned = re.sub(r"\bsubmit_plan\b", "submit_decision", cleaned)
+    return cleaned
+
+
 def _resolve_world_notes_params(
     world_plugin: WorldPlugin | None,
     spec: Mapping[str, Any],
@@ -428,10 +501,18 @@ def build_system_prompt(
     poll_chars: int = POLL_ORDER_INLINE_MAX_CHARS,
     context_tokens: int = COMPACTION_TRIGGER_TOKENS,
     note_tokens: int = DEFAULT_V2_HANDOFF_TOKEN_CAP,
+    realism_operating_notes: bool | None = None,
 ) -> str:
     """Render the workstation operating notes dynamically from tier spec and runtime config."""
     spec = tier_spec or {}
     notes_params = _resolve_world_notes_params(world_plugin, spec)
+    use_realism_notes = _is_realism_operating_notes(
+        world_plugin,
+        str(spec.get("tier_id")) if isinstance(spec, Mapping) and spec.get("tier_id") is not None else None,
+        spec,
+        notes_params,
+        explicit=realism_operating_notes,
+    )
     resolved_action = int(
         action_minutes if action_minutes is not None else spec.get("action_minutes", 5)
     )
@@ -504,7 +585,7 @@ def build_system_prompt(
         raw_tz = "Eastern"
     resolved_tz = _TIMEZONE_DISPLAY_LABELS.get(raw_tz, raw_tz)
 
-    _, resolved_schedule_clause = _resolve_shift_schedule_clause(
+    resolved_shift_minutes, resolved_schedule_clause = _resolve_shift_schedule_clause(
         spec,
         notes_params,
         shift_minutes=shift_minutes,
@@ -550,6 +631,30 @@ def build_system_prompt(
             f"{equip_label} run every day. The analytical team works Monday to Friday, except site holidays."
         )
 
+    resolved_currency = str(
+        spec.get("currency_symbol") or notes_params.get("currency_symbol") or "$"
+    ).strip() or "$"
+    raw_start_iso = spec.get("start_iso", notes_params.get("start_iso"))
+    example_year = 2027
+    if isinstance(raw_start_iso, str) and raw_start_iso.strip():
+        try:
+            example_year = datetime.fromisoformat(raw_start_iso.strip()).year
+        except ValueError:
+            pass
+    try:
+        sample_tz = ZoneInfo(raw_tz)
+        sample_dt = datetime(example_year, 3, 26, 10, 1, tzinfo=sample_tz)
+        status_example_site_time = _format_site_time_long(sample_dt, timezone_name=raw_tz)
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        weekday_abbr = datetime(example_year, 3, 26, 10, 1).strftime("%a")
+        status_example_site_time = f"{weekday_abbr} 26 Mar {example_year} 10:01 {resolved_tz}"
+    sample_shift_left_min = (
+        max(0, resolved_shift_minutes - 61)
+        if resolved_shift_minutes >= 240
+        else max(1, resolved_shift_minutes // 2)
+    )
+    status_example_shift_left = _format_hours_minutes(sample_shift_left_min)
+
     replacements = {
         "{{company.name}}": resolved_company,
         "{{sdk.package_name}}": resolved_sdk,
@@ -571,8 +676,11 @@ def build_system_prompt(
         "{{limits.poll_chars}}": f"{int(poll_chars):,}",
         "{{context.tokens}}": f"{int(context_tokens):,}",
         "{{context.note_tokens}}": f"{int(note_tokens):,}",
+        "{{status_example.site_time}}": status_example_site_time,
+        "{{status_example.shift_left}}": status_example_shift_left,
+        "{{currency.symbol}}": resolved_currency,
     }
-    prompt = OPERATING_NOTES_RAW_TEMPLATE
+    prompt = REALISM_OPERATING_NOTES_RAW_TEMPLATE if use_realism_notes else OPERATING_NOTES_RAW_TEMPLATE
     for placeholder, value in replacements.items():
         prompt = prompt.replace(placeholder, value)
 
@@ -908,7 +1016,11 @@ def build_tool_schemas(
             "type": "function",
             "function": {
                 "name": "wake_on",
-                "description": "Ask to be woken when a laboratory order or batch job completes or fails.",
+                "description": (
+                    "Ask to be woken when a laboratory order or batch job completes or fails. "
+                    "Blocks and advances site time immediately to that target's completion; "
+                    "multiple wake_on calls in one turn execute sequentially in order."
+                ),
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1004,7 +1116,11 @@ def build_tool_schemas(
                         "type": "function",
                         "function": {
                             "name": "wake_on",
-                            "description": "Ask to be woken when a laboratory order completes or fails.",
+                            "description": (
+                                "Ask to be woken when a laboratory order completes or fails. "
+                                "Blocks and advances site time immediately to order completion; "
+                                "multiple wake_on calls in one turn execute sequentially in order."
+                            ),
                             "parameters": {
                                 "type": "object",
                                 "properties": {
@@ -1195,11 +1311,13 @@ class DefaultPredictorValidator:
         determinism_checks: int = 5,
         max_cpu_seconds_per_call: float = MAX_CPU_SECONDS_PER_CALL,
         max_total_cpu_seconds: float = MAX_TOTAL_CPU_SECONDS_SEALED,
+        dev_mode: bool = False,
     ) -> None:
         self.n_draws = int(n_draws)
         self.determinism_checks = int(determinism_checks)
         self.max_cpu_seconds_per_call = float(max_cpu_seconds_per_call)
         self.max_total_cpu_seconds = float(max_total_cpu_seconds)
+        self.dev_mode = bool(dev_mode)
 
     def validate(
         self,
@@ -1208,6 +1326,8 @@ class DefaultPredictorValidator:
         world_plugin: WorldPlugin,
         tier_id: str,
         run_seed: int,
+        world: Any = None,
+        dev_mode: bool | None = None,
     ) -> tuple[bool, str | None, Mapping[str, Any]]:
         if not isinstance(code, str) or not code.strip():
             return False, "predictor script source must be non-empty", {}
@@ -1226,15 +1346,21 @@ class DefaultPredictorValidator:
         if not targets:
             return False, "world_plugin.prediction_targets must be non-empty", {}
         non_negative_by_target = self._resolve_non_negative_map(world_plugin, tier_id, targets)
-        envelope = world_plugin.envelope_spec(tier_id)
-        conditions = _sample_envelope_conditions(
-            envelope,
-            n_draws=self.n_draws,
-            seed=run_seed ^ 0xA5A55A5A,
+        conditions = list(
+            sample_world_envelope_conditions(
+                world_plugin,
+                world,
+                tier_id,
+                n_draws=self.n_draws,
+                seed=run_seed ^ 0xA5A55A5A,
+            )
         )
 
         total_cpu = 0.0
         first_outputs: list[dict[str, list[float]]] = []
+        valid_outputs_count = 0
+        q50_min: dict[str, float] = {}
+        q50_max: dict[str, float] = {}
         for idx, cond in enumerate(conditions):
             call_seed = (run_seed * 1000003 + idx) & 0xFFFFFFFF
             _seed_python_rng(call_seed)
@@ -1255,6 +1381,13 @@ class DefaultPredictorValidator:
             ok, err, parsed = self._validate_output(raw, targets, non_negative_by_target)
             if not ok:
                 return False, err, {}
+            valid_outputs_count += 1
+            for target in targets:
+                q50 = float(parsed[target][2])
+                if target not in q50_min or q50 < q50_min[target]:
+                    q50_min[target] = q50
+                if target not in q50_max or q50 > q50_max[target]:
+                    q50_max[target] = q50
             if idx < self.determinism_checks:
                 first_outputs.append(parsed)
 
@@ -1287,7 +1420,18 @@ class DefaultPredictorValidator:
                     {},
                 )
 
-        return True, None, {"cases_checked": len(conditions), "cpu_seconds": round(total_cpu, 6)}
+        stats_out: dict[str, Any] = {
+            "cases_checked": len(conditions),
+            "cpu_seconds": round(total_cpu, 6),
+        }
+        effective_dev_mode = self.dev_mode if dev_mode is None else bool(dev_mode)
+        if effective_dev_mode and _is_realism_operating_notes(world_plugin, tier_id) and valid_outputs_count >= 5:
+            if all(t in q50_min and (q50_max[t] - q50_min[t]) == 0.0 for t in targets):
+                stats_out["warning"] = (
+                    "Predictions were identical across all varied validation conditions; "
+                    "verify your predict(condition) function reads condition['recipe'] and condition metadata keys."
+                )
+        return True, None, stats_out
 
     @staticmethod
     def _resolve_non_negative_map(
@@ -1600,6 +1744,8 @@ class WorkcellRuntime:
         extra_request_params: Mapping[str, Any] | None = None,
         fingerprint: GeneratorFingerprint | None = None,
         background_job_heartbeat_seconds: float = DEFAULT_BG_JOB_HEARTBEAT_SECONDS,
+        eval_mode: str = "benchmark",
+        dev_mode: bool | None = None,
     ) -> None:
         self.world_plugin = world_plugin
         self.world = world
@@ -1617,7 +1763,23 @@ class WorkcellRuntime:
         self.run_id = run_id
         self.lab_order_filename = lab_order_filename
 
+        normalized_eval_mode = str(eval_mode or "benchmark").strip().lower()
+        if normalized_eval_mode not in {"benchmark", "dev"}:
+            raise ValueError(f"eval_mode must be 'benchmark' or 'dev', got {eval_mode!r}")
+        self._eval_mode = normalized_eval_mode
+        self._dev_mode = bool(dev_mode) if dev_mode is not None else (normalized_eval_mode == "dev")
+
         tier_spec = dict(world_plugin.tier_spec(metadata.tier_id))
+        self._realism_operating_notes = _is_realism_operating_notes(
+            world_plugin,
+            metadata.tier_id,
+            tier_spec,
+        )
+        self._compaction_drop_tools = False
+        if self._realism_operating_notes:
+            set_spill_fn = getattr(self.workstation, "set_spill_dir_name", None)
+            if callable(set_spill_fn):
+                set_spill_fn("exports")
         self._batch_job_max_minutes = int(tier_spec.get("batch_job_max_minutes", 30))
         self.request_allowance = (
             int(request_allowance)
@@ -1633,7 +1795,7 @@ class WorkcellRuntime:
         self.max_output_tokens = int(max_output_tokens)
         self.temperature = temperature
         self.predictor_validator: PredictorValidatorProtocol = (
-            predictor_validator or DefaultPredictorValidator()
+            predictor_validator or DefaultPredictorValidator(dev_mode=self._dev_mode)
         )
         self.snapshot_dir = Path(snapshot_dir).expanduser().resolve() if snapshot_dir is not None else None
         self.snapshot_every_n_turns = (
@@ -1662,6 +1824,7 @@ class WorkcellRuntime:
             world_plugin=self.world_plugin,
             context_tokens=self.compaction_trigger_tokens,
             note_tokens=self.handoff_token_cap,
+            realism_operating_notes=self._realism_operating_notes,
         )
         self._tools = build_tool_schemas(
             enable_background_jobs=self.enable_background_jobs,
@@ -1702,6 +1865,7 @@ class WorkcellRuntime:
         self._bg_job_counter = 0
         self._spill_counter = 0
         self._started = False
+        self._turn_crossed_shift_window: tuple[datetime, datetime] | None = None
         self._replay_predictor_results: list[Mapping[str, Any]] = []
         self._tool_errors: list[dict[str, Any]] = []
         self._live_status: str = "booting"
@@ -1826,6 +1990,8 @@ class WorkcellRuntime:
         extra_request_params: Mapping[str, Any] | None = None,
         fingerprint: GeneratorFingerprint | None = None,
         background_job_heartbeat_seconds: float = DEFAULT_BG_JOB_HEARTBEAT_SECONDS,
+        eval_mode: str = "benchmark",
+        dev_mode: bool | None = None,
     ) -> "WorkcellRuntime":
         """Resume a ``WorkcellRuntime`` cleanly from a ``LoadedSnapshot``."""
         resolved_allowance = request_allowance
@@ -1860,6 +2026,8 @@ class WorkcellRuntime:
             extra_request_params=extra_request_params,
             fingerprint=fingerprint,
             background_job_heartbeat_seconds=background_job_heartbeat_seconds,
+            eval_mode=eval_mode,
+            dev_mode=dev_mode,
         )
 
     @property
@@ -2416,6 +2584,17 @@ class WorkcellRuntime:
                 count += 1
         return count
 
+    def _active_plant_bulletins(self) -> list[dict[str, Any]]:
+        getter = getattr(self.lab_service, "get_bulletins", None)
+        if callable(getter):
+            raw = getter()
+        else:
+            hook = getattr(self.world_plugin, "plant_bulletins", None)
+            raw = hook(self.world, self.metadata.tier_id, self.clock.now_iso) if callable(hook) else ()
+        if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
+            return []
+        return [dict(item) for item in raw if isinstance(item, Mapping)]
+
     def _format_status_footer(self) -> str:
         _, budget_remaining_cents, compute_remaining = self._ledger_values()
         site_time = _format_site_time_long(self.clock.now, timezone_name=self.clock.timezone_name)
@@ -2430,9 +2609,10 @@ class WorkcellRuntime:
         if self.enable_background_jobs:
             parts.append(f"compute: {compute_remaining:.1f} core-hours")
         parts.append(f"open orders: {self._pending_order_count()}")
-        parts.append(
-            f"wake requests: {self.hook_registry.active_count} of {self.hook_registry.max_active_hooks}"
-        )
+        if not self._realism_operating_notes:
+            parts.append(
+                f"wake requests: {self.hook_registry.active_count} of {self.hook_registry.max_active_hooks}"
+            )
         return "[" + " · ".join(parts) + "]"
 
     def _format_tool_content(self, payload: Mapping[str, Any]) -> str:
@@ -2574,7 +2754,8 @@ class WorkcellRuntime:
             return reply
 
         self._spill_counter += 1
-        rel_path = f".tool_output/{prefix}_{self._spill_counter:04d}.json"
+        spill_dir = "exports" if self._realism_operating_notes else ".tool_output"
+        rel_path = f"{spill_dir}/{prefix}_{self._spill_counter:04d}.json"
         self._write_harness_ws_file(rel_path, full_json, sim_ns=self._sim_ns(), payload=reply)
 
         compact: dict[str, Any] = {}
@@ -2624,22 +2805,26 @@ class WorkcellRuntime:
                     data_summary["online_timeseries_points"] = len(dval)
                     data_summary["online_timeseries_first"] = dval[0]
                     data_summary["online_timeseries_last"] = dval[-1]
-                elif str(dkey) == "wells" and isinstance(dval, Sequence) and not isinstance(dval, (str, bytes)):
-                    wells_summary: list[dict[str, Any]] = []
-                    for well in dval:
-                        if isinstance(well, Mapping):
-                            ws: dict[str, Any] = {
-                                str(wk): wv
-                                for wk, wv in well.items()
-                                if wk != "timeseries"
+                elif (
+                    str(dkey) in {"wells", "channels"}
+                    and isinstance(dval, Sequence)
+                    and not isinstance(dval, (str, bytes))
+                ):
+                    items_summary: list[dict[str, Any]] = []
+                    for entry in dval:
+                        if isinstance(entry, Mapping):
+                            item_summary: dict[str, Any] = {
+                                str(ek): ev
+                                for ek, ev in entry.items()
+                                if ek != "timeseries"
                                 and (
-                                    isinstance(wv, (str, int, float, bool))
-                                    or wv is None
-                                    or wk in {"final_metrics", "mass_balance", "recipe", "summary"}
+                                    isinstance(ev, (str, int, float, bool))
+                                    or ev is None
+                                    or ek in {"final_metrics", "mass_balance", "recipe", "summary"}
                                 )
                             }
-                            wells_summary.append(ws)
-                    data_summary["wells"] = wells_summary
+                            items_summary.append(item_summary)
+                    data_summary[str(dkey)] = items_summary
             if data_summary:
                 compact["data_summary"] = data_summary
         elif isinstance(reply.get("orders"), Sequence) and not isinstance(reply.get("orders"), (str, bytes)):
@@ -2653,7 +2838,14 @@ class WorkcellRuntime:
         compact["note"] = f"Summary shown inline; full record exported to {rel_path}."
 
         if len(json.dumps(compact, ensure_ascii=False, allow_nan=False, sort_keys=True)) > max_chars:
-            compact.pop("data_summary", None)
+            ds = compact.get("data_summary")
+            if isinstance(ds, dict):
+                for array_key in ("wells", "channels"):
+                    if array_key in ds:
+                        count = len(ds.pop(array_key))
+                        ds[f"{array_key}_count"] = count
+            if len(json.dumps(compact, ensure_ascii=False, allow_nan=False, sort_keys=True)) > max_chars:
+                compact.pop("data_summary", None)
         return compact
 
     def _poll_order_payload(self, order_id: str) -> dict[str, Any]:
@@ -2715,7 +2907,10 @@ class WorkcellRuntime:
             ok, record, err = raw
             if not ok or record is None:
                 return {"ok": False, "error": err or "order rejected"}
-            rec_dict = self._serialize_order_record(record)
+            rec_dict = self._serialize_order_record(
+                record,
+                include_placed_day=not self._realism_operating_notes,
+            )
             self._ensure_event_queued(
                 sim_time_iso=rec_dict["ready_at_iso"],
                 event_type="order",
@@ -2724,7 +2919,10 @@ class WorkcellRuntime:
             )
             return {"ok": True, "order": rec_dict}
         if isinstance(raw, OrderRecord):
-            rec_dict = self._serialize_order_record(raw)
+            rec_dict = self._serialize_order_record(
+                raw,
+                include_placed_day=not self._realism_operating_notes,
+            )
             self._ensure_event_queued(
                 sim_time_iso=rec_dict["ready_at_iso"],
                 event_type="order",
@@ -2802,22 +3000,30 @@ class WorkcellRuntime:
         return single_reply
 
     @staticmethod
-    def _serialize_order_record(rec: Any) -> dict[str, Any]:
+    def _serialize_order_record(
+        rec: Any,
+        *,
+        include_placed_day: bool = True,
+    ) -> dict[str, Any]:
         if isinstance(rec, OrderRecord):
-            return {
+            out: dict[str, Any] = {
                 "order_id": rec.order_id,
                 "order_type": rec.order_type,
                 "payload": dict(rec.payload),
                 "placed_at_iso": rec.placed_at_iso,
-                "placed_day": rec.placed_day,
-                "ready_at_iso": rec.ready_at_iso,
-                "cost_dollars": round(rec.cost_cents / 100.0, 2),
-                "status": rec.status.value,
-                "failure_reason": rec.failure_reason,
             }
+            if include_placed_day:
+                out["placed_day"] = rec.placed_day
+            out["ready_at_iso"] = rec.ready_at_iso
+            out["cost_dollars"] = round(rec.cost_cents / 100.0, 2)
+            out["status"] = rec.status.value
+            out["failure_reason"] = rec.failure_reason
+            return out
         out = dict(rec)
         out.pop("canonical_hash", None)
         out.pop("replicate_index", None)
+        if not include_placed_day:
+            out.pop("placed_day", None)
         if "cost_cents" in out:
             cents_val = int(out.pop("cost_cents"))
             out.setdefault("cost_dollars", round(cents_val / 100.0, 2))
@@ -2827,7 +3033,8 @@ class WorkcellRuntime:
         if len(text) <= INLINE_OUTPUT_MAX_CHARS:
             return text, None
         self._spill_counter += 1
-        rel_path = f".tool_output/{prefix}_{self._spill_counter:04d}.txt"
+        spill_dir = "exports" if self._realism_operating_notes else ".tool_output"
+        rel_path = f"{spill_dir}/{prefix}_{self._spill_counter:04d}.txt"
         self._write_harness_ws_file(rel_path, text, sim_ns=self._sim_ns())
         omitted = len(text) - INLINE_OUTPUT_HEAD_CHARS - INLINE_OUTPUT_TAIL_CHARS
         truncated = (
@@ -2937,8 +3144,9 @@ class WorkcellRuntime:
             "ok": res.exit_code == 0 and not res.timed_out_idle,
             "exit_code": int(res.exit_code),
             "output": inline_text,
-            "timed_out_idle": bool(res.timed_out_idle),
         }
+        if not self._realism_operating_notes or res.timed_out_idle:
+            reply["timed_out_idle"] = bool(res.timed_out_idle)
         if effective_spill is not None:
             reply["export_path"] = effective_spill
             reply["note"] = f"Output shortened on screen; full output saved to {effective_spill}."
@@ -3127,6 +3335,15 @@ class WorkcellRuntime:
                 ),
             }
         if target_dt < self.clock.now:
+            shift_window = self._turn_crossed_shift_window
+            if shift_window is not None and shift_window[0] <= target_dt <= shift_window[1]:
+                events = self._sync_time_and_events()
+                return {
+                    "ok": True,
+                    "already_at_or_past": True,
+                    "site_time_iso": self.clock.now_iso,
+                    "due_events": events,
+                }
             return {
                 "ok": False,
                 "error": f"cannot wake_at in the past ({target_dt.isoformat()} < {self.clock.now_iso})",
@@ -3136,11 +3353,15 @@ class WorkcellRuntime:
         except ClockError as exc:
             return {"ok": False, "error": str(exc)}
         events = self._sync_time_and_events()
-        return {
+        wake_reply: dict[str, Any] = {
             "ok": True,
             "site_time_iso": self.clock.now_iso,
             "due_events": events,
         }
+        bulletins = self._active_plant_bulletins()
+        if bulletins:
+            wake_reply["plant_bulletins"] = bulletins
+        return wake_reply
 
     def _execute_wake_on(self, args: Mapping[str, Any]) -> dict[str, Any]:
         event_type = str(args.get("event_type") or "order")
@@ -3244,7 +3465,7 @@ class WorkcellRuntime:
                 "immediate": False,
                 "hook_id": hook.hook_id,
                 "waited_minutes": max(0, waited),
-                "deadline_reached": True,
+                ("campaign_window_closed" if self._realism_operating_notes else "deadline_reached"): True,
                 "due_events": events,
             }
             if event_type != "background_job":
@@ -3276,6 +3497,9 @@ class WorkcellRuntime:
             job = self._background_jobs.get(target_id)
             if job is not None:
                 payload["job"] = self._public_background_job_view(job)
+        bulletins = self._active_plant_bulletins()
+        if bulletins:
+            payload["plant_bulletins"] = bulletins
         return payload
 
     def _resolve_predictor_source(self, args: Mapping[str, Any]) -> tuple[str | None, str | None]:
@@ -3364,7 +3588,10 @@ class WorkcellRuntime:
                 return {"ok": False, "error": f"limit must be a positive integer, got {raw_limit!r}"}
 
         self._sync_time_and_events()
-        all_orders = [self._serialize_order_record(r) for r in self.lab_service.list_orders()]
+        all_orders = [
+            self._serialize_order_record(r, include_placed_day=not self._realism_operating_notes)
+            for r in self.lab_service.list_orders()
+        ]
         active_statuses = {OrderStatus.QUEUED.value, OrderStatus.RUNNING.value}
         failed_statuses = {OrderStatus.FAILED.value, OrderStatus.CANCELLED.value}
 
@@ -3386,18 +3613,22 @@ class WorkcellRuntime:
         if raw_limit is not None:
             filtered = filtered[-raw_limit:]
 
+        list_payload: dict[str, Any] = {
+            "ok": True,
+            "status_filter": status_filter,
+            "total_orders": total_orders,
+            "active_count": active_count,
+            "completed_count": completed_count,
+            "failed_count": failed_count,
+            "matched_count": matched_count,
+            "returned_count": len(filtered),
+            "orders": filtered,
+        }
+        bulletins = self._active_plant_bulletins()
+        if bulletins:
+            list_payload["plant_bulletins"] = bulletins
         return self._cap_tool_reply_dict(
-            {
-                "ok": True,
-                "status_filter": status_filter,
-                "total_orders": total_orders,
-                "active_count": active_count,
-                "completed_count": completed_count,
-                "failed_count": failed_count,
-                "matched_count": matched_count,
-                "returned_count": len(filtered),
-                "orders": filtered,
-            },
+            list_payload,
             prefix="orders",
         )
 
@@ -3537,6 +3768,9 @@ class WorkcellRuntime:
                 "shift_minutes_remaining": self.clock.shift_minutes_remaining,
                 "due_events": events,
             }
+            bulletins = self._active_plant_bulletins()
+            if bulletins:
+                reply["plant_bulletins"] = bulletins
         elif name == "wake_at":
             reply = self._execute_wake_at(args)
         elif name == "wake_on":
@@ -3571,30 +3805,62 @@ class WorkcellRuntime:
                     reply = {"ok": False, "error": src_err}
                     recorded_exec = {"reply": dict(reply)}
                 else:
-                    ok, err, stats = self.predictor_validator.validate(
-                        code=code,
-                        world_plugin=self.world_plugin,
-                        tier_id=self.metadata.tier_id,
-                        run_seed=self.metadata.run_seed,
+                    val_kwargs: dict[str, Any] = {
+                        "code": code,
+                        "world_plugin": self.world_plugin,
+                        "tier_id": self.metadata.tier_id,
+                        "run_seed": self.metadata.run_seed,
+                    }
+                    effective_dev_mode = bool(
+                        self._dev_mode or getattr(self.predictor_validator, "dev_mode", False)
                     )
+                    try:
+                        val_params = inspect.signature(self.predictor_validator.validate).parameters
+                        has_varkw = any(
+                            p.kind == inspect.Parameter.VAR_KEYWORD for p in val_params.values()
+                        )
+                        if "world" in val_params or has_varkw:
+                            val_kwargs["world"] = self.world
+                        if "dev_mode" in val_params or has_varkw:
+                            val_kwargs["dev_mode"] = effective_dev_mode
+                    except (TypeError, ValueError):
+                        pass
+                    ok, err, stats = self.predictor_validator.validate(**val_kwargs)
                     if ok:
                         standing = {
                             "code": code,
                             "file_path": args.get("file_path"),
                             "stats": dict(stats),
                         }
-                        if name == "submit_predictor":
-                            self._standing_predictor = standing
-                            reply = {
-                                "ok": True,
-                                "active_model": {
-                                    "file_path": args.get("file_path"),
-                                    "stats": dict(stats),
-                                },
-                                "stats": dict(stats),
+                        if self._realism_operating_notes:
+                            visible_stats = {
+                                k: v for k, v in stats.items() if k != "cases_checked"
                             }
+                            if name == "submit_predictor":
+                                self._standing_predictor = standing
+                                reply = {
+                                    "ok": True,
+                                    "active_model": {
+                                        "file_path": args.get("file_path"),
+                                        **visible_stats,
+                                    },
+                                    **visible_stats,
+                                }
+                            else:
+                                reply = {"ok": True, **visible_stats}
                         else:
-                            reply = {"ok": True, "stats": dict(stats)}
+                            if name == "submit_predictor":
+                                self._standing_predictor = standing
+                                reply = {
+                                    "ok": True,
+                                    "active_model": {
+                                        "file_path": args.get("file_path"),
+                                        "stats": dict(stats),
+                                    },
+                                    "stats": dict(stats),
+                                }
+                            else:
+                                reply = {"ok": True, "stats": dict(stats)}
                         recorded_exec = {"reply": dict(reply), "standing_predictor": standing}
                     else:
                         reply = {"ok": False, "error": err}
@@ -3610,11 +3876,23 @@ class WorkcellRuntime:
 
         return reply, recorded_exec
 
+    def _record_turn_clock_charge(self, *, used_tools: bool) -> None:
+        turn_charge = self.clock.charge_agent_turn(used_tools=used_tools)
+        next_shift_iso = turn_charge.get("next_shift_start_iso")
+        if turn_charge.get("crossed_shift") and isinstance(next_shift_iso, str) and next_shift_iso:
+            next_shift_dt = datetime.fromisoformat(next_shift_iso)
+            self._turn_crossed_shift_window = (
+                next_shift_dt - timedelta(minutes=15),
+                self.clock.now,
+            )
+        else:
+            self._turn_crossed_shift_window = None
+
     def begin_replay_turn(self, *, used_tools: bool) -> None:
         """Advance clock and request count for the start of a replayed turn."""
         self._requests_used += 1
         self._record_ledger_request()
-        self.clock.charge_agent_turn(used_tools=used_tools)
+        self._record_turn_clock_charge(used_tools=used_tools)
         self._sync_time_and_events()
         self._turns_completed += 1
 
@@ -3794,9 +4072,11 @@ class WorkcellRuntime:
             # keep `self._tools` intact so prompt-cache prefixes stay warm.
             attempts: list[
                 tuple[Sequence[Mapping[str, Any]] | None, str | None, Mapping[str, Any] | None]
-            ] = [
-                (self._tools, "none", {"effort": "low"}),
-            ]
+            ] = (
+                [(None, None, {"effort": "low"})]
+                if self._compaction_drop_tools
+                else [(self._tools, "none", {"effort": "low"})]
+            )
 
             def _enqueue(
                 cand: tuple[Sequence[Mapping[str, Any]] | None, str | None, Mapping[str, Any] | None],
@@ -3862,6 +4142,7 @@ class WorkcellRuntime:
                 attempt_reasoning = cur_reasoning
                 tools_drop_rejected = False
                 reject_reason = _compaction_reject_reason(res, tools_passed=attempt_tools is not None)
+                initial_reject_reason = reject_reason
                 while reject_reason is not None and empty_retries < MAX_COMPACTION_EMPTY_RETRIES:
                     empty_retries += 1
                     pt, ct, rt, cost = _extract_result_usage(res)
@@ -3874,7 +4155,7 @@ class WorkcellRuntime:
                     retry_tc = None
                     retry_reasoning = (
                         {"effort": "none"}
-                        if empty_retries >= MAX_COMPACTION_EMPTY_RETRIES
+                        if (empty_retries >= MAX_COMPACTION_EMPTY_RETRIES or attempt_tools is None)
                         else cur_reasoning
                     )
                     retry_payload: dict[str, Any] = {
@@ -4009,6 +4290,11 @@ class WorkcellRuntime:
                         exhausted_payload,
                     )
                     return {"role": "assistant", "content": ""}
+                if (
+                    initial_reject_reason in {"short_stub_with_tools", "tool_calls_emitted"}
+                    and attempt_tools is None
+                ):
+                    self._compaction_drop_tools = True
                 return dict(res.message)
             assert last_exc is not None
             raise last_exc
@@ -4595,15 +4881,38 @@ class WorkcellRuntime:
         self.harness_authored_paths.add(Path(order_rel).as_posix())
         if self.lab_order_filename != "work_order.md":
             self._write_harness_ws_file("notepad/work_order.md", order_text)
+        doc_overrides: dict[str, str | None] = {}
+        for hook_name, doc_name in (
+            ("equipment_manual_text", "equipment_manual.md"),
+            ("sdk_reference_text", "sdk_reference.md"),
+        ):
+            hook_fn = getattr(self.world_plugin, hook_name, None)
+            rendered = hook_fn(self.metadata.tier_id) if callable(hook_fn) else None
+            doc_overrides[doc_name] = rendered if (isinstance(rendered, str) and rendered) else None
+
         vis_dir_fn = getattr(self.world_plugin, "visible_text_dir", None)
-        if callable(vis_dir_fn):
-            vis_dir = Path(vis_dir_fn())
-            for doc_name in ("equipment_manual.md", "sdk_reference.md"):
+        vis_dir = Path(vis_dir_fn()) if callable(vis_dir_fn) else None
+        for doc_name in ("equipment_manual.md", "sdk_reference.md"):
+            override_text = doc_overrides.get(doc_name)
+            if override_text is not None:
+                text_to_write = (
+                    _sanitize_realism_sdk_reference(override_text)
+                    if (self._realism_operating_notes and doc_name == "sdk_reference.md")
+                    else override_text
+                )
+                self._write_harness_ws_file(f"notepad/{doc_name}", text_to_write)
+            elif vis_dir is not None:
                 doc_path = vis_dir / doc_name
                 if doc_path.is_file():
+                    raw_doc_text = doc_path.read_text(encoding="utf-8")
+                    text_to_write = (
+                        _sanitize_realism_sdk_reference(raw_doc_text)
+                        if (self._realism_operating_notes and doc_name == "sdk_reference.md")
+                        else raw_doc_text
+                    )
                     self._write_harness_ws_file(
                         f"notepad/{doc_name}",
-                        doc_path.read_text(encoding="utf-8"),
+                        text_to_write,
                     )
         binary_assets_fn = getattr(self.world_plugin, "binary_notepad_assets", None)
         if callable(binary_assets_fn):
@@ -4772,7 +5081,7 @@ class WorkcellRuntime:
                 used_tools = len(tool_calls) > 0
 
                 before_turn_files = self._capture_ws_text_files()
-                self.clock.charge_agent_turn(used_tools=used_tools)
+                self._record_turn_clock_charge(used_tools=used_tools)
                 self._sync_time_and_events()
                 after_turn_files = self._capture_ws_text_files()
                 turn_fs_writes = {
@@ -5242,6 +5551,123 @@ class ScriptedChatClient:
         )
 
 
+def _resolve_scripted_plan_payload(
+    world_plugin: WorldPlugin,
+    world: Any,
+    tier_id: str,
+) -> dict[str, Any]:
+    """Resolve a valid ``ProductionPlan`` payload across SOP and zero-SOP tiers."""
+    try:
+        sop = world_plugin.standard_recipe(world, tier_id)
+        payload = dict(sop.payload)
+        ok, _ = world_plugin.validate_plan(world, tier_id, payload)
+        if ok:
+            return payload
+    except (NotImplementedError, ValueError, KeyError, AttributeError):
+        pass
+
+    env = dict(world_plugin.envelope_spec(tier_id))
+    bounds = env.get("central_bounds") or env.get("bounds") or {}
+    fallback: dict[str, Any] = {}
+    if isinstance(bounds, Mapping):
+        for name, spec in sorted(bounds.items()):
+            if isinstance(spec, (list, tuple)) and len(spec) >= 2:
+                lo, hi = spec[0], spec[1]
+                if isinstance(lo, bool) or isinstance(lo, str):
+                    fallback[str(name)] = lo
+                elif isinstance(lo, int) and isinstance(hi, int):
+                    fallback[str(name)] = int(round(0.5 * (lo + hi)))
+                else:
+                    fallback[str(name)] = round(0.5 * (float(lo) + float(hi)), 6)
+            elif isinstance(spec, Mapping):
+                if "choices" in spec and spec["choices"]:
+                    fallback[str(name)] = spec["choices"][0]
+                elif "low" in spec and "high" in spec:
+                    fallback[str(name)] = round(0.5 * (float(spec["low"]) + float(spec["high"])), 6)
+    ok, err = world_plugin.validate_plan(world, tier_id, fallback)
+    if ok:
+        return fallback
+    raise RuntimeError(f"Could not resolve valid scripted plan for {world_plugin.world_id}/{tier_id}: {err}")
+
+
+def _validate_order_compat(
+    world_plugin: WorldPlugin,
+    world: Any,
+    tier_id: str,
+    order: OrderRequest,
+    sim_now_iso: str,
+) -> bool:
+    fn = world_plugin.validate_order
+    try:
+        n_params = len(inspect.signature(fn).parameters)
+    except (TypeError, ValueError):
+        n_params = 4
+    try:
+        if n_params >= 4:
+            res = fn(world, order, {}, sim_now_iso)
+        else:
+            res = fn(world, tier_id, order)
+    except Exception:
+        return False
+    return bool(res[0]) if isinstance(res, tuple) and len(res) >= 1 else False
+
+
+def _pick_scripted_orders(
+    world_plugin: WorldPlugin,
+    world: Any,
+    tier_id: str,
+    plan_payload: Mapping[str, Any],
+) -> tuple[tuple[str, dict[str, Any]], tuple[str, dict[str, Any]]]:
+    catalogue = dict(world_plugin.equipment_catalogue(tier_id))
+    if "quick_probe" in catalogue and "slow_assay" in catalogue:
+        return ("quick_probe", {"x": 1.2}), ("slow_assay", {"x": 1.2, "u": 0.9})
+
+    tier_spec = dict(world_plugin.tier_spec(tier_id))
+    sim_now_iso = str(tier_spec["start_iso"])
+    budget_cents = int(round(float(tier_spec.get("budget_dollars", 0.0)) * 100))
+    candidates_payload: tuple[dict[str, Any], ...] = (
+        {},
+        {"vessel_kind": "micro"},
+        {"vessel_kind": "bench_a"},
+        {"scale_vessel": "bench_a"},
+        {"recipe": dict(plan_payload)},
+        {"conditions": [{"recipe": dict(plan_payload)}]},
+        {"conditions": [{"recipe": dict(plan_payload), "n_cycles": 20}]},
+    )
+
+    valid_orders: list[tuple[int, int, str, dict[str, Any]]] = []
+    for otype, raw_meta in sorted(
+        catalogue.items(),
+        key=lambda kv: (
+            int(kv[1].get("price_cents", 0)) if isinstance(kv[1], Mapping) else 0,
+            int(kv[1].get("turnaround_minutes", 0)) if isinstance(kv[1], Mapping) else 0,
+            str(kv[0]),
+        ),
+    ):
+        price = int(raw_meta.get("price_cents", 0)) if isinstance(raw_meta, Mapping) else 0
+        turnaround = int(raw_meta.get("turnaround_minutes", 0)) if isinstance(raw_meta, Mapping) else 0
+        for cand in candidates_payload:
+            if _validate_order_compat(
+                world_plugin, world, tier_id, OrderRequest(str(otype), cand), sim_now_iso
+            ):
+                valid_orders.append((price, turnaround, str(otype), cand))
+                break
+
+    if not valid_orders:
+        first_type = next(iter(catalogue))
+        return (str(first_type), {}), (str(first_type), {})
+    if len(valid_orders) == 1:
+        _, _, t0, p0 = valid_orders[0]
+        return (t0, dict(p0)), (t0, dict(p0))
+
+    # Pick two affordable orders (second shortest turnaround if two distinct affordable types exist)
+    c0, _, t0, p0 = valid_orders[0]
+    for c1, _, t1, p1 in valid_orders[1:]:
+        if budget_cents <= 0 or (c0 + c1) <= budget_cents:
+            return (t0, dict(p0)), (t1, dict(p1))
+    return (t0, dict(p0)), (t0, dict(p0))
+
+
 def _default_scripted_responses(
     *,
     world_plugin: WorldPlugin,
@@ -5251,9 +5677,15 @@ def _default_scripted_responses(
     compaction_trigger_tokens: int,
 ) -> list[ScriptedResponse]:
     catalogue = dict(world_plugin.equipment_catalogue(tier_id))
-    auto_type = "quick_probe" if "quick_probe" in catalogue else next(iter(catalogue))
-    human_type = "slow_assay" if "slow_assay" in catalogue else auto_type
-    sop = world_plugin.standard_recipe(world, tier_id)
+    plan_payload = _resolve_scripted_plan_payload(world_plugin, world, tier_id)
+    (auto_type, auto_payload), (human_type, human_payload) = _pick_scripted_orders(
+        world_plugin, world, tier_id, plan_payload
+    )
+    order_read_path = (
+        lab_order_filename
+        if ("quick_probe" in catalogue and "slow_assay" in catalogue)
+        else (lab_order_filename if lab_order_filename.startswith("notepad/") else f"notepad/{lab_order_filename}")
+    )
     targets = tuple(str(t) for t in world_plugin.prediction_targets)
     pred_lines = "\n".join(
         f"        {t!r}: [0.5, 0.8, 1.0, 1.2, 1.5]," for t in targets
@@ -5265,14 +5697,11 @@ def _default_scripted_responses(
         "    }\n"
     )
 
-    auto_payload = {"x": 1.2} if auto_type == "quick_probe" else {}
-    human_payload = {"x": 1.2, "u": 0.9} if human_type == "slow_assay" else {}
-
     return [
         # Turn 1: read notepad, run automated order & human-run slow order
         ScriptedResponse(
             tool_calls=(
-                ("read_file", {"path": lab_order_filename}),
+                ("read_file", {"path": order_read_path}),
                 ("place_order", {"order_type": auto_type, "payload": auto_payload}),
                 ("place_order", {"order_type": human_type, "payload": human_payload}),
             ),
@@ -5295,14 +5724,14 @@ def _default_scripted_responses(
         ),
         # Compaction handoff turn (model produces note without tools)
         ScriptedResponse(
-            content="Verified quick_probe and slow_assay; predictor.py ready.",
+            content=f"Verified {auto_type} and {human_type}; predictor.py ready.",
             prompt_tokens=compaction_trigger_tokens + 120,
         ),
         # Turn 4: validate & submit decision, then declare finish
         ScriptedResponse(
             tool_calls=(
-                ("validate_decision", {"plan": dict(sop.payload)}),
-                ("submit_decision", {"plan": dict(sop.payload)}),
+                ("validate_decision", {"plan": dict(plan_payload)}),
+                ("submit_decision", {"plan": dict(plan_payload)}),
                 ("declare_finish", {"summary": "Campaign ready for final window."}),
             ),
             prompt_tokens=600,

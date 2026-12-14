@@ -131,10 +131,11 @@ def collect_engine_visible_strings(
     client_source_path: Path | None = None,
 ) -> dict[str, str]:
     """Collect every engine-originated string that can reach the model."""
-    from .runtime import OPERATING_NOTES_RAW_TEMPLATE
+    from .runtime import OPERATING_NOTES_RAW_TEMPLATE, REALISM_OPERATING_NOTES_RAW_TEMPLATE
 
     bundle = dict(ENGINE_VISIBLE_STRINGS)
     bundle["operating_notes_template"] = OPERATING_NOTES_RAW_TEMPLATE
+    bundle["realism_operating_notes_template"] = REALISM_OPERATING_NOTES_RAW_TEMPLATE
     for idx, schema in enumerate(tool_schemas):
         fn = schema.get("function") if isinstance(schema, Mapping) else None
         if isinstance(fn, Mapping):
@@ -174,6 +175,16 @@ def audit_all_model_visible_text(
                     )
         if world is not None and tier_id is not None:
             sources[f"lab_order:{tier_id}"] = world_plugin.lab_order_text(world, tier_id)
+        if tier_id is not None:
+            for hook_name, label_prefix in (
+                ("equipment_manual_text", "equipment_manual"),
+                ("sdk_reference_text", "sdk_reference"),
+            ):
+                hook_fn = getattr(world_plugin, hook_name, None)
+                if callable(hook_fn):
+                    rendered = hook_fn(tier_id)
+                    if isinstance(rendered, str) and rendered:
+                        sources[f"{label_prefix}:{tier_id}"] = rendered
 
     findings: list[VisibleAuditFinding] = []
     canary_list = [c for c in canaries if c]

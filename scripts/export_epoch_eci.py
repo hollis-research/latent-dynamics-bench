@@ -41,6 +41,7 @@ FROZEN_BIOREACTOR_V2_PHYSICS_SHA256: str = (
     "1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1"
 )
 V1_TIERS: tuple[str, ...] = ("L1", "L2", "L3")
+ALL_TIERS: tuple[str, ...] = ("L1", "L2", "L3", "L4", "L5")
 DEFAULT_POOLS: tuple[str, ...] = ("validation", "sealed_leaderboard")
 DEFAULT_RUNS_DIR: Path = REPO_ROOT / "results" / "phase2" / "o010-shiftwork" / "ladder" / "runs"
 
@@ -54,6 +55,7 @@ _CLEAN_STOP_REASONS: frozenset[str] = frozenset(
         "declared_finish",
         "hours_exhausted",
         "deadline_reached",
+        "request_allowance",
         "request_allowance_exhausted",
         "budget_exhausted",
     }
@@ -159,6 +161,41 @@ def get_frozen_bioreactor_physics_sha256() -> str:
         if (pkg_dir / "simulator.py").is_file():
             return compute_world_physics_sha256(pkg_dir)
     return FROZEN_BIOREACTOR_V2_PHYSICS_SHA256
+
+
+def get_world_physics_sha256(world_id: str) -> str:
+    """Resolve the world/scoring physics SHA-256 dynamically for any registered or local world."""
+    norm = str(world_id or WORLD_ID).strip().lower() or WORLD_ID
+    if norm == WORLD_ID:
+        return get_frozen_bioreactor_physics_sha256()
+    local_dir = REPO_ROOT / "workcell" / "worlds" / norm
+    if local_dir.is_dir():
+        try:
+            return compute_world_physics_sha256(local_dir)
+        except (FileNotFoundError, ValueError):
+            pass
+    if norm in list_registered_worlds():
+        try:
+            plugin = load_world(norm)
+            pkg_dir = Path(inspect.getfile(type(plugin))).resolve().parent
+            return compute_world_physics_sha256(pkg_dir)
+        except (FileNotFoundError, OSError, TypeError, ValueError):
+            pass
+    return ""
+
+
+def _benchmark_label(world_id: str) -> str:
+    norm = str(world_id or WORLD_ID).strip().lower() or WORLD_ID
+    if norm == WORLD_ID:
+        return BENCHMARK_NAME
+    if norm == "all":
+        return "Latent Dynamics Bench v1 (LDB v1 · Multi-World)"
+    return f"Latent Dynamics Bench v1 (LDB v1 · {norm})"
+
+
+def _world_revision(world_id: str) -> int:
+    norm = str(world_id or WORLD_ID).strip().lower() or WORLD_ID
+    return WORLD_REVISION if norm == WORLD_ID else 1
 
 
 def to_eci_scale(score_native: float) -> float:
@@ -335,7 +372,7 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
         return None, "invalid_seed"
 
     # Always derive seed_pool canonically from workcell.seeds.classify_seed_pool(seed)
-    # so validation (3001-3020) and sealed_leaderboard (7001-7010) never mix.
+    # so validation (3001-3020) and sealed_leaderboard (7001-7030) never mix.
     seed_pool = classify_seed_pool(seed)
 
     tier = str(summary.get("tier") or manifest.get("tier_id") or model_profile.get("tier_id") or "").strip()
@@ -613,14 +650,31 @@ def _simple_mean(values: Sequence[float | None]) -> float | None:
 def build_epoch_eci_export(
     runs_dirs: Sequence[Path | str],
     *,
-    tiers: Sequence[str] = V1_TIERS,
+    world_id: str | None = WORLD_ID,
+    tiers: Sequence[str] | None = None,
     pools: Sequence[str] = DEFAULT_POOLS,
     frozen_physics_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Scan run directories and aggregate unpooled Epoch ECI JSON entries."""
-    allowed_tiers = {str(t).strip().upper() for t in tiers}
+    normalized_world = str(world_id or WORLD_ID).strip().lower() or WORLD_ID
+    default_tiers = V1_TIERS if normalized_world == WORLD_ID else ALL_TIERS
+    effective_tiers = tuple(tiers) if tiers is not None else default_tiers
+    allowed_tiers = {str(t).strip().upper() for t in effective_tiers}
     allowed_pools = {str(p).strip().lower() for p in pools}
-    expected_sha = frozen_physics_sha256 or get_frozen_bioreactor_physics_sha256()
+    expected_sha_cache: dict[str, str] = {}
+
+    def _expected_sha_for_world(wid: str) -> str:
+        if frozen_physics_sha256 is not None:
+            return frozen_physics_sha256
+        if wid not in expected_sha_cache:
+            expected_sha_cache[wid] = get_world_physics_sha256(wid)
+        return expected_sha_cache[wid]
+
+    expected_sha = (
+        frozen_physics_sha256
+        if frozen_physics_sha256 is not None
+        else ("" if normalized_world == "all" else _expected_sha_for_world(normalized_world))
+    )
 
     candidate_dirs = discover_run_dirs(runs_dirs)
     records: list[RunRecord] = []
@@ -631,7 +685,7 @@ def build_epoch_eci_export(
         if rec is None:
             skipped_dirs.append({"run_dir": str(run_dir), "reason": str(skip_reason)})
             continue
-        if rec.world_id != WORLD_ID:
+        if normalized_world != "all" and rec.world_id != normalized_world:
             skipped_dirs.append({"run_dir": str(run_dir), "reason": f"other_world:{rec.world_id}"})
             continue
         if rec.tier.upper() not in allowed_tiers:
@@ -644,9 +698,10 @@ def build_epoch_eci_export(
             continue
         records.append(rec)
 
-    grouped: dict[tuple[str, str, str, str, str, str, str], list[RunRecord]] = defaultdict(list)
+    grouped: dict[tuple[str, str, str, str, str, str, str, str], list[RunRecord]] = defaultdict(list)
     for rec in records:
         key = (
+            rec.world_id,
             rec.tier.upper(),
             rec.seed_pool,
             rec.model,
@@ -659,7 +714,10 @@ def build_epoch_eci_export(
 
     entries: list[dict[str, Any]] = []
     for key, group_runs in grouped.items():
-        tier, seed_pool, model, provider_pin, reasoning_effort, physics_sha, tier_rev = key
+        group_world_id, tier, seed_pool, model, provider_pin, reasoning_effort, physics_sha, tier_rev = key
+        expected_group_sha = _expected_sha_for_world(group_world_id)
+        group_benchmark = _benchmark_label(group_world_id)
+        group_world_rev = _world_revision(group_world_id)
         group_runs_sorted = sorted(group_runs, key=lambda r: (r.seed, r.run_id))
 
         seeds_unique = sorted({r.seed for r in group_runs_sorted})
@@ -730,7 +788,7 @@ def build_epoch_eci_export(
             ineligibility_reasons.append("unpinned_provider")
         if seed_pool not in {"validation", "sealed_leaderboard"}:
             ineligibility_reasons.append("non_evaluation_seed_pool")
-        if physics_sha != expected_sha:
+        if not expected_group_sha or physics_sha != expected_group_sha:
             ineligibility_reasons.append("unfrozen_world_physics_sha256")
         if not containment_all_passed:
             ineligibility_reasons.append("containment_breach")
@@ -774,10 +832,10 @@ def build_epoch_eci_export(
 
         entries.append(
             {
-                "benchmark": BENCHMARK_NAME,
+                "benchmark": group_benchmark,
                 "publisher": PUBLISHER,
-                "world_id": WORLD_ID,
-                "world_revision": WORLD_REVISION,
+                "world_id": group_world_id,
+                "world_revision": group_world_rev,
                 "tier": tier,
                 "seed_pool": seed_pool,
                 "model": model,
@@ -863,6 +921,7 @@ def build_epoch_eci_export(
         p_mean = entry["P"]["native"]["mean"]
         return (
             pool_order.get(str(entry["seed_pool"]), 99),
+            str(entry["world_id"]),
             str(entry["tier"]),
             0 if entry["official_eligible"] else 1,
             -(d_mean if d_mean is not None else -1e9),
@@ -878,10 +937,10 @@ def build_epoch_eci_export(
 
     return {
         "schema_version": SCHEMA_VERSION,
-        "benchmark": BENCHMARK_NAME,
+        "benchmark": _benchmark_label(normalized_world),
         "publisher": PUBLISHER,
-        "world_id": WORLD_ID,
-        "world_revision": WORLD_REVISION,
+        "world_id": normalized_world,
+        "world_revision": _world_revision(normalized_world),
         "tier_revision": TIER_REVISION,
         "frozen_world_physics_sha256": expected_sha,
         "eci_normalization": "seed_clustered_then_clipped_0_1: min(1.0, max(0.0, seed_clustered_native_score) / 100.0); D_recipe and P are never pooled",
@@ -1033,9 +1092,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional directory to write both ldb_v1_epoch_eci.json and ldb_v1_epoch_eci.csv.",
     )
     parser.add_argument(
+        "--world",
+        default=WORLD_ID,
+        help=f"World ID to export (default: {WORLD_ID}; pass 'all' to include all worlds).",
+    )
+    parser.add_argument(
         "--tiers",
-        default=",".join(V1_TIERS),
-        help="Comma-separated tier allowlist (default: L1,L2,L3).",
+        default=None,
+        help="Comma-separated tier allowlist (default: L1,L2,L3 for bioreactor; L1,L2,L3,L4,L5 for other worlds).",
     )
     parser.add_argument(
         "--include-dev",
@@ -1050,12 +1114,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     runs_dirs = args.runs_dirs if args.runs_dirs else [str(DEFAULT_RUNS_DIR)]
-    tiers = [tok.strip().upper() for tok in str(args.tiers).split(",") if tok.strip()]
+    tiers = (
+        [tok.strip().upper() for tok in str(args.tiers).split(",") if tok.strip()]
+        if args.tiers
+        else None
+    )
     pools = list(DEFAULT_POOLS)
     if args.include_dev:
         pools.append("dev")
 
-    payload = build_epoch_eci_export(runs_dirs, tiers=tiers, pools=pools)
+    payload = build_epoch_eci_export(runs_dirs, world_id=args.world, tiers=tiers, pools=pools)
 
     out_json = args.out_json
     out_csv = args.out_csv

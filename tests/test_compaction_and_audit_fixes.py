@@ -822,3 +822,111 @@ def test_background_job_missing_snapshot_file_returns_tool_error_and_preserves_v
     # Defense-in-depth: _capture_snapshot_safe skips overwriting when trailing assistant tool_calls is unanswered
     rt._messages.append({"role": "assistant", "content": "", "tool_calls": [{"id": "c_unanswered", "type": "function"}]})
     assert rt._capture_snapshot_safe(reason="mid_tool_crash") is None
+
+
+def test_compaction_caches_drop_tools_after_attempt0_stub_recovery(tmp_path: Path) -> None:
+    """After Attempt 0 short-stub recovery drops tools=None on Compaction #1, Compaction #2 skips the wasted Attempt 0."""
+
+    class _TwoCompactionStubClient:
+        def __init__(self) -> None:
+            self.comp_calls: list[dict[str, Any]] = []
+            self._turn = 0
+
+        def chat(
+            self,
+            *,
+            model: str,
+            messages: Sequence[Mapping[str, Any]],
+            tools: Sequence[Mapping[str, Any]] | None = None,
+            tool_choice: str | Mapping[str, Any] | None = None,
+            max_tokens: int = 8192,
+            temperature: float | None = None,
+            extra: Mapping[str, Any] | None = None,
+            reasoning_override: Mapping[str, Any] | None = None,
+            require_usage: bool = True,
+        ) -> ChatResult:
+            last_user = str(messages[-1].get("content") or "") if messages else ""
+            if "Write the note you will read after your context checkpoint" in last_user:
+                self.comp_calls.append({"tools": tools, "tool_choice": tool_choice})
+                if tools is not None:
+                    return _make_chat_result(
+                        model=model,
+                        content="I'll write my checkpoint note now.\n\n",
+                        finish_reason="stop",
+                        prompt_tokens=1_200,
+                        completion_tokens=10,
+                    )
+                return _make_chat_result(
+                    model=model,
+                    content=_FULL_HANDOFF_NOTE,
+                    finish_reason="stop",
+                    prompt_tokens=1_200,
+                    completion_tokens=120,
+                )
+
+            self._turn += 1
+            if self._turn in (1, 3):
+                return _make_chat_result(
+                    model=model,
+                    content=None,
+                    tool_calls=(ToolCall(id=f"c{self._turn}", name="list_files", arguments_json="{}", arguments={}),),
+                    finish_reason="tool_calls",
+                    prompt_tokens=1_500,
+                )
+            if self._turn in (2, 4):
+                return _make_chat_result(
+                    model=model,
+                    content=None,
+                    tool_calls=(ToolCall(id=f"c{self._turn}", name="list_files", arguments_json="{}", arguments={}),),
+                    finish_reason="tool_calls",
+                    prompt_tokens=200,
+                )
+            if self._turn == 5:
+                return _make_chat_result(
+                    model=model,
+                    content=None,
+                    tool_calls=(ToolCall(id="df1", name="declare_finish", arguments_json="{}", arguments={}),),
+                    finish_reason="tool_calls",
+                    prompt_tokens=200,
+                )
+            if self._turn == 6:
+                return _make_chat_result(model=model, content="Done.", finish_reason="stop")
+            return _make_chat_result(
+                model=model,
+                content=json.dumps(
+                    {
+                        "mean_batch_margin_dollars_quantiles": [100.0, 200.0, 300.0, 400.0, 500.0],
+                        "prob_beats_standard_programme_margin": 0.5,
+                        "target_median_mae_quantiles": {"yield_a": [0.1, 0.2, 0.3, 0.4, 0.5], "yield_b": [0.1, 0.2, 0.3, 0.4, 0.5]},
+                    }
+                ),
+                finish_reason="stop",
+            )
+
+    plugin, world, clock, eq, hooks, ledger, lab, ws, metadata = _make_harness_stack(tmp_path)
+    client = _TwoCompactionStubClient()
+    rt = WorkcellRuntime(
+        world_plugin=plugin,
+        world=world,
+        metadata=metadata,
+        clock=clock,
+        event_queue=eq,
+        hook_registry=hooks,
+        ledger=ledger,
+        lab_service=lab,
+        workstation=ws,
+        client=client,
+        model="deepseek/deepseek-v4.1-flash",
+        harness_dir=tmp_path / "harness",
+        run_id="comp-cache-drop",
+        compaction_trigger_tokens=1_000,
+    )
+    res = rt.run()
+    assert res.compaction_count == 2
+    assert rt._compaction_drop_tools is True
+    # Compaction 1 used 2 calls (tools -> None); Compaction 2 went straight to tools=None (1 call). Total = 3.
+    assert len(client.comp_calls) == 3
+    assert client.comp_calls[0]["tools"] is not None
+    assert client.comp_calls[1]["tools"] is None
+    assert client.comp_calls[2]["tools"] is None
+

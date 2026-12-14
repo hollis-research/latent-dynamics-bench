@@ -20,7 +20,6 @@ dependencies = [
 ldb = "workcell.cli:main"
 organon = "organon.cli:main"
 workcell = "workcell.cli:main"
-
 [project.optional-dependencies]
 hosted-count = [
     "deepseek-recipe==0.2.0",

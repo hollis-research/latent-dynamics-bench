@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 import dataclasses
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 import hashlib
 import heapq
 from http import HTTPStatus
@@ -461,19 +461,25 @@ def _lookup_catalogue_entry(catalogue: Mapping[str, Any], order_type: str) -> Ma
     return None
 
 
-def _serialize_order_record(record: OrderRecord) -> dict[str, Any]:
+def _serialize_order_record(
+    record: OrderRecord,
+    *,
+    include_placed_day: bool = True,
+) -> dict[str, Any]:
     """Serialize an ``OrderRecord`` for model-visible tool/HTTP responses."""
-    return {
+    out: dict[str, Any] = {
         "order_id": record.order_id,
         "order_type": record.order_type,
         "payload": canonicalize_value(record.payload),
         "placed_at_iso": record.placed_at_iso,
-        "placed_day": record.placed_day,
-        "ready_at_iso": record.ready_at_iso,
-        "cost_dollars": round(record.cost_cents / 100.0, 2),
-        "status": str(record.status),
-        "failure_reason": record.failure_reason,
     }
+    if include_placed_day:
+        out["placed_day"] = record.placed_day
+    out["ready_at_iso"] = record.ready_at_iso
+    out["cost_dollars"] = round(record.cost_cents / 100.0, 2)
+    out["status"] = str(record.status)
+    out["failure_reason"] = record.failure_reason
+    return out
 
 
 def _snapshot_order_record(record: OrderRecord) -> dict[str, Any]:
@@ -494,24 +500,56 @@ def _snapshot_order_record(record: OrderRecord) -> dict[str, Any]:
     }
 
 
-def _scrub_catalogue_cents(value: Any) -> Any:
+_REALISM_SCRUBBED_CATALOGUE_KEYS: frozenset[str] = frozenset(
+    {"zero_diagnostics_allowed", "order_class"}
+)
+
+
+def _scrub_catalogue_cents(
+    value: Any,
+    *,
+    realism_operating_notes: bool = False,
+) -> Any:
     if isinstance(value, Mapping):
         out: dict[str, Any] = {}
         cents_to_dollars = {
             "price_cents": "price_dollars",
             "price_base_cents": "price_base_dollars",
             "price_per_timepoint_cents": "price_per_timepoint_dollars",
+            "price_per_condition_cents": "price_per_condition_dollars",
+            "price_per_wafer_cents": "price_per_wafer_dollars",
+            "price_per_channel_cents": "price_per_channel_dollars",
         }
         for k, v in value.items():
-            if k in cents_to_dollars and isinstance(v, (int, float)) and not isinstance(v, bool):
-                dollar_key = cents_to_dollars[k]
+            key_str = str(k)
+            if realism_operating_notes and key_str in _REALISM_SCRUBBED_CATALOGUE_KEYS:
+                continue
+            if (
+                (key_str in cents_to_dollars or key_str.endswith("_cents"))
+                and isinstance(v, (int, float))
+                and not isinstance(v, bool)
+            ):
+                dollar_key = cents_to_dollars.get(key_str) or f"{key_str[:-6]}_dollars"
                 if dollar_key not in value:
                     out[dollar_key] = round(float(v) / 100.0, 2)
+            elif (
+                realism_operating_notes
+                and key_str == "setup_minutes_kind"
+                and isinstance(v, str)
+                and v.strip().lower() == "cultivation"
+            ):
+                out[key_str] = "process_build"
             else:
-                out[str(k)] = _scrub_catalogue_cents(v)
+                out[key_str] = _scrub_catalogue_cents(
+                    v,
+                    realism_operating_notes=realism_operating_notes,
+                )
         return out
     if isinstance(value, list):
-        return [_scrub_catalogue_cents(item) for item in value]
+        return [
+            _scrub_catalogue_cents(item, realism_operating_notes=realism_operating_notes)
+            for item in value
+        ]
     return value
 
 
@@ -599,7 +637,7 @@ class LabService:
                 for k, v in cat_for_setup.items()
                 if isinstance(v, Mapping)
                 and (
-                    str(v.get("setup_minutes_kind", "")).lower() in ("cultivation", "experiment")
+                    str(v.get("setup_minutes_kind", "")).lower() in ("cultivation", "experiment", "process_build")
                     or str(v.get("order_class", "")).lower() == "experiment"
                     or bool(v.get("vessel_kind"))
                 )
@@ -618,6 +656,10 @@ class LabService:
         )
         self._charge_order_setup_time = bool(charge_order_setup_time)
         self._enable_assay_completion_jitter = bool(enable_assay_completion_jitter)
+        self._realism_operating_notes = bool(getattr(world_plugin, "realism_operating_notes", False)) or bool(
+            spec.get("realism_operating_notes", False)
+        )
+        self._enable_automated_turnaround_jitter = bool(spec.get("enable_automated_turnaround_jitter", False))
 
         self._order_counter = 0
         self._orders: dict[str, OrderRecord] = {}
@@ -698,7 +740,7 @@ class LabService:
         entry = _lookup_catalogue_entry(catalogue, order_type)
         if entry is not None and "setup_minutes_kind" in entry:
             kind = str(entry["setup_minutes_kind"]).strip().lower()
-            if kind == "cultivation":
+            if kind in ("cultivation", "process_build"):
                 return max(0, self._order_setup_minutes_cultivation)
             if kind == "assay":
                 return max(0, self._order_setup_minutes_assay)
@@ -711,7 +753,7 @@ class LabService:
             return True
         if isinstance(cat_entry, Mapping):
             setup_kind = str(cat_entry.get("setup_minutes_kind", "")).strip().lower()
-            if setup_kind == "cultivation":
+            if setup_kind in ("cultivation", "process_build"):
                 return True
             cls_val = str(cat_entry.get("order_class", "")).strip().lower()
             if cls_val in ("experiment", "cultivation"):
@@ -811,14 +853,28 @@ class LabService:
     def get_catalogue(self) -> dict[str, Any]:
         with self._lock:
             cat = self._world_plugin.equipment_catalogue(self._tier_id)
-            return dict(_scrub_catalogue_cents(canonicalize_value(cat)))
+            return dict(
+                _scrub_catalogue_cents(
+                    canonicalize_value(cat),
+                    realism_operating_notes=self._realism_operating_notes,
+                )
+            )
 
     def list_vessels(self) -> list[dict[str, Any]]:
         with self._lock:
             self.advance_to_now()
             vessels = self._lab_state.get("vessels")
             if isinstance(vessels, Sequence) and not isinstance(vessels, (str, bytes)):
-                return [dict(_scrub_catalogue_cents(v)) for v in vessels if isinstance(v, Mapping)]
+                return [
+                    dict(
+                        _scrub_catalogue_cents(
+                            v,
+                            realism_operating_notes=self._realism_operating_notes,
+                        )
+                    )
+                    for v in vessels
+                    if isinstance(v, Mapping)
+                ]
             cat = self._world_plugin.equipment_catalogue(self._tier_id)
             active_holds = self._active_vessel_holds()
             now_h = self._clock.now.timestamp() / 3600.0
@@ -841,7 +897,10 @@ class LabService:
             for name, meta in cat.items():
                 if not isinstance(meta, Mapping):
                     continue
-                scrubbed = _scrub_catalogue_cents(dict(meta))
+                scrubbed = _scrub_catalogue_cents(
+                    dict(meta),
+                    realism_operating_notes=self._realism_operating_notes,
+                )
                 active_list = active_by_type.get(str(name), [])
                 vkind = meta.get("vessel_kind")
                 matching_holds = [
@@ -900,6 +959,9 @@ class LabService:
                     "price_dollars",
                     "price_base_dollars",
                     "price_per_timepoint_dollars",
+                    "price_per_condition_dollars",
+                    "price_per_wafer_dollars",
+                    "price_per_channel_dollars",
                     "sample_volume_ml",
                     "sample_expiration_hours",
                     "analytical_queue_pool",
@@ -956,6 +1018,36 @@ class LabService:
             if rec.status in (OrderStatus.QUEUED, OrderStatus.RUNNING)
         )
 
+    def _serialize_visible_order(self, record: OrderRecord) -> dict[str, Any]:
+        return _serialize_order_record(
+            record,
+            include_placed_day=not self._realism_operating_notes,
+        )
+
+    def _reserve_analytical_queue_date(
+        self,
+        catalogue: Mapping[str, Any],
+        order: OrderRequest,
+        initial_date: date,
+        *,
+        reserve_queue: bool,
+    ) -> tuple[date, str | None, int, int, int]:
+        pool_name, daily_cap, units, _, _ = self._resolve_analytical_queue_spec(catalogue, order)
+        if not (reserve_queue and pool_name is not None and daily_cap > 0 and units > 0):
+            return initial_date, pool_name, daily_cap, units, 0
+        queue_usage = self._lab_state.setdefault("analytical_queue_usage", {})
+        pool_usage = queue_usage.setdefault(pool_name, {})
+        candidate_date = initial_date
+        while True:
+            while not self._business_calendar.is_business_day(candidate_date):
+                candidate_date += timedelta(days=1)
+            day_key = candidate_date.isoformat()
+            used = int(pool_usage.get(day_key, 0))
+            if used + units <= daily_cap or (used == 0 and units > daily_cap):
+                pool_usage[day_key] = used + units
+                return candidate_date, pool_name, daily_cap, units, used
+            candidate_date += timedelta(days=1)
+
     def _compute_ready_at(
         self,
         order: OrderRequest,
@@ -999,36 +1091,96 @@ class LabService:
         if is_human:
             days = business_days if business_days is not None else max(1, math.ceil(duration_minutes / (24 * 60)))
             ready_dt = self._business_calendar.add_business_days(self._clock.now, days)
-            if reserve_queue:
-                pool_name, daily_cap, units, _, _ = self._resolve_analytical_queue_spec(catalogue, order)
-                if pool_name is not None and daily_cap > 0 and units > 0:
-                    queue_usage = self._lab_state.setdefault("analytical_queue_usage", {})
-                    pool_usage = queue_usage.setdefault(pool_name, {})
-                    candidate_date = ready_dt.date()
-                    while True:
-                        while not self._business_calendar.is_business_day(candidate_date):
-                            candidate_date += timedelta(days=1)
-                        day_key = candidate_date.isoformat()
-                        used = int(pool_usage.get(day_key, 0))
-                        if used + units <= daily_cap or (used == 0 and units > daily_cap):
-                            pool_usage[day_key] = used + units
-                            ready_dt = datetime.combine(candidate_date, ready_dt.time(), tzinfo=ready_dt.tzinfo)
-                            break
-                        candidate_date += timedelta(days=1)
+            candidate_date, pool_name, daily_cap, units, used_before = self._reserve_analytical_queue_date(
+                catalogue,
+                order,
+                ready_dt.date(),
+                reserve_queue=reserve_queue,
+            )
+            if reserve_queue and pool_name is not None and daily_cap > 0 and units > 0:
+                ready_dt = datetime.combine(candidate_date, ready_dt.time(), tzinfo=ready_dt.tzinfo)
             if self._enable_assay_completion_jitter:
-                # Deterministic intra-day completion within business hours 09:15-16:45 site time.
-                seed_key = f"{self._run_seed}:{order_id or ''}".encode("utf-8")
-                digest = hashlib.sha256(seed_key).digest()
-                min_of_day = 9 * 60 + 15 + (int.from_bytes(digest[:8], "big") % (16 * 60 + 45 - (9 * 60 + 15) + 1))
-                hour, minute = divmod(min_of_day, 60)
                 tz = ZoneInfo(self._business_calendar.timezone)
-                jittered_dt = datetime.combine(ready_dt.date(), time(hour, minute, 0), tzinfo=tz)
-                if jittered_dt > self._clock.now:
-                    ready_dt = jittered_dt
+                if self._enable_automated_turnaround_jitter:
+                    pool_key = pool_name if pool_name is not None else f"__type__:{order.order_type}"
+                    eff_cap = daily_cap if daily_cap > 0 else 8
+                    day_key = ready_dt.date().isoformat()
+                    fifo_map = self._lab_state.setdefault("_analytical_fifo_last_ready", {})
+                    pool_fifo = fifo_map.setdefault(pool_key, {})
+                    prev_iso = pool_fifo.get(day_key)
+                    day_start = datetime.combine(ready_dt.date(), time(9, 15, 0), tzinfo=tz)
+                    day_end = datetime.combine(ready_dt.date(), time(16, 45, 0), tzinfo=tz)
+                    if prev_iso is not None:
+                        prev_dt = datetime.fromisoformat(str(prev_iso)).astimezone(tz)
+                        anchor_dt = max(day_start, prev_dt)
+                    else:
+                        anchor_dt = day_start
+                    if anchor_dt <= self._clock.now:
+                        anchor_dt = self._clock.now
+                    seed_key = f"{self._run_seed}:{order_id or ''}:fifo".encode("utf-8")
+                    digest = hashlib.sha256(seed_key).digest()
+                    rem_min = max(2.0, (day_end - anchor_dt).total_seconds() / 60.0)
+                    rem_slots = max(1, eff_cap - used_before + 1)
+                    base_step = min(40.0, rem_min / rem_slots) * max(1, min(max(1, units), 4))
+                    jitter_u = int.from_bytes(digest[:8], "big") / float(1 << 64)
+                    step_min = max(2, int(round(base_step * (0.75 + 0.50 * jitter_u))))
+                    if anchor_dt < day_end:
+                        cand_dt = min(day_end, anchor_dt + timedelta(minutes=step_min))
+                        if cand_dt <= anchor_dt:
+                            cand_dt = anchor_dt + timedelta(minutes=1)
+                    else:
+                        cand_dt = anchor_dt + timedelta(minutes=max(1, min(5, step_min)))
+                    if cand_dt <= self._clock.now:
+                        cand_dt = self._clock.now + timedelta(minutes=1)
+                    if reserve_queue:
+                        pool_fifo[day_key] = cand_dt.isoformat()
+                    ready_dt = cand_dt
+                else:
+                    # Deterministic intra-day completion within business hours 09:15-16:45 site time.
+                    seed_key = f"{self._run_seed}:{order_id or ''}".encode("utf-8")
+                    digest = hashlib.sha256(seed_key).digest()
+                    min_of_day = 9 * 60 + 15 + (int.from_bytes(digest[:8], "big") % (16 * 60 + 45 - (9 * 60 + 15) + 1))
+                    hour, minute = divmod(min_of_day, 60)
+                    jittered_dt = datetime.combine(ready_dt.date(), time(hour, minute, 0), tzinfo=tz)
+                    if jittered_dt > self._clock.now:
+                        ready_dt = jittered_dt
             return ready_dt.isoformat(), OrderStatus.QUEUED
 
-        ready_dt = self._clock.now + timedelta(minutes=int(duration_minutes))
-        return ready_dt.isoformat(), OrderStatus.RUNNING
+        eff_duration = int(duration_minutes)
+        if self._enable_automated_turnaround_jitter and self._enable_assay_completion_jitter and eff_duration > 0:
+            seed_key = f"{self._run_seed}:{order_id or ''}:auto_turnaround".encode("utf-8")
+            digest = hashlib.sha256(seed_key).digest()
+            sign = -1 if (digest[0] & 1) else 1
+            frac_u = int.from_bytes(digest[1:9], "big") / float(1 << 64)
+            pct = 0.03 + 0.05 * frac_u
+            eff_duration = max(1, int(round(eff_duration * (1.0 + sign * pct))))
+
+        ready_dt = self._clock.now + timedelta(minutes=eff_duration)
+        orig_date = ready_dt.date()
+        candidate_date, pool_name, daily_cap, units, _ = self._reserve_analytical_queue_date(
+            catalogue,
+            order,
+            orig_date,
+            reserve_queue=reserve_queue,
+        )
+        rolled_over = False
+        if reserve_queue and pool_name is not None and daily_cap > 0 and units > 0 and candidate_date != orig_date:
+            rolled_over = True
+            tz = ZoneInfo(self._business_calendar.timezone)
+            rollover_start = datetime.combine(candidate_date, time(8, 0, 0), tzinfo=tz)
+            ready_dt = rollover_start + timedelta(minutes=eff_duration)
+            if self._enable_automated_turnaround_jitter and self._enable_assay_completion_jitter:
+                fifo_map = self._lab_state.setdefault("_analytical_fifo_last_ready", {})
+                pool_fifo = fifo_map.setdefault(pool_name, {})
+                day_key = candidate_date.isoformat()
+                prev_iso = pool_fifo.get(day_key)
+                if prev_iso is not None:
+                    prev_dt = datetime.fromisoformat(str(prev_iso)).astimezone(tz)
+                    if ready_dt <= prev_dt:
+                        step = max(2, min(15, eff_duration // max(1, daily_cap // 4)))
+                        ready_dt = prev_dt + timedelta(minutes=step)
+                pool_fifo[day_key] = ready_dt.isoformat()
+        return ready_dt.isoformat(), (OrderStatus.QUEUED if rolled_over else OrderStatus.RUNNING)
 
     def place_order(self, order: OrderRequest) -> OrderRecord:
         with self._lock:
@@ -1366,7 +1518,7 @@ class LabService:
                 rec = self._orders[order_id]
                 if status is not None and str(rec.status) != status:
                     continue
-                rows.append(_serialize_order_record(rec))
+                rows.append(self._serialize_visible_order(rec))
             return rows
 
     def get_order(self, order_id: str) -> dict[str, Any]:
@@ -1375,7 +1527,7 @@ class LabService:
             rec = self._orders.get(order_id)
             if rec is None:
                 raise LabServiceError(f"Unknown order ID {order_id!r}.", status_code=404)
-            return _serialize_order_record(rec)
+            return self._serialize_visible_order(rec)
 
     def get_order_result(self, order_id: str) -> dict[str, Any]:
         with self._lock:
@@ -1528,20 +1680,52 @@ class LabService:
             self._hook_registry = HookRegistry.from_snapshot(snap)
             return {"ok": True, "cancelled_hook_id": hook_id}
 
+    def get_bulletins(self) -> list[dict[str, Any]]:
+        with self._lock:
+            self.advance_to_now()
+            fn = getattr(self._world_plugin, "plant_bulletins", None)
+            if not callable(fn):
+                return []
+            raw = fn(self._world, self._tier_id, self._clock.now_iso)
+            if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
+                return []
+            out: list[dict[str, Any]] = []
+            for item in raw:
+                if isinstance(item, Mapping):
+                    out.append(dict(canonicalize_value(item)))
+            return out
+
     def get_schedule_now(self) -> dict[str, Any]:
         with self._lock:
             self.advance_to_now()
-            return {
-                "site_time_iso": self._clock.now_iso,
-                "sim_day": self._clock.sim_day,
-                "deadline_iso": self._clock.deadline_iso,
-                "timezone": self._clock.timezone_name,
-                "hours_used": self._clock.hours_used,
-                "hours_remaining": self._clock.hours_remaining,
-                "shift_minutes_remaining": self._clock.shift_minutes_remaining,
-                "deadline_reached": self._clock.deadline_reached,
-                "hours_exhausted": self._clock.hours_exhausted,
-            }
+            if self._realism_operating_notes:
+                out: dict[str, Any] = {
+                    "site_time_iso": self._clock.now_iso,
+                    "campaign_day": self._clock.sim_day,
+                    "deadline_iso": self._clock.deadline_iso,
+                    "timezone": self._clock.timezone_name,
+                    "hours_used": self._clock.hours_used,
+                    "hours_remaining": self._clock.hours_remaining,
+                    "shift_minutes_remaining": self._clock.shift_minutes_remaining,
+                    "campaign_window_closed": self._clock.deadline_reached,
+                    "shift_hours_elapsed": self._clock.hours_exhausted,
+                }
+            else:
+                out = {
+                    "site_time_iso": self._clock.now_iso,
+                    "sim_day": self._clock.sim_day,
+                    "deadline_iso": self._clock.deadline_iso,
+                    "timezone": self._clock.timezone_name,
+                    "hours_used": self._clock.hours_used,
+                    "hours_remaining": self._clock.hours_remaining,
+                    "shift_minutes_remaining": self._clock.shift_minutes_remaining,
+                    "deadline_reached": self._clock.deadline_reached,
+                    "hours_exhausted": self._clock.hours_exhausted,
+                }
+            bulletins = self.get_bulletins()
+            if bulletins:
+                out["plant_bulletins"] = bulletins
+            return out
 
     def get_ledger_statement(self) -> dict[str, Any]:
         with self._lock:
@@ -2119,6 +2303,15 @@ def _make_request_handler(service: LabService) -> type[BaseHTTPRequestHandler]:
                     if path in ("/schedule/now", "/clock"):
                         self._send_json(HTTPStatus.OK, service.get_schedule_now())
                         return
+                    if path == "/bulletins":
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {
+                                "bulletins": service.get_bulletins(),
+                                "site_time_iso": service.clock.now_iso,
+                            },
+                        )
+                        return
                     if path == "/schedule/hooks":
                         self._send_json(HTTPStatus.OK, {"hooks": service.list_hooks()})
                         return
@@ -2147,7 +2340,7 @@ def _make_request_handler(service: LabService) -> type[BaseHTTPRequestHandler]:
                                 idempotency_key=None if idem is None else str(idem),
                             )
                         )
-                        self._send_json(HTTPStatus.CREATED, {"ok": True, "order": _serialize_order_record(record)})
+                        self._send_json(HTTPStatus.CREATED, {"ok": True, "order": service._serialize_visible_order(record)})
                         return
                     if path == "/schedule/wake_on":
                         event_type = str(body.get("event") or body.get("event_type") or "order_complete")
@@ -2167,11 +2360,11 @@ def _make_request_handler(service: LabService) -> type[BaseHTTPRequestHandler]:
                         res = service.request_wake_at(str(site_time))
                         self._send_json(HTTPStatus.OK, res)
                         return
-                    if path == "/submissions/validate_plan":
+                    if path in {"/submissions/validate_plan", "/submissions/validate_decision"}:
                         plan = body.get("plan", body)
                         self._send_json(HTTPStatus.OK, service.validate_plan(plan))
                         return
-                    if path == "/submissions/submit_plan":
+                    if path in {"/submissions/submit_plan", "/submissions/submit_decision"}:
                         plan = body.get("plan", body)
                         self._send_json(HTTPStatus.OK, service.submit_plan(plan))
                         return

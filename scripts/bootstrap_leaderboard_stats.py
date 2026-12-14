@@ -56,6 +56,7 @@ PRIMARY_PAIRWISE_METRICS: tuple[str, ...] = ("D_recipe", "P", "outer_p_norm")
 @dataclass(frozen=True)
 class RunRecord:
     run_dir: str
+    world_id: str
     alias: str
     model: str
     tier: str
@@ -97,12 +98,18 @@ def _read_json(path: Path) -> dict[str, Any]:
 def load_run_records(
     runs_dir: Path,
     *,
+    world_id: str | None = None,
     tier: str | None = None,
     seed_pool: str = "all",
     tier_revision: str = "LDB-v2.0",
     world_physics_sha256: str | None = None,
 ) -> tuple[list[RunRecord], list[RunRecord]]:
     """Load run directories matching filters, returning ``(included, excluded_voided)``."""
+    target_world = (
+        world_id.strip().lower()
+        if world_id and world_id.strip().lower() != "all"
+        else None
+    )
     target_tier = tier.strip().upper() if tier else None
     target_pool = seed_pool.strip().lower() if seed_pool else "all"
     target_rev = tier_revision.strip() if tier_revision else "all"
@@ -121,9 +128,16 @@ def load_run_records(
         if not rs:
             continue
         de = _read_json(child / "decision_eval.json")
+        if not de and isinstance(rs.get("decision_eval"), Mapping):
+            de = dict(rs["decision_eval"])
         ps = _read_json(child / "prediction_score.json")
+        if not ps and isinstance(rs.get("prediction_score"), Mapping):
+            ps = dict(rs["prediction_score"])
         cr = _read_json(child / "containment_report.json")
+        if not cr and isinstance(rs.get("containment"), Mapping):
+            cr = dict(rs["containment"])
 
+        rec_world = str(rs.get("world_id") or de.get("world_id") or "bioreactor").strip().lower()
         rec_tier = str(rs.get("tier") or de.get("tier_id") or "").strip().upper()
         rec_pool = str(rs.get("seed_pool") or de.get("seed_pool") or "").strip().lower()
         rec_rev = str(rs.get("tier_revision") or de.get("tier_revision") or "").strip()
@@ -132,6 +146,8 @@ def load_run_records(
         if isinstance(raw_seed, bool) or not isinstance(raw_seed, int):
             continue
 
+        if target_world and rec_world != target_world:
+            continue
         if target_tier and rec_tier != target_tier:
             continue
         if target_pool != "all" and rec_pool != target_pool:
@@ -177,6 +193,7 @@ def load_run_records(
 
         rec = RunRecord(
             run_dir=child.name,
+            world_id=rec_world,
             alias=alias,
             model=model,
             tier=rec_tier,
@@ -1066,6 +1083,7 @@ def compute_reliability_for_metric(
 def analyze_cohort(
     runs_dir: Path,
     *,
+    world_id: str | None = None,
     tier: str | None = None,
     seed_pool: str = "all",
     tier_revision: str = "LDB-v2.0",
@@ -1077,11 +1095,20 @@ def analyze_cohort(
     """Run full Invariant 27 statistical analysis for a filtered run cohort."""
     included, excluded_voided = load_run_records(
         runs_dir,
+        world_id=world_id,
         tier=tier,
         seed_pool=seed_pool,
         tier_revision=tier_revision,
         world_physics_sha256=world_physics_sha256,
     )
+    loaded_worlds = sorted(
+        {r.world_id for r in (list(included) + list(excluded_voided)) if r.world_id}
+    )
+    if world_id is None and len(loaded_worlds) > 1:
+        raise ValueError(
+            f"Mixed world_id values found in {runs_dir}: {loaded_worlds}; "
+            "pass --world-id to isolate a single world."
+        )
     active_runs = list(included) + (list(excluded_voided) if include_voided else [])
 
     rng = np.random.default_rng(int(bootstrap_seed))
@@ -1092,11 +1119,14 @@ def analyze_cohort(
     }
     models_meta: dict[str, dict[str, Any]] = {}
     all_seeds: set[int] = set()
+    worlds: set[str] = set()
     revisions: set[str] = set()
     physics_hashes: set[str] = set()
 
     for rec in active_runs:
         all_seeds.add(rec.seed)
+        if rec.world_id:
+            worlds.add(rec.world_id)
         if rec.tier_revision:
             revisions.add(rec.tier_revision)
         if rec.world_physics_sha256:
@@ -1181,15 +1211,25 @@ def analyze_cohort(
         mixed_model[metric] = attach_pooled_residual_inference(pairs_out, by_metric[metric])
         paired_differences[metric] = pairs_out
 
+    resolved_world_meta = (
+        world_id.strip().lower()
+        if world_id
+        else (sorted(worlds)[0] if len(worlds) == 1 else "ALL")
+    )
     return {
         "metadata": {
             "runs_dir": str(runs_dir),
+            "world_id": resolved_world_meta,
+            "world_id_filter": world_id,
+            "observed_worlds": sorted(worlds),
             "tier": tier.strip().upper() if tier else "ALL",
             "seed_pool": seed_pool,
             "tier_revision_filter": tier_revision,
             "observed_tier_revisions": sorted(revisions),
             "observed_world_physics_sha256": sorted(physics_hashes),
-            "digest_homogeneous": len(revisions) <= 1 and len(physics_hashes) <= 1,
+            "digest_homogeneous": (
+                len(worlds) <= 1 and len(revisions) <= 1 and len(physics_hashes) <= 1
+            ),
             "include_voided": include_voided,
             "bootstrap_reps": int(bootstrap_reps),
             "bootstrap_seed": int(bootstrap_seed),
@@ -1217,6 +1257,7 @@ def analyze_cohort(
         "excluded_voided_runs": [
             {
                 "run_dir": r.run_dir,
+                "world_id": r.world_id,
                 "alias": r.alias,
                 "tier": r.tier,
                 "seed": r.seed,
@@ -1472,6 +1513,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory containing per-run subdirectories with run_summary.json",
     )
     parser.add_argument(
+        "--world-id",
+        type=str,
+        default=None,
+        help="Optional world_id filter (e.g., bioreactor or an entry-point world_id; pass 'all' to pool explicitly)",
+    )
+    parser.add_argument(
         "--tier",
         type=str,
         default=None,
@@ -1532,6 +1579,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     report = analyze_cohort(
         args.runs_dir,
+        world_id=args.world_id,
         tier=args.tier,
         seed_pool=args.seed_pool,
         tier_revision=args.tier_revision,

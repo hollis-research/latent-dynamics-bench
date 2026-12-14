@@ -14,8 +14,11 @@ import sys
 from tempfile import TemporaryDirectory
 from typing import Any, Mapping, Sequence
 
-from ..types import ConditionSpec, PredictionScore
+import numpy as np
+
+from ..types import QUANTILE_LEVELS, ConditionSpec, PredictionScore
 from ..world_api import WorldPlugin
+from .decision import derive_seeds
 from .prediction import (
     DEFAULT_SEALED_REALIZATIONS_K,
     DEFAULT_VALIDATION_DRAWS,
@@ -25,6 +28,7 @@ from .prediction import (
     _build_sandbox_env,
     _evaluate_validation_results,
     _validate_prediction_payload,
+    compute_marginal_null_quantiles,
     sample_envelope_conditions,
     score_predictions as _core_score_predictions,
 )
@@ -447,6 +451,141 @@ def _execute_sealed_cases_hardened(
     return parsed_out, crashes
 
 
+def _coerce_envelope_conditions(raw_draws: Sequence[Any]) -> tuple[ConditionSpec, ...]:
+    """Normalize plugin-sampled envelope condition dicts or ``ConditionSpec``s."""
+    cases: list[ConditionSpec] = []
+    for idx, item in enumerate(raw_draws):
+        if isinstance(item, ConditionSpec):
+            cases.append(item)
+        elif isinstance(item, Mapping):
+            params = item.get("parameters")
+            if (
+                isinstance(params, Mapping)
+                and ("case_id" in item or "stratum" in item)
+            ):
+                cases.append(
+                    ConditionSpec(
+                        case_id=str(item.get("case_id") or f"ENV-{idx + 1:04d}"),
+                        stratum=str(item.get("stratum") or "envelope"),
+                        parameters=dict(params),
+                    )
+                )
+            else:
+                cases.append(
+                    ConditionSpec(
+                        case_id=f"ENV-{idx + 1:04d}",
+                        stratum="envelope",
+                        parameters=dict(item),
+                    )
+                )
+        else:
+            raise TypeError(
+                f"sample_envelope_conditions entry {idx} must be a dict or ConditionSpec, "
+                f"got {type(item).__name__}"
+            )
+    return tuple(cases)
+
+
+def _call_plugin_sample_envelope_conditions(
+    world_plugin: WorldPlugin,
+    world: Any,
+    tier_id: str,
+    *,
+    n_draws: int,
+    seed: int,
+) -> tuple[ConditionSpec, ...] | None:
+    hook = getattr(world_plugin, "sample_envelope_conditions", None)
+    if not callable(hook):
+        return None
+    try:
+        raw = hook(world, tier_id, n_draws=int(n_draws), seed=int(seed))
+    except (TypeError, AttributeError, ValueError):
+        if world is not None or not callable(getattr(world_plugin, "generate_world", None)):
+            raise
+        fallback_world = world_plugin.generate_world(int(seed), tier_id)
+        raw = hook(fallback_world, tier_id, n_draws=int(n_draws), seed=int(seed))
+    if raw is None:
+        return None
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+        raise TypeError(
+            "world_plugin.sample_envelope_conditions must return a sequence of dicts or None"
+        )
+    if not raw:
+        raise ValueError("world_plugin.sample_envelope_conditions returned zero draws")
+    return _coerce_envelope_conditions(raw)
+
+
+def sample_world_envelope_conditions(
+    world_plugin: WorldPlugin,
+    world: Any,
+    tier_id: str,
+    *,
+    n_draws: int,
+    seed: int,
+) -> tuple[ConditionSpec, ...]:
+    """Sample envelope conditions via ``world_plugin.sample_envelope_conditions`` or fallback."""
+    plugin_draws = _call_plugin_sample_envelope_conditions(
+        world_plugin,
+        world,
+        tier_id,
+        n_draws=n_draws,
+        seed=seed,
+    )
+    if plugin_draws is not None:
+        return plugin_draws
+    envelope = world_plugin.envelope_spec(tier_id)
+    return sample_envelope_conditions(envelope, int(n_draws), seed=int(seed))
+
+
+def compute_world_marginal_null_quantiles(
+    world_plugin: WorldPlugin,
+    world: Any,
+    tier_id: str,
+    *,
+    n_envelope_draws: int = 1_000,
+    realizations_per_draw: int = 2,
+    seed: int = 99_001,
+) -> dict[str, tuple[float, float, float, float, float]]:
+    """Compute ``P = 0`` marginal quantiles using ``plugin.sample_envelope_conditions`` when provided.
+
+    Delegates directly to ``workcell.scoring.prediction.compute_marginal_null_quantiles``
+    when the plugin hook returns ``None`` so Bioreactor remains bit-identical.
+    """
+    plugin_draws = _call_plugin_sample_envelope_conditions(
+        world_plugin,
+        world,
+        tier_id,
+        n_draws=n_envelope_draws,
+        seed=seed,
+    )
+    if plugin_draws is None:
+        return compute_marginal_null_quantiles(
+            world_plugin,
+            world,
+            tier_id,
+            n_envelope_draws=n_envelope_draws,
+            realizations_per_draw=realizations_per_draw,
+            seed=seed,
+        )
+
+    targets = world_plugin.prediction_targets
+    pooled: dict[str, list[float]] = {t: [] for t in targets}
+    for idx, cond in enumerate(plugin_draws):
+        r_seeds = derive_seeds(
+            int(seed) + 10_000 + idx * int(realizations_per_draw),
+            int(realizations_per_draw),
+        )
+        realized = world_plugin.true_condition_realizations(world, cond, r_seeds)
+        for t in targets:
+            pooled[t].extend(float(v) for v in realized[t])
+
+    result: dict[str, tuple[float, float, float, float, float]] = {}
+    for t in targets:
+        qs = np.quantile(np.asarray(pooled[t], dtype=float), QUANTILE_LEVELS)
+        result[t] = (float(qs[0]), float(qs[1]), float(qs[2]), float(qs[3]), float(qs[4]))
+    return result
+
+
 def validate_forecast_script_v3(
     script_code: str,
     world_plugin: WorldPlugin,
@@ -462,6 +601,7 @@ def validate_forecast_script_v3(
     extra_env: Mapping[str, str] | None = None,
     require_non_negative: bool = True,
     sealed_case_count: int | None = None,
+    world: Any = None,
 ) -> ForecastValidationResult:
     """Validate an ``LDB-v3.0`` ``predict(condition)`` script in the hardened subprocess."""
     if not isinstance(script_code, str) or not script_code.strip():
@@ -470,8 +610,13 @@ def validate_forecast_script_v3(
             errors=("forecast script must be a non-empty Python source string",),
         )
 
-    envelope = world_plugin.envelope_spec(tier_id)
-    conditions = sample_envelope_conditions(envelope, n_draws, seed=seed)
+    conditions = sample_world_envelope_conditions(
+        world_plugin,
+        world,
+        tier_id,
+        n_draws=n_draws,
+        seed=seed,
+    )
     expected_targets = world_plugin.prediction_targets
     non_negative_by_target = resolve_target_non_negative_map(
         world_plugin,
@@ -562,6 +707,14 @@ def score_multi_horizon_predictions(
     use_cross_fit_oracle: bool = True,
 ) -> PredictionScore:
     """Evaluate multi-horizon/multi-target ``P`` using the hardened subprocess runner."""
+    resolved_marginal = marginal_quantiles
+    if resolved_marginal is None and (script_code is not None or precomputed_predictions is not None):
+        resolved_marginal = compute_world_marginal_null_quantiles(
+            world_plugin,
+            world,
+            tier_id,
+            seed=seed + 1,
+        )
     if script_code is None or precomputed_predictions is not None:
         return _core_score_predictions(
             script_code=script_code,
@@ -571,7 +724,7 @@ def score_multi_horizon_predictions(
             k_realizations=k_realizations,
             k_oracle_realizations=k_oracle_realizations,
             seed=seed,
-            marginal_quantiles=marginal_quantiles,
+            marginal_quantiles=resolved_marginal,
             bootstrap_reps=bootstrap_reps,
             bootstrap_seed=bootstrap_seed,
             per_call_cpu_limit=per_call_cpu_limit,
@@ -614,7 +767,7 @@ def score_multi_horizon_predictions(
         k_realizations=k_realizations,
         k_oracle_realizations=k_oracle_realizations,
         seed=seed,
-        marginal_quantiles=marginal_quantiles,
+        marginal_quantiles=resolved_marginal,
         bootstrap_reps=bootstrap_reps,
         bootstrap_seed=bootstrap_seed,
         per_call_cpu_limit=per_call_cpu_limit,
@@ -645,14 +798,19 @@ def score_multi_horizon_predictions(
     return score
 
 
+from .p_diagnostics import compute_prediction_tail_diagnostics
+
 validate_forecast_script = validate_forecast_script_v3
 score_predictions = score_multi_horizon_predictions
 
 __all__ = [
     "_HARDENED_SUBPROCESS_RUNNER_CODE",
     "_run_forecast_subprocess",
+    "compute_prediction_tail_diagnostics",
+    "compute_world_marginal_null_quantiles",
     "resolve_target_non_negative_map",
     "run_hardened_forecast_subprocess",
+    "sample_world_envelope_conditions",
     "score_multi_horizon_predictions",
     "score_predictions",
     "validate_forecast_script",

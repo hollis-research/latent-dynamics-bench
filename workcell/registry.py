@@ -55,6 +55,9 @@ def _discover_entry_points() -> dict[str, importlib.metadata.EntryPoint]:
     discovered: dict[str, importlib.metadata.EntryPoint] = {}
     for ep in importlib.metadata.entry_points(group=WORLD_ENTRY_POINT_GROUP):
         key = str(ep.name).strip().lower()
+        spec = str(ep.value)
+        if spec.startswith("workcell.worlds.") and not _builtin_spec_available(spec):
+            continue
         if key and key not in discovered:
             discovered[key] = ep
     return discovered

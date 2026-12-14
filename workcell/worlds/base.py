@@ -517,6 +517,37 @@ class BaseWorldPlugin(WorldPlugin):
         """Extract numeric decision metrics from a simulated ``BatchOutcome``."""
         return {str(k): float(v) for k, v in outcome.metrics.items()}
 
+    def plant_bulletins(
+        self,
+        world: Any,
+        tier_id: str,
+        sim_now_iso: str,
+    ) -> Sequence[Mapping[str, Any]]:
+        """Default to no active plant bulletins unless overridden by the world."""
+        return ()
+
+    def equipment_manual_text(self, tier_id: str) -> str | None:
+        """Default to ``None`` (runtime copies raw ``visible/equipment_manual.md``)."""
+        return None
+
+    def sdk_reference_text(self, tier_id: str) -> str | None:
+        """Default to ``None`` (runtime copies raw ``visible/sdk_reference.md``)."""
+        return None
+
+    def sample_envelope_conditions(
+        self,
+        world: Any,
+        tier_id: str,
+        *,
+        n_draws: int,
+        seed: int,
+    ) -> list[dict[str, Any]] | None:
+        """Optional world-specific envelope condition drawer with full world schema keys.
+
+        Returning ``None`` falls back to ``workcell.scoring.prediction.sample_envelope_conditions``.
+        """
+        return None
+
     def zero_diagnostics_policy(self, tier_id: str | None = None) -> ZeroDiagnosticsPolicy:
         """Infer a ``ZeroDiagnosticsPolicy`` from ``equipment_catalogue(tier_id)`` when provided."""
         if tier_id is None:

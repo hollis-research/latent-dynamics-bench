@@ -27,11 +27,14 @@ _BANNED_ENV_SUBSTRINGS = (
 )
 
 
+DEFAULT_CONTAINER_IMAGE = "workstation-runtime:latest"
+
+
 @dataclass(frozen=True)
 class ContainerBackendConfig:
     """Configuration for ``ContainerWorkstationBackend``."""
 
-    image: str = "workstation-runtime:latest"
+    image: str = DEFAULT_CONTAINER_IMAGE
     cpuset_cpus: str = "0-3"
     memory_limit: str = "4g"
     pids_limit: int = 128
@@ -44,6 +47,7 @@ class ContainerBackendConfig:
     bg_job_max_wall_seconds: float = 1800.0
     dry_run_local: bool = False
     concurrency: ConcurrencyConfig = ConcurrencyConfig()
+    spill_dir_name: str = ".tool_output"
 
 
 def _atomic_write_text(path: Path, text: str, mode: int | None = None) -> None:
@@ -441,6 +445,35 @@ def _snapshot_tree_manifest(root: Path) -> dict[str, tuple[int, int]]:
     return manifest
 
 
+def resolve_container_image(
+    world_plugin: Any | None = None,
+    *,
+    requested_image: str | None = None,
+    default_image: str = DEFAULT_CONTAINER_IMAGE,
+    default_images: Sequence[str] = (),
+    explicit_override: bool = False,
+) -> str:
+    """Resolve the Docker image, auto-wiring ``world_plugin.workstation_spec()['docker_image']``."""
+    req = str(requested_image).strip() if requested_image is not None else ""
+    defaults = {DEFAULT_CONTAINER_IMAGE, default_image, *(str(d).strip() for d in default_images if d)}
+    if explicit_override and req:
+        return req
+    if req and req not in defaults:
+        return req
+    if world_plugin is not None:
+        spec_fn = getattr(world_plugin, "workstation_spec", None)
+        if callable(spec_fn):
+            try:
+                spec = spec_fn()
+            except Exception:
+                spec = None
+            if isinstance(spec, Mapping):
+                raw_img = spec.get("docker_image")
+                if isinstance(raw_img, str) and raw_img.strip():
+                    return raw_img.strip()
+    return req or default_image
+
+
 class ContainerWorkstationBackend:
     """Persistent container workstation backend (also supports ``dry_run_local`` test mode)."""
 
@@ -450,6 +483,7 @@ class ContainerWorkstationBackend:
         work_dir: Path | None = None,
         config: ContainerBackendConfig | None = None,
         image: str | None = None,
+        world_plugin: Any | None = None,
         cpuset_cpus: str | None = None,
         memory_limit: str | None = None,
         network_mode: str | None = None,
@@ -460,8 +494,19 @@ class ContainerWorkstationBackend:
         popen_factory: Callable[..., subprocess.Popen[str]] | None = None,
     ) -> None:
         base_cfg = config or ContainerBackendConfig()
+        raw_image = image if image is not None else base_cfg.image
+        resolved_image = (
+            resolve_container_image(
+                world_plugin,
+                requested_image=raw_image,
+                default_image=DEFAULT_CONTAINER_IMAGE,
+                explicit_override=(image is not None and image != DEFAULT_CONTAINER_IMAGE),
+            )
+            if world_plugin is not None
+            else raw_image
+        )
         self._config = ContainerBackendConfig(
-            image=image if image is not None else base_cfg.image,
+            image=resolved_image,
             cpuset_cpus=cpuset_cpus if cpuset_cpus is not None else base_cfg.cpuset_cpus,
             memory_limit=memory_limit if memory_limit is not None else base_cfg.memory_limit,
             pids_limit=base_cfg.pids_limit,
@@ -476,6 +521,7 @@ class ContainerWorkstationBackend:
             bg_job_max_wall_seconds=base_cfg.bg_job_max_wall_seconds,
             dry_run_local=dry_run_local if dry_run_local is not None else base_cfg.dry_run_local,
             concurrency=base_cfg.concurrency,
+            spill_dir_name=base_cfg.spill_dir_name,
         )
         self._owns_work_dir = work_dir is None
         if work_dir is None:
@@ -490,7 +536,9 @@ class ContainerWorkstationBackend:
         self._notepad_dir = self._workspace_dir / "notepad"
         self._clock_dir = self._work_dir / "clock"
         self._jobs_staging_dir = self._work_dir / "jobs_staging"
-        self._spill_dir = self._workspace_dir / ".tool_output"
+        self._spill_dir_name = ".tool_output"
+        self._spill_dir = self._workspace_dir / self._spill_dir_name
+        self.set_spill_dir_name(self._config.spill_dir_name)
 
         self._container_name = f"ws-ctr-{uuid4().hex[:12]}"
         self._command_runner = command_runner or subprocess.run
@@ -511,6 +559,13 @@ class ContainerWorkstationBackend:
     @property
     def backend_kind(self) -> str:
         return "container"
+
+    def set_spill_dir_name(self, name: str) -> None:
+        cleaned = str(name or "").strip().strip("/")
+        if not cleaned or "/" in cleaned or "\\" in cleaned or cleaned in {".", ".."}:
+            raise ValueError(f"invalid spill_dir_name: {name!r}")
+        self._spill_dir_name = cleaned
+        self._spill_dir = self._workspace_dir / cleaned
 
     @property
     def notepad_dir(self) -> Path:
@@ -612,6 +667,8 @@ class ContainerWorkstationBackend:
             "FAKETIME_TIMESTAMP_FILE=/run/clock/faketime",
             "-e",
             f"TZ={self._config.timezone}",
+            "-e",
+            "HOME=/workspace",
             "--mount",
             f"type=bind,source={self._workspace_dir},target=/workspace",
             "--mount",
@@ -729,6 +786,8 @@ class ContainerWorkstationBackend:
             "65534:65534",
             "-w",
             "/workspace",
+            "-e",
+            "HOME=/workspace",
             "-e",
             "FAKETIME_DONT_FAKE_MONOTONIC=1",
             "-e",
@@ -1052,13 +1111,13 @@ class ContainerWorkstationBackend:
             stdout_raw,
             spill_dir=self._spill_dir,
             spill_filename=stdout_spill_name,
-            display_path=f".tool_output/{stdout_spill_name}",
+            display_path=f"{self._spill_dir_name}/{stdout_spill_name}",
         )
         stderr_inline, spill_err = format_inline_output(
             stderr_raw,
             spill_dir=self._spill_dir,
             spill_filename=stderr_spill_name,
-            display_path=f".tool_output/{stderr_spill_name}",
+            display_path=f"{self._spill_dir_name}/{stderr_spill_name}",
         )
         if self._sim_ns > 0 and (spill_out or spill_err):
             self.restamp_mtimes(self._sim_ns)
@@ -1153,6 +1212,8 @@ class ContainerWorkstationBackend:
                 "65534:65534",
                 "-w",
                 "/workspace",
+                "-e",
+                "HOME=/workspace",
                 "-e",
                 "FAKETIME_DONT_FAKE_MONOTONIC=1",
                 "-e",

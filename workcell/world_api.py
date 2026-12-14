@@ -223,6 +223,37 @@ class WorldPlugin(Protocol):
         """Optional hook returning ``(bench_stratum, order_parameters)`` for scale-transfer gap checks."""
         return None
 
+    def plant_bulletins(
+        self,
+        world: Any,
+        tier_id: str,
+        sim_now_iso: str,
+    ) -> Sequence[Mapping[str, Any]]:
+        """Optional hook returning active operational bulletins for ``tier_id`` at ``sim_now_iso``."""
+        return ()
+
+    def equipment_manual_text(self, tier_id: str) -> str | None:
+        """Optional hook returning tier-rendered equipment manual text, or ``None`` to copy raw file."""
+        return None
+
+    def sdk_reference_text(self, tier_id: str) -> str | None:
+        """Optional hook returning tier-rendered SDK reference text, or ``None`` to copy raw file."""
+        return None
+
+    def sample_envelope_conditions(
+        self,
+        world: Any,
+        tier_id: str,
+        *,
+        n_draws: int,
+        seed: int,
+    ) -> list[dict[str, Any]] | None:
+        """Optional world-specific envelope condition drawer with full world schema keys.
+
+        Returning ``None`` falls back to ``workcell.scoring.prediction.sample_envelope_conditions``.
+        """
+        return None
+
 
 __all__ = [
     "TIER_REVISION",

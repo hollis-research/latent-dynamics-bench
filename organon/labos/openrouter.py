@@ -84,6 +84,8 @@ DEFAULT_CONTEXT_CAP = 128_000
 PRE_GENERATION_THROTTLE = "provider rejected HTTP 429 before generation"
 PRE_GENERATION_TRANSIENT_402 = "router rejected transient HTTP 402 before generation"
 TRANSIENT_402_BACKOFF_SECONDS: tuple[float, ...] = (5.0, 10.0, 20.0)
+PRE_GENERATION_TRANSIENT_5XX = "upstream returned transient HTTP 5xx before generation"
+TRANSIENT_5XX_BACKOFF_SECONDS: tuple[float, ...] = (5.0, 10.0, 20.0)
 
 
 class OpenRouterError(LMStudioError):
@@ -118,6 +120,10 @@ class _PreGenerationRateLimit(OpenRouterError):
 
 class _PreGenerationTransient402(OpenRouterError):
     """A verified zero-charge transient HTTP 402 rejection eligible for bounded backoff."""
+
+
+class _PreGenerationTransient5xx(OpenRouterError):
+    """A verified zero-charge pre-generation HTTP 5xx rejection eligible for bounded backoff."""
 
 
 class OpenRouterStreamInterrupted(OpenRouterProtocolError):
@@ -1704,6 +1710,8 @@ class OpenRouterClient(TransportCeiling):
             rate_limit_retry = 0
             budget_402_retry = 0
             max_402_retries = len(TRANSIENT_402_BACKOFF_SECONDS)
+            transient_5xx_retry = 0
+            max_5xx_retries = len(TRANSIENT_5XX_BACKOFF_SECONDS)
             while True:
                 try:
                     return self._phase_stream_request(
@@ -1713,6 +1721,7 @@ class OpenRouterClient(TransportCeiling):
                         timeout,
                         rate_limit_retry=rate_limit_retry,
                         budget_402_retry=budget_402_retry,
+                        transient_5xx_retry=transient_5xx_retry,
                     )
                 except _PreGenerationRateLimit as exc:
                     if rate_limit_retry >= retry_limit:
@@ -1726,6 +1735,14 @@ class OpenRouterClient(TransportCeiling):
                             "OpenRouter transient HTTP 402 backoff exhausted"
                         ) from exc
                     budget_402_retry += 1
+                    with self._cost_lock:
+                        self.cost.retries += 1
+                except _PreGenerationTransient5xx as exc:
+                    if transient_5xx_retry >= max_5xx_retries:
+                        raise OpenRouterStreamInterrupted(
+                            "OpenRouter transient HTTP 5xx backoff exhausted"
+                        ) from exc
+                    transient_5xx_retry += 1
                     with self._cost_lock:
                         self.cost.retries += 1
         priced, amount, bound = self._price_phase_request(payload)
@@ -1938,7 +1955,7 @@ class OpenRouterClient(TransportCeiling):
 
     def _phase_stream_request(
         self, url: str, payload: Mapping[str, Any], headers: Mapping[str, str], timeout: float,
-        *, rate_limit_retry: int = 0, budget_402_retry: int = 0,
+        *, rate_limit_retry: int = 0, budget_402_retry: int = 0, transient_5xx_retry: int = 0,
     ) -> HTTPResponse:
         phase = self.phase_spend
         liveness = self.settings.stream_liveness_seconds
@@ -1949,7 +1966,7 @@ class OpenRouterClient(TransportCeiling):
             {**payload, "stream": True, "stream_options": {"include_usage": True}},
             streamed=True,
         )
-        if rate_limit_retry == 0 and budget_402_retry == 0:
+        if rate_limit_retry == 0 and budget_402_retry == 0 and transient_5xx_retry == 0:
             self._wait_for_adaptive_pace(priced["model"])
         digest = sha256(json.dumps(priced, allow_nan=False).encode("utf-8")).hexdigest()
         # Allow for the last socket read to consume its full idle budget.
@@ -1975,8 +1992,15 @@ class OpenRouterClient(TransportCeiling):
                 )
         receipt: Mapping[str, Any] | None = None
         verified_usage: OpenRouterUsage | None = None
+        seen_generation_header = False
 
         allow_sep_reasoning = priced["model"] in phase.free_models
+
+        def record_generation(value: str) -> None:
+            nonlocal seen_generation_header
+            if str(value).strip():
+                seen_generation_header = True
+            phase.record_generation_header(attempt, value)
 
         def record_usage(event: HTTPResponse) -> None:
             nonlocal receipt, verified_usage
@@ -2000,7 +2024,7 @@ class OpenRouterClient(TransportCeiling):
                 self._last_request_monotonic = time.monotonic()
             response = _default_transport(
                 "POST", url, priced, headers, timeout,
-                on_generation_header=lambda value: phase.record_generation_header(attempt, value),
+                on_generation_header=record_generation,
                 stream_liveness_seconds=liveness,
                 on_stream_usage=record_usage,
             )
@@ -2067,6 +2091,33 @@ class OpenRouterClient(TransportCeiling):
                 and err_obj.get("code") == exc.status
                 and not {"choices", "usage", "id"} & error_body.keys()
             )
+            error_dict = error_body if isinstance(error_body, dict) else {}
+            pre_generation_transient_5xx = (
+                exc.status in {500, 502, 503, 504}
+                and not (exc.generation_id and str(exc.generation_id).strip())
+                and not seen_generation_header
+                and receipt is None
+                and not ({"choices", "usage", "id"} & error_dict.keys())
+            )
+            if pre_generation_transient_5xx:
+                phase.settle(attempt, 0, None, stream_error=PRE_GENERATION_TRANSIENT_5XX)
+                if transient_5xx_retry < len(TRANSIENT_5XX_BACKOFF_SECONDS):
+                    base_delay = TRANSIENT_5XX_BACKOFF_SECONDS[transient_5xx_retry]
+                    delay = (
+                        min(180.0, max(base_delay, float(exc.retry_after)))
+                        if exc.retry_after is not None
+                        else base_delay
+                    )
+                    phase.check_operation_deadline(delay)
+                    self._sleep_with_heartbeat(
+                        delay,
+                        transient_5xx_retry,
+                        f"transient_5xx:{priced['model']}",
+                    )
+                    raise _PreGenerationTransient5xx(PRE_GENERATION_TRANSIENT_5XX) from exc
+                raise OpenRouterStreamInterrupted(
+                    f"OpenRouter transient HTTP {exc.status} persisted after {transient_5xx_retry + 1} attempts"
+                ) from exc
             if router_only_transient_402:
                 phase.settle(attempt, 0, None, stream_error=PRE_GENERATION_TRANSIENT_402)
                 if budget_402_retry < len(TRANSIENT_402_BACKOFF_SECONDS):
