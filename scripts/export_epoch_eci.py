@@ -56,6 +56,7 @@ DEFAULT_BOOTSTRAP_REPS: int = 10_000
 DEFAULT_BOOTSTRAP_SEED: int = 20260401
 SAFETY_FILTER_REFUSAL_MAX_FRACTION: float = 0.05
 QUARANTINE_INELIGIBILITY_REASON: str = "quarantined_cell_vstar_challenged"
+REFERENCE_MISMATCH_INELIGIBILITY_REASON: str = "mismatched_cell_reference_optimum"
 EXPERIMENT_IDENTITY_FIELDS: tuple[str, ...] = (
     "world_id",
     "world_physics_sha256",
@@ -201,6 +202,10 @@ class RunRecord:
     api_cost_usd: float | None
     cell_quarantine_required: bool = False
     v_star_monotone_updated: bool = False
+    v_star_dollars: float | None = None
+    v_standard_dollars: float | None = None
+    approved_gold_cert_sha256: str | None = None
+    decision_eval_k: int | None = None
 
 
 def get_frozen_bioreactor_physics_sha256() -> str:
@@ -478,6 +483,106 @@ def validate_quarantined_cells(
             "(pass --allow-quarantined-cells only for explicit diagnostic inspection)."
         )
     return quarantined
+
+
+def _first_nonempty_str(mappings: Sequence[Mapping[str, Any]], key: str) -> str | None:
+    for m in mappings:
+        val = m.get(key)
+        if val is not None and str(val).strip():
+            return str(val).strip()
+    return None
+
+
+def extract_reference_identity(
+    summary: Mapping[str, Any],
+    decision_eval: Mapping[str, Any] | None = None,
+    manifest: Mapping[str, Any] | None = None,
+) -> tuple[float | None, float | None, str | None, int | None]:
+    """Extract per-cell reference tuple ``(v_star_dollars, v_standard_dollars, approved_gold_cert_sha256, decision_eval_k)``."""
+    de_map = decision_eval if isinstance(decision_eval, Mapping) else {}
+    de_sub = de_map.get("decision") if isinstance(de_map.get("decision"), Mapping) else {}
+    de_nested = summary.get("decision_eval") if isinstance(summary.get("decision_eval"), Mapping) else {}
+    d_nested = summary.get("decision") if isinstance(summary.get("decision"), Mapping) else {}
+    rm = manifest if isinstance(manifest, Mapping) else {}
+    sources: tuple[Mapping[str, Any], ...] = (de_map, de_sub, de_nested, d_nested, summary, rm)
+
+    v_star_dollars = _finite_float(_first_present(sources, "v_star_dollars"))
+    v_standard_dollars = _finite_float(_first_present(sources, "v_standard_dollars"))
+    approved_gold_cert_sha256 = _first_nonempty_str(sources, "approved_gold_cert_sha256")
+    raw_k = _first_present(sources, "k_batches")
+    if raw_k is None:
+        raw_k = _first_present(sources, "decision_eval_k")
+    decision_eval_k = _opt_int(raw_k)
+    return v_star_dollars, v_standard_dollars, approved_gold_cert_sha256, decision_eval_k
+
+
+def _float_values_consistent(values: Sequence[float | None], *, tol: float = 1e-6) -> bool:
+    has_none = any(v is None for v in values)
+    non_none = [v for v in values if v is not None]
+    if not non_none:
+        return True
+    if has_none:
+        return False
+    return all(math.isclose(a, b, rel_tol=tol, abs_tol=tol) for a in non_none for b in non_none)
+
+
+def validate_per_cell_reference_consistency(
+    runs: Sequence[RunRecord],
+    *,
+    allow_mixed_cohorts: bool = False,
+    context: str = "cohort",
+) -> list[dict[str, Any]]:
+    """Verify every run on the same ``(world_id, tier_id, seed)`` cell shares identical reference optimum/cert/K."""
+    by_cell: dict[tuple[str, str, int], list[RunRecord]] = defaultdict(list)
+    for rec in runs:
+        by_cell[(rec.world_id.lower(), rec.tier.upper(), int(rec.seed))].append(rec)
+
+    mismatches: list[dict[str, Any]] = []
+    for (world_id, tier_id, seed), cell_runs in sorted(by_cell.items()):
+        mismatched_fields: list[str] = []
+        if not _float_values_consistent([r.v_star_dollars for r in cell_runs], tol=1e-6):
+            mismatched_fields.append("v_star_dollars")
+        if not _float_values_consistent([r.v_standard_dollars for r in cell_runs], tol=1e-6):
+            mismatched_fields.append("v_standard_dollars")
+        if len({r.approved_gold_cert_sha256 for r in cell_runs}) > 1:
+            mismatched_fields.append("approved_gold_cert_sha256")
+        if len({r.decision_eval_k for r in cell_runs}) > 1:
+            mismatched_fields.append("decision_eval_k")
+        if not mismatched_fields:
+            continue
+        mismatches.append(
+            {
+                "world_id": world_id,
+                "tier": tier_id,
+                "tier_id": tier_id,
+                "seed": seed,
+                "mismatched_fields": mismatched_fields,
+                "observed": {
+                    "v_star_dollars": sorted({repr(r.v_star_dollars) for r in cell_runs}),
+                    "v_standard_dollars": sorted({repr(r.v_standard_dollars) for r in cell_runs}),
+                    "approved_gold_cert_sha256": sorted(
+                        {repr(r.approved_gold_cert_sha256) for r in cell_runs}
+                    ),
+                    "decision_eval_k": sorted({repr(r.decision_eval_k) for r in cell_runs}),
+                },
+                "affected_models": sorted({r.alias or r.model for r in cell_runs}),
+                "affected_runs": sorted({r.run_id for r in cell_runs}),
+                "n_runs_in_cell": len(cell_runs),
+            }
+        )
+
+    if mismatches and not allow_mixed_cohorts:
+        cell_desc = "; ".join(
+            f"{m['world_id']}:{m['tier_id']}:seed={m['seed']} fields={m['mismatched_fields']} "
+            f"(v_star={m['observed']['v_star_dollars']}, cert={m['observed']['approved_gold_cert_sha256']})"
+            for m in mismatches
+        )
+        raise ValueError(
+            f"Mismatched reference optimum / Gold certificate within cell(s) in {context}: {cell_desc}. "
+            "Refusing to pool runs scored against different V*, V0, Gold certificates, or K within the same "
+            "(world_id, tier_id, seed) cell (pass --allow-mixed-cohorts only for explicit exploratory pooling)."
+        )
+    return mismatches
 
 
 def _scan_run_dir_safety_filter_refusals(run_dir: Path) -> tuple[bool, int, int]:
@@ -772,6 +877,9 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
     cell_quarantine_required, v_star_monotone_updated = extract_quarantine_flags(
         summary, de_file
     )
+    v_star_dollars, v_standard_dollars, approved_gold_cert_sha256, decision_eval_k = (
+        extract_reference_identity(summary, de_file, manifest)
+    )
     return (
         RunRecord(
             run_id=run_id,
@@ -809,6 +917,10 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
             api_cost_usd=api_cost_usd,
             cell_quarantine_required=cell_quarantine_required,
             v_star_monotone_updated=v_star_monotone_updated,
+            v_star_dollars=v_star_dollars,
+            v_standard_dollars=v_standard_dollars,
+            approved_gold_cert_sha256=approved_gold_cert_sha256,
+            decision_eval_k=decision_eval_k,
         ),
         None,
     )
@@ -1029,8 +1141,16 @@ def build_epoch_eci_export(
         allow_quarantined_cells=allow_quarantined_cells,
         context=f"world={normalized_world}",
     )
+    per_cell_reference_mismatches = validate_per_cell_reference_consistency(
+        records,
+        allow_mixed_cohorts=allow_mixed_cohorts,
+        context=f"world={normalized_world}",
+    )
     quarantined_key_set: set[tuple[str, str, int]] = {
         (c["world_id"], c["tier_id"], int(c["seed"])) for c in quarantined_cells
+    }
+    ref_mismatch_key_set: set[tuple[str, str, int]] = {
+        (m["world_id"], m["tier_id"], int(m["seed"])) for m in per_cell_reference_mismatches
     }
 
     grouped: dict[tuple[Any, ...], list[RunRecord]] = defaultdict(list)
@@ -1170,6 +1290,13 @@ def build_epoch_eci_export(
                     if (r.world_id.lower(), r.tier.upper(), int(r.seed)) in quarantined_key_set
                 }
             )
+            group_ref_mismatch_seeds = sorted(
+                {
+                    r.seed
+                    for r in group_runs_sorted
+                    if (r.world_id.lower(), r.tier.upper(), int(r.seed)) in ref_mismatch_key_set
+                }
+            )
 
             ineligibility_reasons: list[str] = []
             if free_route:
@@ -1192,6 +1319,8 @@ def build_epoch_eci_export(
                 ineligibility_reasons.append("missing_p_score")
             if group_q_seeds:
                 ineligibility_reasons.append(QUARANTINE_INELIGIBILITY_REASON)
+            if group_ref_mismatch_seeds:
+                ineligibility_reasons.append(REFERENCE_MISMATCH_INELIGIBILITY_REASON)
 
             official_eligible = len(ineligibility_reasons) == 0
             if any_safety_filter:
@@ -1216,6 +1345,8 @@ def build_epoch_eci_export(
                 provenance_warnings.append("fewer_than_3_seeds")
             if group_q_seeds:
                 provenance_warnings.append(QUARANTINE_INELIGIBILITY_REASON)
+            if group_ref_mismatch_seeds:
+                provenance_warnings.append(REFERENCE_MISMATCH_INELIGIBILITY_REASON)
 
             costs = [r.api_cost_usd for r in group_runs_sorted if r.api_cost_usd is not None]
             api_cost_mean = _seed_clustered_mean([(r.seed, r.api_cost_usd) for r in group_runs_sorted])
@@ -1350,6 +1481,8 @@ def build_epoch_eci_export(
         "allow_quarantined_cells": bool(allow_quarantined_cells),
         "quarantined_cells_present": bool(quarantined_cells),
         "quarantined_cells": quarantined_cells,
+        "per_cell_reference_homogeneous": len(per_cell_reference_mismatches) == 0,
+        "per_cell_reference_mismatches": per_cell_reference_mismatches,
         "eci_normalization": (
             "post_aggregation_clipped_0_1: min(1.0, max(0.0, seed_clustered_native_score) / 100.0) "
             "applied strictly to aggregated group means and bootstrap 95% CI bounds (never per-run); "
