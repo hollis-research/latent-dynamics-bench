@@ -6,10 +6,10 @@ How well can an AI model make a decision when it cannot check the outcome right 
 
 We report two scores separately.
 
-- **Production** (`D_recipe`) measures the quality of the final decision. A score of 0 represents the baseline and 100 the benchmark optimum.
+- **Production** (`D_recipe`) measures the quality of the final decision. A score of 0 represents the baseline and 100 corresponds to the certified best-known reference optimum $V^*$ (floored at −100, and mathematically unbounded above 100 if a submission beats a supplied reference).
 - **Forecast** (`P`) measures prediction accuracy across 160 unseen conditions. A score of 0 represents the marginal baseline, which ignores the specific condition. A score of 100 represents the benchmark’s reference forecast with full knowledge of the simulation.
 
-Both scores range from −100 to 100. Negative values fall below the corresponding baseline. Only the Epoch Capabilities Index (ECI) export columns use a clipped 0–1 scale.
+Both scores are floored at −100; negative values fall below the corresponding baseline. Only external Epoch Capabilities Index (ECI) exports apply a lossy `[0, 1]` clipping transform while native scores remain primary.
 
 [Results and charts](https://hollisresearch.org/research/#results) · [Paper](paper/ldb_v1_preprint.pdf) · [Data](results/) · [Reruns and exclusions](results/RERUN_DISCLOSURE.md) · [Run histories](traces/)
 
@@ -53,7 +53,7 @@ At Level 3, the intraclass correlation across eight seeds (`ICC(2, k=8)`) was 0.
 
 The primary test used pooled residuals and the Holm–Bonferroni correction. Of 21 model pairs, 8 differed significantly on production and 10 on forecast. A sensitivity analysis using a separate paired t-test for each pair found 6 and 13 significant differences, respectively.
 
-All runs used isolated QEMU ARM64 virtual machines and the same simulator version (`world_physics_sha256 = 1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`). No runs were voided and there were no containment breaches.
+All 112 Wave 1 runs executed agent workstations inside isolated QEMU ARM64 virtual machines under the same simulator version (`world_physics_sha256 = 1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`), while in-run predictor validation ran in the host process and post-run sealed scoring ran in a separate host subprocess (subsequent post-Wave-1 commit `c5dd284` moved predictor validation inside the isolated VM boundary). No runs were voided, all 112 containment sweeps passed, and independent restricted review of historical Wave 1 submissions and scoring records remains pending.
 
 </details>
 
@@ -102,7 +102,7 @@ The evaluation distinguishes between a model that cannot complete an initial eli
   - `Claude Haiku 5.5` — `75/75` (100%) consecutive Anthropic ToS anti-reverse-engineering refusals on `rev 2` L2 `7001` (`$0.05`; `32.3%` on `rev 1`)
   - `Claude Fable 5.2` — `42/42` (100%) consecutive Anthropic ToS refusals (`$0.73`) triggering a turn-43 HTTP 403 1-hour account-level temporary suspension on `rev 2` L2 `7001` (`40.2%` on `rev 1`)
   - `Gemini 4 Neon` — deterministic upstream HTTP 403 (`content_policy_violation / OTHER`) probe abort after 55 turns on `rev 2` L2 `7001`
-- **Mid-run intermittent interrupts (`*Gemini 4 Hydrogen`, eligible with full disclosure):** Passed its initial eligibility probe and completed all 16 official runs under the `< 5%` turn-level threshold, while incurring mid-run upstream `HTTP 403` interrupts reported across three explicit denominators: **`1.04%` (`16 / 1,538` API-request turns = `1,522` completed turns + `16` retried HTTP 403 turns)** across its 16 completed runs, **`3.70%` (`68 / 1,837` attempt-inclusive API-request turns)** across all 16 completed + 4 archived mid-run aborts, AND a **`20%` (`4 / 20`) attempt abort rate** (4 mid-run HTTP 403 aborts archived unscored and rerun cleanly; all 6 other ranked models recorded `0.00%` across `9,233` completed turns; see [`results/RERUN_DISCLOSURE.md`](results/RERUN_DISCLOSURE.md)).
+- **Mid-run intermittent interrupts (`*Gemini 4 Hydrogen`, eligible with full disclosure):** Passed its initial eligibility probe and completed all 16 official runs under the model-tier aggregate `< 5%` threshold, while incurring **`68`** mid-run upstream `HTTP 403` interrupts across **six** affected executions (`L2 7002` [`2`], `L2 7009` [`13`], `L3 7007` [`12`], `L3 7009` [`13`], `L3 7027` [`14`], `L3 7030` [`14`]) reported across all four reconciled denominators: **`1.04%` (`16 / 1,538` completed-run API-request turns)**, **`3.70%` (`68 / 1,837` attempt-inclusive turns)**, **`3.42%` (`68 / 1,989` recorded official SQLite ledger stream attempts overall; `3.98%` [`53 / 1,332`] L3-only; `L3 7030` individually `10.94%` [`14 / 128`], with the `< 5%` cap applied at the model-tier aggregate level)**, AND a **`20%` (`4 / 20`) attempt abort rate** (all 6 other ranked models recorded `0.00%` across `9,233` completed turns; see [`results/RERUN_DISCLOSURE.md`](results/RERUN_DISCLOSURE.md)).
 
 ### Why seed 7001 was retired
 

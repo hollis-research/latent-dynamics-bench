@@ -51,6 +51,49 @@ METRIC_LABELS: dict[str, str] = {
 
 MIN_OFFICIAL_SEEDS: int = 3
 PRIMARY_PAIRWISE_METRICS: tuple[str, ...] = ("D_recipe", "P", "outer_p_norm")
+QUARANTINE_INELIGIBILITY_REASON: str = "quarantined_cell_vstar_challenged"
+EXPERIMENT_IDENTITY_FIELDS: tuple[str, ...] = (
+    "world_id",
+    "world_physics_sha256",
+    "tier_id",
+    "tier_revision",
+    "hours_allocated",
+    "action_minutes",
+    "request_allowance",
+    "tool_policy_or_mode",
+    "ablation_flag_or_tag_class",
+    "scorer_revision",
+)
+
+
+@dataclass(frozen=True)
+class ExperimentIdentity:
+    """Canonical 10-field experimental configuration identity for cohort homogeneity."""
+
+    world_id: str
+    world_physics_sha256: str
+    tier_id: str
+    tier_revision: str
+    hours_allocated: float | None
+    action_minutes: float | None
+    request_allowance: int | None
+    tool_policy_or_mode: str
+    ablation_flag_or_tag_class: str
+    scorer_revision: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "world_id": self.world_id,
+            "world_physics_sha256": self.world_physics_sha256,
+            "tier_id": self.tier_id,
+            "tier_revision": self.tier_revision,
+            "hours_allocated": self.hours_allocated,
+            "action_minutes": self.action_minutes,
+            "request_allowance": self.request_allowance,
+            "tool_policy_or_mode": self.tool_policy_or_mode,
+            "ablation_flag_or_tag_class": self.ablation_flag_or_tag_class,
+            "scorer_revision": self.scorer_revision,
+        }
 
 
 @dataclass(frozen=True)
@@ -64,6 +107,7 @@ class RunRecord:
     seed_pool: str
     tier_revision: str
     world_physics_sha256: str
+    experiment_identity: ExperimentIdentity
     containment_passed: bool | None
     scores_voided: bool
     d_quoted: bool | None
@@ -74,6 +118,8 @@ class RunRecord:
     leak_audit_hits_count: int
     benchmark_name_hits_count: int
     metrics: dict[str, float | None]
+    cell_quarantine_required: bool = False
+    v_star_monotone_updated: bool = False
 
 
 def _finite_float(val: Any) -> float | None:
@@ -83,6 +129,209 @@ def _finite_float(val: Any) -> float | None:
     if not math.isfinite(f):
         return None
     return f
+
+
+def _opt_int(val: Any) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _opt_bool(val: Any) -> bool | None:
+    return val if isinstance(val, bool) else None
+
+
+def _first_present(mappings: Sequence[Mapping[str, Any]], key: str) -> Any:
+    for m in mappings:
+        if key in m and m[key] is not None:
+            return m[key]
+    return None
+
+
+def extract_experiment_identity(
+    summary: Mapping[str, Any],
+    manifest: Mapping[str, Any] | None = None,
+) -> ExperimentIdentity:
+    """Extract canonical 10-field ``ExperimentIdentity`` from ``run_summary.json`` / ``run_manifest.json``."""
+    rm = manifest if isinstance(manifest, Mapping) else {}
+    mp = rm.get("model_profile") if isinstance(rm.get("model_profile"), Mapping) else {}
+    de = summary.get("decision_eval") if isinstance(summary.get("decision_eval"), Mapping) else {}
+    ps = summary.get("prediction_score") if isinstance(summary.get("prediction_score"), Mapping) else {}
+    sources: tuple[Mapping[str, Any], ...] = (summary, rm, mp, de, ps)
+
+    world_id = str(_first_present(sources, "world_id") or "bioreactor").strip().lower()
+    world_physics_sha256 = str(_first_present(sources, "world_physics_sha256") or "").strip().lower()
+    tier_id = str(
+        summary.get("tier")
+        or rm.get("tier_id")
+        or mp.get("tier_id")
+        or de.get("tier_id")
+        or ""
+    ).strip().upper()
+    tier_revision = str(_first_present(sources, "tier_revision") or "").strip()
+    hours_allocated = _finite_float(_first_present((summary, rm, mp), "hours_allocated"))
+    action_minutes = _finite_float(_first_present((summary, rm, mp), "action_minutes"))
+    request_allowance = _opt_int(_first_present((summary, rm, mp), "request_allowance"))
+
+    tool_policy_payload = {
+        "eval_mode": str(_first_present((summary, rm, mp), "eval_mode") or "").strip(),
+        "run_kind": str(_first_present((summary, rm, mp), "run_kind") or "").strip(),
+        "tool_policy": _first_present((summary, rm, mp), "tool_policy"),
+        "background_jobs_enabled": _opt_bool(_first_present((summary, rm, mp), "background_jobs_enabled")),
+        "per_order_setup_time_enabled": _opt_bool(_first_present((summary, rm, mp), "per_order_setup_time_enabled")),
+        "compute_core_hours_allocated": _finite_float(_first_present((summary, rm, mp), "compute_core_hours_allocated")),
+        "randomize_labels": _opt_bool(_first_present((summary, rm, mp), "randomize_labels")),
+        "tier_spec_sha256": str(_first_present((summary, rm), "tier_spec_sha256") or "").strip().lower(),
+    }
+    ablation_payload = {
+        "ablation_hours_scale": _finite_float(_first_present((summary, rm), "ablation_hours_scale")),
+        "ablation_flag": _first_present((summary, rm), "ablation_flag"),
+        "ablation": _first_present((summary, rm), "ablation"),
+        "is_ablation": _opt_bool(_first_present((summary, rm), "is_ablation")),
+        "tag_class": str(_first_present((summary, rm), "tag_class") or "").strip(),
+        "cohort_tag": str(_first_present((summary, rm), "cohort_tag") or "").strip(),
+    }
+    scorer_payload = {
+        "scorer_revision": str(
+            summary.get("scorer_revision")
+            or de.get("scorer_revision")
+            or ps.get("scorer_revision")
+            or rm.get("scorer_revision")
+            or ""
+        ).strip(),
+        "spec_sha256": str(_first_present((summary, rm), "spec_sha256") or "").strip().lower(),
+        "decision_eval_k": _opt_int(_first_present((summary, rm), "decision_eval_k")),
+    }
+    return ExperimentIdentity(
+        world_id=world_id,
+        world_physics_sha256=world_physics_sha256,
+        tier_id=tier_id,
+        tier_revision=tier_revision,
+        hours_allocated=hours_allocated,
+        action_minutes=action_minutes,
+        request_allowance=request_allowance,
+        tool_policy_or_mode=json.dumps(tool_policy_payload, sort_keys=True, separators=(",", ":")),
+        ablation_flag_or_tag_class=json.dumps(ablation_payload, sort_keys=True, separators=(",", ":")),
+        scorer_revision=json.dumps(scorer_payload, sort_keys=True, separators=(",", ":")),
+    )
+
+
+def validate_cohort_experiment_identities(
+    records: Sequence[RunRecord],
+    *,
+    allow_mixed_cohorts: bool = False,
+    context: str = "cohort",
+) -> list[dict[str, Any]]:
+    """Verify all runs in ``records`` share a single canonical ``ExperimentIdentity`` unless explicitly allowed."""
+    grouped_runs: dict[ExperimentIdentity, list[str]] = defaultdict(list)
+    for rec in records:
+        grouped_runs[rec.experiment_identity].append(rec.run_dir)
+
+    distinct = sorted(
+        grouped_runs.items(),
+        key=lambda item: (item[0].world_id, item[0].tier_id, item[0].tier_revision, item[1][0]),
+    )
+    if len(distinct) > 1 and not allow_mixed_cohorts:
+        mismatched_fields: list[str] = []
+        for field_name in EXPERIMENT_IDENTITY_FIELDS:
+            vals = {getattr(ident, field_name) for ident, _ in distinct}
+            if len(vals) > 1:
+                formatted = ", ".join(repr(v) for v in sorted(vals, key=lambda x: str(x)))
+                mismatched_fields.append(f"{field_name}: {{{formatted}}}")
+        sample_groups = "; ".join(
+            f"[{', '.join(runs[:3])}{'...' if len(runs) > 3 else ''} (n={len(runs)})]"
+            for _, runs in distinct
+        )
+        raise ValueError(
+            f"Mixed experiment_identity values detected in {context} across {len(distinct)} distinct experimental configurations. "
+            f"Mismatched fields -> {'; '.join(mismatched_fields)}. "
+            f"Run groups -> {sample_groups}. "
+            "Refusing to pool incompatible cohorts (pass --allow-mixed-cohorts only for explicit exploratory pooling)."
+        )
+
+    return [
+        {
+            **ident.as_dict(),
+            "n_runs": len(runs),
+            "sample_runs": runs[:5],
+        }
+        for ident, runs in distinct
+    ]
+
+
+def extract_quarantine_flags(
+    summary: Mapping[str, Any],
+    decision_eval: Mapping[str, Any] | None = None,
+) -> tuple[bool, bool]:
+    """Check run_summary.json and decision_eval.json (plus nested decision dicts) for ISS-051 quarantine flags."""
+    candidates: list[Mapping[str, Any]] = []
+    for root_map in (summary, decision_eval):
+        if isinstance(root_map, Mapping):
+            candidates.append(root_map)
+            for nested_key in ("decision_eval", "decision"):
+                nested = root_map.get(nested_key)
+                if isinstance(nested, Mapping):
+                    candidates.append(nested)
+    cell_quarantine_required = any(c.get("cell_quarantine_required") is True for c in candidates)
+    v_star_monotone_updated = any(c.get("v_star_monotone_updated") is True for c in candidates)
+    return cell_quarantine_required, v_star_monotone_updated
+
+
+def validate_quarantined_cells(
+    records: Sequence[RunRecord],
+    *,
+    allow_quarantined_cells: bool = False,
+    context: str = "cohort",
+) -> list[dict[str, Any]]:
+    """Enforce cell-wide quarantine across all models when any run flags a (world_id, tier_id, seed) cell."""
+    by_cell: dict[tuple[str, str, int], list[RunRecord]] = defaultdict(list)
+    for rec in records:
+        by_cell[(rec.world_id.lower(), rec.tier.upper(), int(rec.seed))].append(rec)
+
+    quarantined: list[dict[str, Any]] = []
+    for (world_id, tier_id, seed), cell_runs in sorted(by_cell.items()):
+        flagged_runs = [
+            r for r in cell_runs if (r.cell_quarantine_required or r.v_star_monotone_updated)
+        ]
+        if not flagged_runs:
+            continue
+        reasons: list[str] = []
+        if any(r.cell_quarantine_required for r in flagged_runs):
+            reasons.append("cell_quarantine_required")
+        if any(r.v_star_monotone_updated for r in flagged_runs):
+            reasons.append("v_star_monotone_updated")
+        quarantined.append(
+            {
+                "world_id": world_id,
+                "tier": tier_id,
+                "tier_id": tier_id,
+                "seed": seed,
+                "reasons": reasons,
+                "ineligibility_reason": QUARANTINE_INELIGIBILITY_REASON,
+                "flagged_models": sorted({r.alias or r.model for r in flagged_runs}),
+                "flagged_runs": sorted({r.run_dir for r in flagged_runs}),
+                "affected_models": sorted({r.alias or r.model for r in cell_runs}),
+                "affected_runs": sorted({r.run_dir for r in cell_runs}),
+                "n_runs_in_cell": len(cell_runs),
+            }
+        )
+
+    if quarantined and not allow_quarantined_cells:
+        cell_desc = ", ".join(
+            f"{c['world_id']}:{c['tier_id']}:seed={c['seed']} "
+            f"(flagged={c['flagged_models']}, affected={c['affected_models']})"
+            for c in quarantined
+        )
+        raise ValueError(
+            f"Quarantined seed cell(s) detected in {context}: {cell_desc}. "
+            "Refusing official aggregation/export while any (world_id, tier_id, seed) cell has "
+            "cell_quarantine_required=True or v_star_monotone_updated=True across any model "
+            "(pass --allow-quarantined-cells only for explicit diagnostic inspection)."
+        )
+    return quarantined
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -127,6 +376,7 @@ def load_run_records(
         rs = _read_json(child / "run_summary.json")
         if not rs:
             continue
+        rm = _read_json(child / "run_manifest.json")
         de = _read_json(child / "decision_eval.json")
         if not de and isinstance(rs.get("decision_eval"), Mapping):
             de = dict(rs["decision_eval"])
@@ -191,6 +441,8 @@ def load_run_records(
             if isinstance(reconciled, Mapping):
                 api_cost = _finite_float(reconciled.get("run_ledger_settled_usd"))
 
+        cell_quarantine_required, v_star_monotone_updated = extract_quarantine_flags(rs, de)
+
         rec = RunRecord(
             run_dir=child.name,
             world_id=rec_world,
@@ -201,6 +453,7 @@ def load_run_records(
             seed_pool=rec_pool,
             tier_revision=rec_rev,
             world_physics_sha256=rec_sha,
+            experiment_identity=extract_experiment_identity(rs, rm),
             containment_passed=containment_passed,
             scores_voided=scores_voided,
             d_quoted=d_quoted,
@@ -221,6 +474,8 @@ def load_run_records(
                 "batch_rejection_prob": rej_val,
                 "api_cost_usd": api_cost,
             },
+            cell_quarantine_required=cell_quarantine_required,
+            v_star_monotone_updated=v_star_monotone_updated,
         )
         if scores_voided:
             excluded_voided.append(rec)
@@ -1091,6 +1346,8 @@ def analyze_cohort(
     bootstrap_reps: int = 10_000,
     bootstrap_seed: int = 20260401,
     include_voided: bool = False,
+    allow_mixed_cohorts: bool = False,
+    allow_quarantined_cells: bool = False,
 ) -> dict[str, Any]:
     """Run full Invariant 27 statistical analysis for a filtered run cohort."""
     included, excluded_voided = load_run_records(
@@ -1110,6 +1367,19 @@ def analyze_cohort(
             "pass --world-id to isolate a single world."
         )
     active_runs = list(included) + (list(excluded_voided) if include_voided else [])
+    experiment_identities = validate_cohort_experiment_identities(
+        active_runs,
+        allow_mixed_cohorts=allow_mixed_cohorts,
+        context=f"runs_dir={runs_dir} (tier={tier or 'ALL'})",
+    )
+    quarantined_cells = validate_quarantined_cells(
+        active_runs,
+        allow_quarantined_cells=allow_quarantined_cells,
+        context=f"runs_dir={runs_dir} (tier={tier or 'ALL'})",
+    )
+    quarantined_key_set: set[tuple[str, str, int]] = {
+        (c["world_id"], c["tier_id"], int(c["seed"])) for c in quarantined_cells
+    }
 
     rng = np.random.default_rng(int(bootstrap_seed))
 
@@ -1133,10 +1403,11 @@ def analyze_cohort(
             physics_hashes.add(rec.world_physics_sha256)
         meta = models_meta.setdefault(
             rec.alias,
-            {"alias": rec.alias, "model": rec.model, "seeds": set(), "n_runs": 0},
+            {"alias": rec.alias, "model": rec.model, "seeds": set(), "n_runs": 0, "runs": []},
         )
         meta["seeds"].add(rec.seed)
         meta["n_runs"] += 1
+        meta["runs"].append(rec)
         for metric in METRICS:
             val = rec.metrics.get(metric)
             if val is not None:
@@ -1149,6 +1420,26 @@ def analyze_cohort(
     model_summaries: dict[str, dict[str, Any]] = {}
     for alias, meta in sorted(models_meta.items()):
         m_seeds = sorted(meta["seeds"])
+        model_q_seeds = sorted(
+            {
+                r.seed
+                for r in meta["runs"]
+                if (r.world_id.lower(), r.tier.upper(), int(r.seed)) in quarantined_key_set
+            }
+        )
+        ineligibility_reasons: list[str] = []
+        if len(m_seeds) < MIN_OFFICIAL_SEEDS:
+            ineligibility_reasons.append("fewer_than_3_seeds")
+        if model_q_seeds:
+            ineligibility_reasons.append(QUARANTINE_INELIGIBILITY_REASON)
+        model_official_eligible = len(ineligibility_reasons) == 0
+        if model_q_seeds:
+            model_cohort_status = "quarantined_cell"
+        elif len(m_seeds) < MIN_OFFICIAL_SEEDS:
+            model_cohort_status = "pilot_only"
+        else:
+            model_cohort_status = "official_eligible"
+
         metrics_out: dict[str, Any] = {}
         for metric in METRICS:
             metrics_out[metric] = summarize_metric_clustered(
@@ -1163,7 +1454,11 @@ def analyze_cohort(
             "seeds": m_seeds,
             "n_runs": int(meta["n_runs"]),
             "pilot_only": len(m_seeds) < MIN_OFFICIAL_SEEDS,
-            "cohort_status": "pilot_only" if len(m_seeds) < MIN_OFFICIAL_SEEDS else "official_eligible",
+            "cell_quarantined": bool(model_q_seeds),
+            "quarantined_seeds": model_q_seeds,
+            "official_eligible": model_official_eligible,
+            "ineligibility_reasons": ineligibility_reasons,
+            "cohort_status": model_cohort_status,
             "metrics": metrics_out,
         }
 
@@ -1230,6 +1525,17 @@ def analyze_cohort(
             "digest_homogeneous": (
                 len(worlds) <= 1 and len(revisions) <= 1 and len(physics_hashes) <= 1
             ),
+            "experiment_identity_homogeneous": len(experiment_identities) <= 1,
+            "allow_mixed_cohorts": bool(allow_mixed_cohorts),
+            "experiment_identities": experiment_identities,
+            "allow_quarantined_cells": bool(allow_quarantined_cells),
+            "quarantined_cells_present": bool(quarantined_cells),
+            "quarantined_cells": quarantined_cells,
+            "scale_note": (
+                "Primary reporting uses native LDB scales (D_recipe anchored at V0=0 and V*=100, "
+                "floored at -100, retaining raw exceedance when reported; P on -100 to 100); "
+                "any downstream Epoch ECI [0, 1] clipping is a lossy external ingestion transform."
+            ),
             "include_voided": include_voided,
             "bootstrap_reps": int(bootstrap_reps),
             "bootstrap_seed": int(bootstrap_seed),
@@ -1240,7 +1546,12 @@ def analyze_cohort(
             "cohort_seeds": cohort_seeds,
             "min_official_seeds": MIN_OFFICIAL_SEEDS,
             "pilot_only": cohort_pilot_only,
-            "cohort_status": "pilot_only" if cohort_pilot_only else "official_eligible",
+            "official_eligible": bool((not cohort_pilot_only) and (not quarantined_cells)),
+            "cohort_status": (
+                "quarantined_cell"
+                if quarantined_cells
+                else ("pilot_only" if cohort_pilot_only else "official_eligible")
+            ),
             "invariant_27_note": (
                 "PILOT ONLY (n_seeds < 3): under Invariant 27, 2-seed clustered bootstrap CIs "
                 "have only 3 discrete cluster-mean support points and cannot support official "
@@ -1328,12 +1639,29 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     lines.append(
         f"- **Frozen Provenance:** `tier_revision={meta['observed_tier_revisions']}`, "
         f"`world_physics_sha256={meta['observed_world_physics_sha256']}`, "
-        f"`digest_homogeneous={meta['digest_homogeneous']}`"
+        f"`digest_homogeneous={meta['digest_homogeneous']}`, "
+        f"`experiment_identity_homogeneous={meta.get('experiment_identity_homogeneous', True)}`"
     )
+    if meta.get("experiment_identity_homogeneous") is False:
+        lines.append(
+            "- **WARNING (`--allow-mixed-cohorts`):** Multiple distinct `experiment_identity` "
+            "configurations were explicitly pooled in this exploratory run."
+        )
+    if meta.get("quarantined_cells"):
+        q_labels = ", ".join(
+            f"{c['world_id']}:{c['tier_id']}:seed={c['seed']}"
+            for c in meta["quarantined_cells"]
+        )
+        lines.append(
+            f"- **WARNING (`--allow-quarantined-cells`):** Quarantined seed cell(s) present ({q_labels}); "
+            f"affected model groups marked `official_eligible=False` (`{QUARANTINE_INELIGIBILITY_REASON}`)."
+        )
     lines.append(
         f"- **Bootstrap Parameters:** `B={meta['bootstrap_reps']}` two-stage seed-clustered resamples, "
         f"`seed={meta['bootstrap_seed']}`"
     )
+    if meta.get("scale_note"):
+        lines.append(f"- **Primary Scale Note:** {meta['scale_note']}")
     n_seeds_cohort = int(meta.get("n_seeds_cohort") or 0)
     if 1 <= n_seeds_cohort <= 4:
         n_ordered = n_seeds_cohort ** n_seeds_cohort
@@ -1561,6 +1889,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Include containment-voided runs in sensitivity analysis (default: excluded per Invariants 24-25)",
     )
     parser.add_argument(
+        "--allow-mixed-cohorts",
+        action="store_true",
+        help="Allow mixing distinct experiment_identity configurations (default: refuse mixed cohorts)",
+    )
+    parser.add_argument(
+        "--allow-quarantined-cells",
+        action="store_true",
+        help="Allow diagnostic reporting when a (world_id, tier, seed) cell is quarantined (default: refuse)",
+    )
+    parser.add_argument(
         "--out-json",
         type=Path,
         default=None,
@@ -1577,17 +1915,23 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    report = analyze_cohort(
-        args.runs_dir,
-        world_id=args.world_id,
-        tier=args.tier,
-        seed_pool=args.seed_pool,
-        tier_revision=args.tier_revision,
-        world_physics_sha256=args.world_physics_sha256,
-        bootstrap_reps=args.bootstrap_reps,
-        bootstrap_seed=args.bootstrap_seed,
-        include_voided=args.include_voided,
-    )
+    try:
+        report = analyze_cohort(
+            args.runs_dir,
+            world_id=args.world_id,
+            tier=args.tier,
+            seed_pool=args.seed_pool,
+            tier_revision=args.tier_revision,
+            world_physics_sha256=args.world_physics_sha256,
+            bootstrap_reps=args.bootstrap_reps,
+            bootstrap_seed=args.bootstrap_seed,
+            include_voided=args.include_voided,
+            allow_mixed_cohorts=args.allow_mixed_cohorts,
+            allow_quarantined_cells=args.allow_quarantined_cells,
+        )
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
     md_text = render_markdown(report)
 
     if args.out_json is not None:
