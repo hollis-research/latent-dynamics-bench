@@ -3293,7 +3293,7 @@ class WorkcellRuntime:
                     stop_hb.set()
                     hb_thread.join(timeout=min(2.0, max(0.2, interval * 2.0)))
         except (FileNotFoundError, IsADirectoryError, ValueError, KeyError) as exc:
-            LOGGER.warning("submit_background_job failed for job_id=%s: %s", job_id, exc)
+            logger.warning("submit_background_job failed for job_id=%s: %s", job_id, exc)
             safe_msg = self._sanitize_tool_error(exc)
             return (
                 {
@@ -3803,7 +3803,7 @@ class WorkcellRuntime:
                 self.workstation.write_file(path, content, sim_ns=self._sim_ns())
                 reply = {"ok": True, "path": path, "bytes": len(content.encode("utf-8"))}
             except (FileNotFoundError, PermissionError, ValueError, IsADirectoryError, OSError) as exc:
-                LOGGER.warning("write_file(%s) failed: %s", path, exc)
+                logger.warning("write_file(%s) failed: %s", path, exc)
                 reply = {"ok": False, "error": self._sanitize_tool_error(exc)}
         elif name == "edit_file":
             path = str(args.get("path", ""))
@@ -3813,7 +3813,7 @@ class WorkcellRuntime:
                 self.workstation.edit_file(path, target, replacement, sim_ns=self._sim_ns())
                 reply = {"ok": True, "path": path}
             except (FileNotFoundError, PermissionError, ValueError, IsADirectoryError, OSError) as exc:
-                LOGGER.warning("edit_file(%s) failed: %s", path, exc)
+                logger.warning("edit_file(%s) failed: %s", path, exc)
                 reply = {"ok": False, "error": self._sanitize_tool_error(exc)}
         elif name == "delete_file":
             path = str(args.get("path", ""))
@@ -3821,7 +3821,7 @@ class WorkcellRuntime:
                 self.workstation.delete_file(path)
                 reply = {"ok": True, "path": path}
             except (FileNotFoundError, PermissionError, ValueError, IsADirectoryError, OSError) as exc:
-                LOGGER.warning("delete_file(%s) failed: %s", path, exc)
+                logger.warning("delete_file(%s) failed: %s", path, exc)
                 reply = {"ok": False, "error": self._sanitize_tool_error(exc)}
         elif name == "list_files":
             root = str(args.get("root", "."))
@@ -3829,7 +3829,7 @@ class WorkcellRuntime:
                 files = list(self.workstation.list_files(root))
                 reply = {"ok": True, "files": files}
             except (FileNotFoundError, PermissionError, ValueError, IsADirectoryError, OSError) as exc:
-                LOGGER.warning("list_files(%s) failed: %s", root, exc)
+                logger.warning("list_files(%s) failed: %s", root, exc)
                 reply = {"ok": False, "error": self._sanitize_tool_error(exc)}
         elif name == "submit_background_job":
             if not self.enable_background_jobs:
