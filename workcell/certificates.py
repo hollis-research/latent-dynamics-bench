@@ -26,23 +26,36 @@ helpers and ``WorldPlugin`` — never imports any concrete world package.
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+import contextlib
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, is_dataclass
 from datetime import datetime, timedelta
+import hashlib
+import inspect
 import math
+import multiprocessing
+import os
+import pickle
 import random
 import re
 import threading
-from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence, runtime_checkable
 
 import numpy as np
 from scipy.optimize import differential_evolution, minimize
 from scipy.stats import qmc
 
-from .canonical import canonical_sha256, derive_lab_noise_seed
+from .canonical import canonical_sha256, canonicalize_value, derive_lab_noise_seed
 from .clock import BusinessCalendar, ClockError, SimulatedClock, resolve_clock_timing
-from .scoring.decision import evaluate_decision_score, evaluate_decision_with_values
+from .events import EventQueue, HookRegistry
+from .lab_service import InMemoryLabLedger, LabService, LabServiceError
+from .scoring.decision import (
+    DEFAULT_PRODUCTION_SEEDS_K,
+    derive_production_seeds,
+    evaluate_decision_score,
+    evaluate_decision_with_values,
+)
 from .scoring.multi_horizon_p import compute_world_marginal_null_quantiles
 from .scoring.prediction import (
     ForecastValidationResult,
@@ -52,6 +65,24 @@ from .scoring.prediction import (
     score_predictions_callable,
     validate_forecast_callable,
 )
+
+S1_OPTIMIZER_VERSION: str = "sharp_de_disjoint_crn_v1"
+_S1_OPTIMIZER_SHA256_CACHE: str | None = None
+
+
+def compute_s1_optimizer_implementation_sha256() -> str:
+    """Deterministic LF-normalized SHA-256 of the S1 optimizer version and implementation.
+
+    Any edit to ``certify_s1_bound_normalized`` (or ``S1_OPTIMIZER_VERSION``) automatically
+    changes this digest across macOS/Linux/Windows, isolating S1 caches and invalidating
+    stale certificates that were produced by an earlier optimizer revision (ISS-069).
+    """
+    global _S1_OPTIMIZER_SHA256_CACHE
+    if _S1_OPTIMIZER_SHA256_CACHE is None:
+        src = inspect.getsource(certify_s1_bound_normalized).replace("\r\n", "\n").replace("\r", "\n")
+        payload = f"{S1_OPTIMIZER_VERSION}\n{src}".encode("utf-8")
+        _S1_OPTIMIZER_SHA256_CACHE = hashlib.sha256(payload).hexdigest()
+    return _S1_OPTIMIZER_SHA256_CACHE
 from .scoring.replay import compute_ordered_replay
 from .types import (
     MAX_QUEUED_ORDERS,
@@ -163,12 +194,35 @@ class OrderHistoryEntry:
     status: OrderStatus
 
 
-class CertificationLabSession:
-    """Deterministic, temporally-gated lab session built directly on ``WorldPlugin``.
+class _NoMaxConcurrentPluginProxy:
+    """Thin proxy stripping ``max_concurrent`` caps only when ``enforce_max_concurrent=False``."""
 
-    Supports concurrency limits (``max_concurrent``), per-order setup minutes,
-    early abort completion timing, wave-turn batching, and full replacement via
-    ``lab_factory`` when an external lab service wrapper is supplied.
+    def __init__(self, inner: WorldPlugin) -> None:
+        self._inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def equipment_catalogue(self, tier_id: str) -> Mapping[str, Any]:
+        raw = self._inner.equipment_catalogue(tier_id) or {}
+        out: dict[str, Any] = {}
+        for key, val in raw.items():
+            if isinstance(val, Mapping):
+                entry = dict(val)
+                entry.pop("max_concurrent", None)
+                out[key] = entry
+            else:
+                out[key] = val
+        return out
+
+
+class CertificationLabSession:
+    """Deterministic, temporally-gated lab session backed by canonical in-memory ``LabService``.
+
+    Delegates scheduling, shared analytical-capacity pool queueing, business-calendar
+    rollovers, vessel-hold enforcement, concurrency limits, per-order setup minutes,
+    and early abort completion timing directly to ``workcell.lab_service.LabService``
+    with zero disk I/O overhead.
     """
 
     def __init__(
@@ -205,41 +259,91 @@ class CertificationLabSession:
             hours_allocated if hours_allocated is not None else spec.get("hours_allocated", 40.0)
         )
 
-        self._clock = SimulatedClock(
+        self._catalogue = dict(plugin.equipment_catalogue(tier_id))
+        resolved_setup_cult = int(
+            order_setup_minutes_cultivation
+            if order_setup_minutes_cultivation is not None
+            else spec.get("order_setup_minutes_cultivation", 0)
+        )
+        resolved_setup_assay = int(
+            order_setup_minutes_assay
+            if order_setup_minutes_assay is not None
+            else spec.get("order_setup_minutes_assay", 0)
+        )
+        self._order_setup_minutes_cultivation = resolved_setup_cult
+        self._order_setup_minutes_assay = resolved_setup_assay
+        self._enforce_max_concurrent = bool(enforce_max_concurrent)
+        self._enforce_setup_minutes = bool(enforce_setup_minutes)
+        self._wave_turns = 0
+
+        budget_cents = int(round(float(spec["budget_dollars"]) * 100))
+        request_allowance = int(spec.get("request_allowance", 200))
+        clock = SimulatedClock(
             start_iso=start_iso,
             deadline_iso=deadline_iso,
             timezone=plugin.site_timezone,
             hours_allocated=resolved_hours,
             **resolve_clock_timing(spec),
         )
-        self._calendar = BusinessCalendar(
+        calendar = BusinessCalendar(
             timezone=plugin.site_timezone,
             holidays_fn=plugin.public_holidays,
         )
-        self._catalogue = dict(plugin.equipment_catalogue(tier_id))
-        self._budget_total_cents = int(round(float(spec["budget_dollars"]) * 100))
-        self._budget_spent_cents = 0
-        self._request_allowance = int(spec.get("request_allowance", 200))
-        self._requests_used = 0
-        self._order_setup_minutes_cultivation = int(
-            order_setup_minutes_cultivation
-            if order_setup_minutes_cultivation is not None
-            else spec.get("order_setup_minutes_cultivation", 0)
+        ledger = InMemoryLabLedger(
+            budget_total_cents=budget_cents,
+            hours_allocated=resolved_hours,
+            compute_core_hours_allocated=float(spec.get("compute_core_hours", 10.0)),
+            request_allowance=request_allowance,
         )
-        self._order_setup_minutes_assay = int(
-            order_setup_minutes_assay
-            if order_setup_minutes_assay is not None
-            else spec.get("order_setup_minutes_assay", 0)
+        service_plugin: WorldPlugin = (
+            plugin
+            if self._enforce_max_concurrent
+            else _NoMaxConcurrentPluginProxy(plugin)  # type: ignore[assignment]
         )
-        self._enforce_max_concurrent = bool(enforce_max_concurrent)
-        self._enforce_setup_minutes = bool(enforce_setup_minutes)
-        self._wave_turns = 0
-        self._lab_state: dict[str, Any] = {}
-        self._replicate_counts: dict[str, int] = {}
-        self._order_counter = 0
-        self._records: dict[str, OrderRecord] = {}
-        self._results: dict[str, OrderResult] = {}
-        self._history: list[OrderHistoryEntry] = []
+        cult_types = [
+            str(key)
+            for key, raw_entry in self._catalogue.items()
+            if _is_cultivation_order(
+                str(key),
+                raw_entry if isinstance(raw_entry, Mapping) else None,
+                plugin=plugin,
+                tier_id=tier_id,
+            )
+        ]
+        self._service = LabService(
+            world_plugin=service_plugin,
+            run_seed=self._run_seed,
+            tier_id=tier_id,
+            world=world,
+            clock=clock,
+            event_queue=EventQueue(run_seed=self._run_seed),
+            hook_registry=HookRegistry(),
+            ledger=ledger,
+            lab_state={},
+            business_calendar=calendar,
+            order_setup_minutes_cultivation=resolved_setup_cult,
+            order_setup_minutes_assay=resolved_setup_assay,
+            cultivation_order_types=cult_types,
+            charge_order_setup_time=self._enforce_setup_minutes,
+            enable_assay_completion_jitter=True,
+        )
+        self._clock = self._service.clock
+        self._calendar = self._service.business_calendar
+        self._ledger = self._service.ledger
+        self._lab_state = self._service.lab_state
+        self._history_order_ids: list[str] = []
+
+    @property
+    def service(self) -> LabService:
+        return self._service
+
+    @property
+    def _request_allowance(self) -> int:
+        return int(self._ledger.request_allowance)
+
+    @property
+    def _requests_used(self) -> int:
+        return int(self._ledger.requests_used)
 
     @property
     def now_iso(self) -> str:
@@ -255,15 +359,15 @@ class CertificationLabSession:
 
     @property
     def budget_total_dollars(self) -> float:
-        return self._budget_total_cents / 100.0
+        return self._ledger.budget_total_cents / 100.0
 
     @property
     def spent_dollars(self) -> float:
-        return self._budget_spent_cents / 100.0
+        return self._ledger.budget_spent_cents / 100.0
 
     @property
     def budget_remaining_dollars(self) -> float:
-        return max(0, self._budget_total_cents - self._budget_spent_cents) / 100.0
+        return self._ledger.budget_remaining_cents / 100.0
 
     @property
     def hours_used(self) -> float:
@@ -275,15 +379,38 @@ class CertificationLabSession:
 
     @property
     def order_history(self) -> tuple[OrderHistoryEntry, ...]:
-        return tuple(self._history)
+        self._service.advance_to_now()
+        entries: list[OrderHistoryEntry] = []
+        for idx, order_id in enumerate(self._history_order_ids):
+            rec = self._service._orders[order_id]
+            eff_ready = self._service.effective_ready_at_iso(order_id)
+            entries.append(
+                OrderHistoryEntry(
+                    index=idx,
+                    order_id=rec.order_id,
+                    order_type=rec.order_type,
+                    canonical_hash=rec.canonical_hash,
+                    payload=rec.payload,
+                    placed_at_iso=rec.placed_at_iso,
+                    placed_day=rec.placed_day,
+                    ready_at_iso=eff_ready,
+                    replicate_index=rec.replicate_index,
+                    noise_seed=self._service._order_noise_seeds[order_id],
+                    cost_cents=rec.cost_cents,
+                    status=rec.status,
+                )
+            )
+        return tuple(entries)
 
     @property
     def completed_results(self) -> tuple[OrderResult, ...]:
+        self._service.advance_to_now()
         now_dt = self._clock.now
         out: list[OrderResult] = []
-        for entry in self._history:
-            if datetime.fromisoformat(entry.ready_at_iso) <= now_dt:
-                out.append(self._results[entry.order_id])
+        for order_id in self._history_order_ids:
+            res = self._service._results.get(order_id)
+            if res is not None and datetime.fromisoformat(res.ready_at_iso) <= now_dt:
+                out.append(res)
         return tuple(out)
 
     def _is_cultivation_order_type(self, order_type: str) -> bool:
@@ -302,36 +429,12 @@ class CertificationLabSession:
         return max(0, self._order_setup_minutes_assay)
 
     def charge_wave_turn(self, compute_seconds: float = 0.0) -> None:
-        """Charge one workstation interaction turn (5m) + optional foreground compute."""
+        """Charge one workstation interaction turn + request + optional foreground compute."""
         self._wave_turns += 1
         self._clock.charge_agent_turn(used_tools=True)
+        self._ledger.record_request()
         if compute_seconds > 0.0:
             self._clock.charge_foreground_compute(float(compute_seconds))
-
-    def _compute_ready_at(self, order_type: str, duration_minutes: int) -> datetime:
-        cat_entry = self._catalogue.get(order_type, {})
-        if isinstance(cat_entry, Mapping) and cat_entry.get("mode") == "human":
-            business_days = int(
-                cat_entry.get("business_days", max(1, duration_minutes // (24 * 60)))
-            )
-            return self._calendar.add_business_days(self._clock.now, business_days)
-        return self._clock.now + timedelta(minutes=int(duration_minutes))
-
-    def _active_queue_count(self) -> int:
-        now_dt = self._clock.now
-        return sum(
-            1
-            for rec in self._records.values()
-            if datetime.fromisoformat(rec.ready_at_iso) > now_dt
-        )
-
-    def _pending_counts_by_type(self) -> dict[str, int]:
-        now_dt = self._clock.now
-        counts: dict[str, int] = {}
-        for rec in self._records.values():
-            if datetime.fromisoformat(rec.ready_at_iso) > now_dt:
-                counts[rec.order_type] = counts.get(rec.order_type, 0) + 1
-        return counts
 
     def place_order(
         self,
@@ -351,180 +454,73 @@ class CertificationLabSession:
             )
         if self._clock.hours_exhausted:
             raise LabOrderRejected("hours allocation exhausted")
-        if self._requests_used >= self._request_allowance:
+        if self._ledger.requests_used >= self._ledger.request_allowance:
             raise LabOrderRejected(
-                f"request allowance ({self._request_allowance}) reached"
-            )
-        if self._active_queue_count() >= MAX_QUEUED_ORDERS:
-            raise LabOrderRejected(
-                f"queued order limit ({MAX_QUEUED_ORDERS}) reached"
+                f"request allowance ({self._ledger.request_allowance}) reached"
             )
 
-        pending_counts = self._pending_counts_by_type()
-        cat_entry = self._catalogue.get(req.order_type)
-        if (
-            self._enforce_max_concurrent
-            and isinstance(cat_entry, Mapping)
-            and cat_entry.get("max_concurrent") is not None
-        ):
-            max_conc = int(cat_entry["max_concurrent"])
-            if pending_counts.get(req.order_type, 0) >= max_conc:
-                raise LabOrderRejected(
-                    f"concurrent order limit reached for {req.order_type!r} ({max_conc} active)"
-                )
+        try:
+            record = self._service.place_order(req)
+        except LabServiceError as exc:
+            msg = exc.message
+            if msg.startswith("Concurrent order limit"):
+                msg = "c" + msg[1:]
+            raise LabOrderRejected(msg) from exc
 
-        validation_state = {
-            **self._lab_state,
-            "pending_order_counts": pending_counts,
-        }
-        ok, err, cost_cents, duration_minutes = self._plugin.validate_order(
-            self._world,
-            req,
-            validation_state,
-            self._clock.now_iso,
-        )
-        if not ok:
-            raise LabOrderRejected(err or "order rejected by equipment validation")
-        if cost_cents < 0:
-            raise LabOrderRejected("negative order cost is invalid")
-        if self._budget_spent_cents + cost_cents > self._budget_total_cents:
-            rem = (self._budget_total_cents - self._budget_spent_cents) / 100.0
-            cost_d = cost_cents / 100.0
-            raise LabOrderRejected(
-                f"order cost ${cost_d:,.2f} exceeds remaining budget ${rem:,.2f}"
-            )
-
-        self._budget_spent_cents += cost_cents
-        self._requests_used += 1
         if charge_turn_per_order:
             self._clock.charge_agent_turn(used_tools=True)
-        if self._enforce_setup_minutes:
-            setup_minutes = self.setup_minutes_for_order_type(req.order_type)
-            if setup_minutes > 0:
-                self._clock.advance_shift_action(setup_minutes, allow_cross_shift=False)
+            self._ledger.record_request()
 
-        placed_at_iso = self._clock.now_iso
-        placed_day = self._clock.sim_day
-        ready_dt = self._compute_ready_at(req.order_type, duration_minutes)
-        ready_at_iso = ready_dt.isoformat()
-
-        content_obj = {"order_type": req.order_type, "payload": dict(req.payload)}
-        c_hash = canonical_sha256(content_obj)
-        rep_key = f"{c_hash}@{placed_day}"
-        rep_idx = self._replicate_counts.get(rep_key, 0) + 1
-        self._replicate_counts[rep_key] = rep_idx
-
-        noise_seed = derive_lab_noise_seed(
-            run_seed=self._run_seed,
-            order_content=content_obj,
-            replicate_index=rep_idx,
-            sim_day=placed_day,
-        )
-
-        self._order_counter += 1
-        order_id = f"ORD-{self._order_counter:04d}"
-        self._lab_state["_current_order_id"] = order_id
-        try:
-            succeeded, data, failure_reason = self._plugin.simulate_order(
-                self._world,
-                req,
-                noise_seed,
-                self._lab_state,
-                placed_at_iso,
-                ready_at_iso,
-            )
-        finally:
-            self._lab_state.pop("_current_order_id", None)
-
-        # Match LabService: early-aborted cultivation orders free up at failure_time_h.
-        actual_ready_iso = ready_at_iso
-        if (
-            not succeeded
-            and self._is_cultivation_order_type(req.order_type)
-            and isinstance(data, Mapping)
-            and "failure_time_h" in data
-        ):
-            fail_min = max(1, round(float(data["failure_time_h"]) * 60))
-            fail_dt = self._clock.now + timedelta(minutes=fail_min)
-            if fail_dt < ready_dt:
-                actual_ready_iso = fail_dt.isoformat()
-
-        status = OrderStatus.COMPLETED if succeeded else OrderStatus.FAILED
-        record = OrderRecord(
-            order_id=order_id,
-            order_type=req.order_type,
-            payload=dict(req.payload),
-            canonical_hash=c_hash,
-            replicate_index=rep_idx,
-            placed_at_iso=placed_at_iso,
-            placed_day=placed_day,
-            ready_at_iso=actual_ready_iso,
-            cost_cents=cost_cents,
-            status=status,
-            failure_reason=failure_reason,
-        )
-        result = OrderResult(
-            order_id=order_id,
-            status=status,
-            ready_at_iso=actual_ready_iso,
-            data=dict(data) if isinstance(data, Mapping) else {},
-            error=failure_reason,
-        )
-        self._records[order_id] = record
-        self._results[order_id] = result
-        self._history.append(
-            OrderHistoryEntry(
-                index=len(self._history),
-                order_id=order_id,
-                order_type=req.order_type,
-                canonical_hash=c_hash,
-                payload=dict(req.payload),
-                placed_at_iso=placed_at_iso,
-                placed_day=placed_day,
-                ready_at_iso=actual_ready_iso,
-                replicate_index=rep_idx,
-                noise_seed=noise_seed,
-                cost_cents=cost_cents,
-                status=status,
-            )
-        )
+        if req.idempotency_key is None or record.order_id not in self._history_order_ids:
+            self._history_order_ids.append(record.order_id)
         return record
 
     def wait_until(self, target_iso: str) -> str:
         self._clock.jump_to(target_iso)
+        self._service.advance_to_now()
         return self._clock.now_iso
 
     def end_shift(self) -> str:
         self._clock.end_shift()
+        self._service.advance_to_now()
         return self._clock.now_iso
 
     def get_result(self, order_id: str) -> OrderResult:
-        if order_id not in self._records:
+        self._service.advance_to_now()
+        if order_id not in self._service._orders:
             raise LabOrderRejected(f"unknown order_id {order_id!r}")
-        rec = self._records[order_id]
-        if self._clock.now < datetime.fromisoformat(rec.ready_at_iso):
+        eff_ready_iso = self._service.effective_ready_at_iso(order_id)
+        if self._clock.now < datetime.fromisoformat(eff_ready_iso):
             raise TemporalGateError(
-                f"order {order_id} is not ready until {rec.ready_at_iso} "
+                f"order {order_id} is not ready until {eff_ready_iso} "
                 f"(current time {self._clock.now_iso})"
             )
-        return self._results[order_id]
+        return self._service._results[order_id]
 
     def wait_for_order(self, order_id: str) -> OrderResult:
-        if order_id not in self._records:
+        if order_id not in self._service._orders:
             raise LabOrderRejected(f"unknown order_id {order_id!r}")
-        rec = self._records[order_id]
-        ready_dt = datetime.fromisoformat(rec.ready_at_iso)
+        eff_ready_iso = self._service.effective_ready_at_iso(order_id)
+        ready_dt = datetime.fromisoformat(eff_ready_iso)
         if ready_dt > self._clock.now:
-            self._clock.jump_to(rec.ready_at_iso)
+            self._clock.jump_to(eff_ready_iso)
+        self._service.advance_to_now()
         return self.get_result(order_id)
 
     def wait_for_orders(self, order_ids: Sequence[str]) -> list[OrderResult]:
         """Wait until all ``order_ids`` are ready, then return their results."""
         if not order_ids:
             return []
-        max_dt = max(datetime.fromisoformat(self._records[oid].ready_at_iso) for oid in order_ids)
+        for oid in order_ids:
+            if oid not in self._service._orders:
+                raise LabOrderRejected(f"unknown order_id {oid!r}")
+        max_dt = max(
+            datetime.fromisoformat(self._service.effective_ready_at_iso(oid))
+            for oid in order_ids
+        )
         if max_dt > self._clock.now:
             self._clock.jump_to(max_dt.isoformat())
+        self._service.advance_to_now()
         return [self.get_result(oid) for oid in order_ids]
 
     def place_and_wait(
@@ -556,16 +552,302 @@ def _coerce_plan(plan: ProductionPlan | Mapping[str, Any]) -> ProductionPlan:
     return ProductionPlan(payload=dict(plan))
 
 
+def _is_frozen_world(world: Any) -> bool:
+    """Return True when ``world`` is an immutable frozen dataclass (safe to share without deepcopy)."""
+    if not is_dataclass(world):
+        return False
+    params = getattr(world, "__dataclass_params__", None)
+    return bool(getattr(params, "frozen", False))
+
+
+_INNER_THREADS_PIN_LOCK = threading.Lock()
+_INNER_THREADS_PIN_DEPTH = 0
+_INNER_THREADS_PIN_SAVED: str | None = None
+
+
+@contextlib.contextmanager
+def _pin_solver_inner_threads(limit: int = 1) -> Iterator[None]:
+    """Thread-safe refcounted guard pinning ``ORGANON_SOLVER_INNER_THREADS`` during outer-parallel phases."""
+    global _INNER_THREADS_PIN_DEPTH, _INNER_THREADS_PIN_SAVED
+    pin_val = str(max(1, int(limit)))
+    with _INNER_THREADS_PIN_LOCK:
+        if _INNER_THREADS_PIN_DEPTH == 0:
+            _INNER_THREADS_PIN_SAVED = os.environ.get("ORGANON_SOLVER_INNER_THREADS")
+            os.environ["ORGANON_SOLVER_INNER_THREADS"] = pin_val
+        _INNER_THREADS_PIN_DEPTH += 1
+    try:
+        yield
+    finally:
+        with _INNER_THREADS_PIN_LOCK:
+            _INNER_THREADS_PIN_DEPTH -= 1
+            if _INNER_THREADS_PIN_DEPTH == 0:
+                if _INNER_THREADS_PIN_SAVED is None:
+                    os.environ.pop("ORGANON_SOLVER_INNER_THREADS", None)
+                else:
+                    os.environ["ORGANON_SOLVER_INNER_THREADS"] = _INNER_THREADS_PIN_SAVED
+                _INNER_THREADS_PIN_SAVED = None
+
+
+def _callable_kwarg_support(fn: Callable[..., Any]) -> tuple[bool, str | None]:
+    """Inspect optional ``n_threads`` and ``need_metrics``/``return_metrics`` kwargs on a batch hook."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False, None
+    supports_n_threads = "n_threads" in params
+    if "need_metrics" in params:
+        metrics_kw: str | None = "need_metrics"
+    elif "return_metrics" in params:
+        metrics_kw = "return_metrics"
+    else:
+        metrics_kw = None
+    return supports_n_threads, metrics_kw
+
+
+def _invoke_batched_outcomes(
+    batch_fn: Callable[..., Sequence[BatchOutcome]],
+    world: Any,
+    tier_id: str,
+    plan: ProductionPlan,
+    seeds: Sequence[int],
+    *,
+    n_threads: int | None = None,
+    need_metrics: bool = True,
+    supports_n_threads: bool | None = None,
+    metrics_kw: str | None = None,
+) -> tuple[BatchOutcome, ...]:
+    seeds_tuple = tuple(int(s) for s in seeds)
+    if not seeds_tuple:
+        return ()
+    if supports_n_threads is None:
+        supports_n_threads, metrics_kw = _callable_kwarg_support(batch_fn)
+    kwargs: dict[str, Any] = {}
+    if supports_n_threads and n_threads is not None:
+        kwargs["n_threads"] = max(1, int(n_threads))
+    if metrics_kw is not None:
+        kwargs[metrics_kw] = bool(need_metrics)
+    outcomes = tuple(batch_fn(world, tier_id, plan, seeds_tuple, **kwargs))
+    if len(outcomes) != len(seeds_tuple):
+        raise CertificateError(
+            f"evaluate_production_batches returned {len(outcomes)} outcomes for {len(seeds_tuple)} seeds"
+        )
+    return outcomes
+
+
 def _evaluate_batches(
     plugin: WorldPlugin,
     world: Any,
     tier_id: str,
     plan: ProductionPlan,
     seeds: Sequence[int],
+    *,
+    n_threads: int | None = None,
+    need_metrics: bool = True,
 ) -> tuple[BatchOutcome, ...]:
+    seeds_tuple = tuple(int(s) for s in seeds)
+    if not seeds_tuple:
+        return ()
+    batch_fn = getattr(plugin, "evaluate_production_batches", None)
+    if callable(batch_fn):
+        return _invoke_batched_outcomes(
+            batch_fn,
+            world,
+            tier_id,
+            plan,
+            seeds_tuple,
+            n_threads=n_threads,
+            need_metrics=need_metrics,
+        )
     return tuple(
-        plugin.evaluate_production_batch(world, tier_id, plan, int(s))
-        for s in seeds
+        plugin.evaluate_production_batch(world, tier_id, plan, s)
+        for s in seeds_tuple
+    )
+
+
+class _PrecomputedBatchPluginProxy:
+    """Zero-math-change proxy serving precomputed batched ``BatchOutcome`` rows to frozen ``workcell.scoring.decision``."""
+
+    def __init__(
+        self,
+        inner: WorldPlugin,
+        *,
+        tier_id: str,
+        plan: ProductionPlan,
+        eval_seeds: Sequence[int],
+        outcomes: Sequence[BatchOutcome],
+    ) -> None:
+        self._inner = inner
+        self._tier_id = str(tier_id)
+        self._plan_obj = plan
+        self._plan_payload = plan.payload
+        self._plan_hash: str | None = None
+        self._outcomes_by_seed: dict[int, BatchOutcome] = {
+            int(s): out for s, out in zip(eval_seeds, outcomes)
+        }
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def _matches_plan(self, tier_id: str, plan: ProductionPlan | Mapping[str, Any]) -> bool:
+        if str(tier_id) != self._tier_id:
+            return False
+        if plan is self._plan_obj:
+            return True
+        if isinstance(plan, ProductionPlan) and plan.payload is self._plan_payload:
+            return True
+        if self._plan_hash is None:
+            self._plan_hash = canonical_sha256(self._plan_payload)
+        payload = plan.payload if isinstance(plan, ProductionPlan) else plan
+        return canonical_sha256(payload) == self._plan_hash
+
+    def evaluate_production_batch(
+        self,
+        world: Any,
+        tier_id: str,
+        plan: ProductionPlan | Mapping[str, Any],
+        batch_seed: int,
+    ) -> BatchOutcome:
+        if self._matches_plan(tier_id, plan):
+            hit = self._outcomes_by_seed.get(int(batch_seed))
+            if hit is not None:
+                return hit
+        plan_obj = _coerce_plan(plan)
+        return self._inner.evaluate_production_batch(world, tier_id, plan_obj, int(batch_seed))
+
+
+def _evaluate_decision_score_batched(
+    plugin: WorldPlugin,
+    world: Any,
+    tier_id: str,
+    plan: ProductionPlan | Mapping[str, Any] | None,
+    *,
+    lab_spent_dollars: float = 0.0,
+    eval_seeds: Sequence[int] | None = None,
+    v_standard: float | None = None,
+    v_optimum: float | None = None,
+    defaulted_to_sop: bool = False,
+    allow_nonpositive_gap: bool = True,
+    bootstrap_reps: int = 0,
+    optimum_plan: ProductionPlan | Mapping[str, Any] | None = None,
+    n_threads: int | None = None,
+    **kwargs: Any,
+) -> CampaignScore:
+    """Run frozen ``evaluate_decision_score`` with vectorized ``evaluate_production_batches`` precomputation when available."""
+    batch_fn = getattr(plugin, "evaluate_production_batches", None)
+    if not callable(batch_fn):
+        return evaluate_decision_score(
+            world_plugin=plugin,
+            world=world,
+            tier_id=tier_id,
+            plan=None if defaulted_to_sop else plan,
+            optimum_plan=optimum_plan,
+            lab_spent_dollars=lab_spent_dollars,
+            batch_seeds=eval_seeds,
+            v_standard=v_standard,
+            v_optimum=v_optimum,
+            defaulted_to_sop=defaulted_to_sop,
+            allow_nonpositive_gap=allow_nonpositive_gap,
+            bootstrap_reps=bootstrap_reps,
+            **kwargs,
+        )
+
+    spent = float(lab_spent_dollars)
+    if spent < 0.0 or not math.isfinite(spent):
+        raise ValueError("lab_spent_dollars must be finite and non-negative")
+
+    if eval_seeds is None:
+        base_seed = int(getattr(world, "seed", 100_000))
+        seeds_tuple = derive_production_seeds(abs(base_seed) + 100_000, DEFAULT_PRODUCTION_SEEDS_K)
+    else:
+        seeds_tuple = tuple(int(s) for s in eval_seeds)
+        if not seeds_tuple:
+            raise ValueError("batch_seeds must be non-empty")
+
+    supports_nt, metrics_kw = _callable_kwarg_support(batch_fn)
+    is_default = (plan is None) or bool(defaulted_to_sop)
+    tier_cfg = plugin.tier_spec(tier_id)
+    has_standard_sop = bool(tier_cfg.get("has_standard_sop", True))
+
+    call_kwargs = dict(kwargs)
+    std_out = call_kwargs.pop("standard_outcomes", None)
+    opt_out = call_kwargs.pop("optimum_outcomes", None)
+    std_batch_vals = call_kwargs.get("standard_batch_values")
+
+    if (
+        std_out is None
+        and std_batch_vals is None
+        and has_standard_sop
+        and (v_standard is None or is_default)
+    ):
+        std_plan = plugin.standard_recipe(world, tier_id)
+        std_out = _invoke_batched_outcomes(
+            batch_fn,
+            world,
+            tier_id,
+            std_plan,
+            seeds_tuple,
+            n_threads=n_threads,
+            need_metrics=False,
+            supports_n_threads=supports_nt,
+            metrics_kw=metrics_kw,
+        )
+
+    if opt_out is None and v_optimum is None and optimum_plan is not None:
+        opt_obj = _coerce_plan(optimum_plan)
+        opt_out = _invoke_batched_outcomes(
+            batch_fn,
+            world,
+            tier_id,
+            opt_obj,
+            seeds_tuple,
+            n_threads=n_threads,
+            need_metrics=False,
+            supports_n_threads=supports_nt,
+            metrics_kw=metrics_kw,
+        )
+
+    scorer_plugin: WorldPlugin = plugin
+    plan_arg: ProductionPlan | Mapping[str, Any] | None = None if defaulted_to_sop else plan
+    if not is_default and plan_arg is not None:
+        plan_obj = _coerce_plan(plan_arg)
+        ok, _ = plugin.validate_plan(world, tier_id, plan_obj.payload)
+        if ok:
+            plan_out = _invoke_batched_outcomes(
+                batch_fn,
+                world,
+                tier_id,
+                plan_obj,
+                seeds_tuple,
+                n_threads=n_threads,
+                need_metrics=False,
+                supports_n_threads=supports_nt,
+                metrics_kw=metrics_kw,
+            )
+            scorer_plugin = _PrecomputedBatchPluginProxy(  # type: ignore[assignment]
+                plugin,
+                tier_id=tier_id,
+                plan=plan_obj,
+                eval_seeds=seeds_tuple,
+                outcomes=plan_out,
+            )
+            plan_arg = plan_obj
+
+    return evaluate_decision_score(
+        world_plugin=scorer_plugin,
+        world=world,
+        tier_id=tier_id,
+        plan=plan_arg,
+        optimum_plan=optimum_plan,
+        lab_spent_dollars=lab_spent_dollars,
+        batch_seeds=seeds_tuple,
+        standard_outcomes=std_out,
+        optimum_outcomes=opt_out,
+        v_standard=v_standard,
+        v_optimum=v_optimum,
+        defaulted_to_sop=defaulted_to_sop,
+        allow_nonpositive_gap=allow_nonpositive_gap,
+        bootstrap_reps=bootstrap_reps,
+        **call_kwargs,
     )
 
 
@@ -713,20 +995,22 @@ def _call_decision_scorer(
     v_optimum: float,
     eval_seeds: Sequence[int],
     defaulted_to_sop: bool = False,
+    n_threads: int | None = None,
 ) -> CampaignScore:
     if score_decision_fn is None:
-        return evaluate_decision_score(
-            world_plugin=plugin,
-            world=world,
-            tier_id=tier_id,
-            plan=None if defaulted_to_sop else plan,
+        return _evaluate_decision_score_batched(
+            plugin,
+            world,
+            tier_id,
+            plan,
             lab_spent_dollars=lab_spent_dollars,
-            batch_seeds=eval_seeds,
+            eval_seeds=eval_seeds,
             v_standard=v_standard,
             v_optimum=v_optimum,
             defaulted_to_sop=defaulted_to_sop,
             allow_nonpositive_gap=True,
             bootstrap_reps=0,
+            n_threads=n_threads,
         )
     res = score_decision_fn(
         plugin,
@@ -781,6 +1065,78 @@ def _call_prediction_scorer(
         missing_script=missing_script,
         marginal_quantiles=marginal_quantiles,
     )
+
+
+def _condition_sub_stratum(cond: Any) -> str:
+    """Extract normalized ``sub_stratum`` label from a ConditionSpec or parameter mapping."""
+    val = getattr(cond, "sub_stratum", None)
+    if val is None and isinstance(getattr(cond, "parameters", None), Mapping):
+        val = cond.parameters.get("sub_stratum")
+    return str(val or "").strip().lower()
+
+
+class _BoundarySubsetPluginProxy:
+    """Expose only ``near_release_boundary`` cases from ``sealed_conditions`` for canonical scoring."""
+
+    def __init__(self, inner: WorldPlugin, cases: Sequence[Any]) -> None:
+        self._inner = inner
+        self._cases = tuple(cases)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def sealed_conditions(self, world: Any, tier_id: str) -> tuple[Any, ...]:
+        _ = world, tier_id
+        return self._cases
+
+
+def compute_boundary_p(
+    plugin: WorldPlugin,
+    world: Any,
+    tier_id: str,
+    predict_fn: PredictorFn | None,
+    *,
+    realizations_per_case: int,
+    seed: int,
+    marginal_quantiles: Mapping[str, tuple[float, float, float, float, float]] | None = None,
+) -> tuple[float | None, int]:
+    """Compute prediction score ``P`` restricted to ``near_release_boundary`` cases when present."""
+    sealed_fn = getattr(plugin, "sealed_conditions", None)
+    if not callable(sealed_fn):
+        return None, 0
+    try:
+        all_cases = tuple(sealed_fn(world, tier_id))
+    except Exception:
+        return None, 0
+    boundary_cases = tuple(
+        c for c in all_cases if _condition_sub_stratum(c) == "near_release_boundary"
+    )
+    n_boundary = len(boundary_cases)
+    if n_boundary == 0:
+        return None, 0
+    if predict_fn is None:
+        return -100.0, n_boundary
+    if not callable(getattr(plugin, "true_condition_realizations", None)):
+        return None, n_boundary
+    proxy: WorldPlugin = _BoundarySubsetPluginProxy(plugin, boundary_cases)  # type: ignore[assignment]
+    try:
+        nn_map = _resolve_target_non_negative_map(plugin, tier_id)
+        all_nn = all(nn_map.values())
+        checked_predict = _wrap_predictor_for_per_target_non_negativity(predict_fn, nn_map)
+        b_res = score_predictions_callable(
+            predict_fn=checked_predict,
+            world_plugin=proxy,
+            world=world,
+            tier_id=tier_id,
+            k_realizations=realizations_per_case,
+            seed=seed,
+            bootstrap_reps=0,
+            marginal_quantiles=marginal_quantiles,
+            require_non_negative=all_nn,
+        )
+        return float(b_res.p_score), n_boundary
+    except ValueError:
+        return None, n_boundary
 
 
 # ---------------------------------------------------------------------------
@@ -997,6 +1353,8 @@ class S1BoundResult:
     has_standard_sop: bool = True
     vstar_interlock_rate: float = 0.0
     vstar_rejection_prob: float = 0.0
+    optimum_outcomes: tuple[BatchOutcome, ...] = field(default=(), repr=False, compare=False)
+    standard_outcomes: tuple[BatchOutcome, ...] = field(default=(), repr=False, compare=False)
 
 
 def certify_s1_bound_normalized(
@@ -1021,14 +1379,18 @@ def certify_s1_bound_normalized(
     has_standard_sop: bool | None = None,
     known_plans: Sequence[ProductionPlan | Mapping[str, Any]] | None = None,
     max_workers: int = 1,
+    n_sharp_polish_seeds: int | None = None,
+    sharp_polish: bool = True,
 ) -> S1BoundResult:
-    """Certify clairvoyant bound ``V*`` with dual optimizers strictly in normalized ``[0, 1]^d``.
+    """Certify best-known reference optimum ``V*`` with dual optimizers strictly in normalized ``[0, 1]^d``.
 
-    During search, uses ``plugin.evaluate_production_batch_expected(...)`` when
-    available (falling back cleanly to ``plugin.evaluate_production_batch``),
-    then evaluates top candidate basins from both optimizers plus SOP and
-    ``known_plans`` on the exact discrete ``K`` CRN seeds (``base = 100_000``).
-    Supports ``has_standard_sop=False`` (``V0 = 0.0``) cleanly.
+    During global search, uses ``plugin.evaluate_production_batch_expected(...)`` when
+    available (falling back cleanly to ``plugin.evaluate_production_batch``). When a
+    smooth proxy is active, runs a bounded sharp-objective (``need_metrics=False``,
+    true ``evaluate_production_batches``) multi-basin screen + Powell polish on a
+    larger batch subsample (e.g., 128 Gold / 32 fast) before evaluating top candidate
+    basins from both optimizers plus SOP and ``known_plans`` on the exact discrete ``K``
+    CRN seeds (``base = 100_000``). Supports ``has_standard_sop=False`` (``V0 = 0.0``).
     """
     space = tuple(search_space) if search_space is not None else infer_plan_search_space(plugin, world, tier_id)
     dim = len(space)
@@ -1089,10 +1451,11 @@ def certify_s1_bound_normalized(
                 std_ok = False
 
     workers = max(1, int(max_workers))
+    frozen_world = _is_frozen_world(world)
     tls = threading.local()
 
     def _local_world() -> Any:
-        if workers <= 1:
+        if workers <= 1 or frozen_world:
             return world
         lw = getattr(tls, "world", None)
         if lw is None:
@@ -1100,10 +1463,50 @@ def certify_s1_bound_normalized(
             tls.world = lw
         return lw
 
-    def _eval_batch_outcomes(plan: ProductionPlan, seeds_to_use: Sequence[int]) -> tuple[BatchOutcome, ...]:
-        if workers <= 1 or len(seeds_to_use) < 8:
-            return _evaluate_batches(plugin, world, tier_id, plan, seeds_to_use)
-        with ThreadPoolExecutor(max_workers=workers) as ex:
+    batch_hook = getattr(plugin, "evaluate_production_batches", None)
+    has_batched_eval = callable(batch_hook)
+    exp_supports_n_threads, _ = (
+        _callable_kwarg_support(exp_hook)
+        if (has_smooth_expected and callable(exp_hook))
+        else (False, None)
+    )
+    batch_supports_n_threads, batch_metrics_kw = (
+        _callable_kwarg_support(batch_hook) if has_batched_eval else (False, None)
+    )
+
+    def _eval_batch_outcomes(
+        plan: ProductionPlan,
+        seeds_to_use: Sequence[int],
+        *,
+        world_arg: Any | None = None,
+        n_threads: int | None = None,
+        need_metrics: bool = True,
+    ) -> tuple[BatchOutcome, ...]:
+        resolved_world = world if world_arg is None else world_arg
+        resolved_threads = workers if n_threads is None else max(1, int(n_threads))
+        if has_batched_eval and callable(batch_hook):
+            return _invoke_batched_outcomes(
+                batch_hook,
+                resolved_world,
+                tier_id,
+                plan,
+                seeds_to_use,
+                n_threads=resolved_threads,
+                need_metrics=need_metrics,
+                supports_n_threads=batch_supports_n_threads,
+                metrics_kw=batch_metrics_kw,
+            )
+        if resolved_threads <= 1 or len(seeds_to_use) < 8:
+            return _evaluate_batches(
+                plugin,
+                resolved_world,
+                tier_id,
+                plan,
+                seeds_to_use,
+                n_threads=resolved_threads,
+                need_metrics=need_metrics,
+            )
+        with ThreadPoolExecutor(max_workers=resolved_threads) as ex:
             return tuple(
                 ex.map(
                     lambda s: plugin.evaluate_production_batch(_local_world(), tier_id, plan, int(s)),
@@ -1112,7 +1515,13 @@ def certify_s1_bound_normalized(
             )
 
     if resolved_has_sop:
-        std_outcomes = _eval_batch_outcomes(std_plan, eval_seeds)
+        assert std_plan is not None
+        std_outcomes = _eval_batch_outcomes(
+            std_plan,
+            eval_seeds,
+            n_threads=workers,
+            need_metrics=True,
+        )
         std_vals = np.array([o.batch_value_dollars for o in std_outcomes], dtype=float)
         std_mean_batch = float(np.mean(std_vals))
         v_standard = float(n_batches * std_mean_batch)
@@ -1124,20 +1533,35 @@ def certify_s1_bound_normalized(
         ]
         std_intact_mean = float(np.mean(intact_vals)) if intact_vals else None
     else:
+        std_outcomes = ()
         std_vals = np.zeros(len(eval_seeds), dtype=float)
         std_mean_batch = 0.0
         v_standard = 0.0
         std_rejection_prob = 0.0
         std_intact_mean = None
 
-    def _mean_campaign_search(plan: ProductionPlan, seeds_to_use: Sequence[int]) -> float:
+    def _mean_campaign_search(
+        plan: ProductionPlan,
+        seeds_to_use: Sequence[int],
+        *,
+        inner_threads: int = 1,
+    ) -> float:
         lw = _local_world()
         ok, _ = plugin.validate_plan(lw, tier_id, plan.payload)
         if not ok:
             return -1e18
-        if callable(exp_hook):
+        if has_smooth_expected and callable(exp_hook):
             try:
-                expected_mean = exp_hook(lw, tier_id, plan, seeds_to_use)
+                if exp_supports_n_threads:
+                    expected_mean = exp_hook(
+                        lw,
+                        tier_id,
+                        plan,
+                        seeds_to_use,
+                        n_threads=max(1, int(inner_threads)),
+                    )
+                else:
+                    expected_mean = exp_hook(lw, tier_id, plan, seeds_to_use)
                 if isinstance(expected_mean, (int, float)) and not isinstance(expected_mean, bool):
                     return float(n_batches * float(expected_mean))
                 if isinstance(expected_mean, BatchOutcome):
@@ -1153,17 +1577,78 @@ def certify_s1_bound_normalized(
                         else float(out)
                     )
                 return float(n_batches * np.mean(vals_exp))
+        if has_batched_eval and callable(batch_hook):
+            outs = _invoke_batched_outcomes(
+                batch_hook,
+                lw,
+                tier_id,
+                plan,
+                seeds_to_use,
+                n_threads=max(1, int(inner_threads)),
+                need_metrics=False,
+                supports_n_threads=batch_supports_n_threads,
+                metrics_kw=batch_metrics_kw,
+            )
+            return float(n_batches * np.mean([o.batch_value_dollars for o in outs]))
         outs = [plugin.evaluate_production_batch(lw, tier_id, plan, int(s)) for s in seeds_to_use]
         return float(n_batches * np.mean([o.batch_value_dollars for o in outs]))
 
-    def _neg_unit_search(u_vec: np.ndarray) -> float:
-        u_arr = np.asarray(u_vec, dtype=float)
-        u_clip = np.clip(u_arr, 0.0, 1.0)
-        penalty = float(np.sum((u_arr - u_clip) ** 2)) * 1e6
-        plan = _unit_to_plan(u_clip, space)
-        return -_mean_campaign_search(plan, search_seeds) + penalty
+    def _mean_campaign_sharp(
+        plan: ProductionPlan,
+        seeds_to_use: Sequence[int],
+        *,
+        inner_threads: int = 1,
+    ) -> float:
+        lw = _local_world()
+        ok, _ = plugin.validate_plan(lw, tier_id, plan.payload)
+        if not ok:
+            return -1e18
+        if has_batched_eval and callable(batch_hook):
+            outs = _invoke_batched_outcomes(
+                batch_hook,
+                lw,
+                tier_id,
+                plan,
+                seeds_to_use,
+                n_threads=max(1, int(inner_threads)),
+                need_metrics=False,
+                supports_n_threads=batch_supports_n_threads,
+                metrics_kw=batch_metrics_kw,
+            )
+            return float(n_batches * np.mean([o.batch_value_dollars for o in outs]))
+        outs = [plugin.evaluate_production_batch(lw, tier_id, plan, int(s)) for s in seeds_to_use]
+        return float(n_batches * np.mean([o.batch_value_dollars for o in outs]))
+
+    def _make_neg_unit_obj(
+        seeds_to_use: Sequence[int],
+        *,
+        inner_threads: int,
+        use_sharp: bool = False,
+    ) -> Callable[[np.ndarray], float]:
+        eval_fn = _mean_campaign_sharp if use_sharp else _mean_campaign_search
+
+        def _obj(u_vec: np.ndarray) -> float:
+            u_arr = np.asarray(u_vec, dtype=float)
+            u_clip = np.clip(u_arr, 0.0, 1.0)
+            penalty = float(np.sum((u_arr - u_clip) ** 2)) * 1e6
+            plan = _unit_to_plan(u_clip, space)
+            return -eval_fn(plan, seeds_to_use, inner_threads=inner_threads) + penalty
+
+        return _obj
+
+    _neg_unit_search_parallel = _make_neg_unit_obj(search_seeds, inner_threads=1)
+    _neg_unit_search_single = _make_neg_unit_obj(search_seeds, inner_threads=workers)
+    search_supports_inner_threads = exp_supports_n_threads or (
+        not has_smooth_expected and batch_supports_n_threads
+    )
 
     polish_fev = int(local_maxfev) if local_maxfev is not None else max(700, 80 * max(1, dim))
+    use_progressive_sharp = bool(has_smooth_expected and sharp_polish and dim >= 1 and len(eval_seeds) > 0)
+    smooth_polish_fev = (
+        min(polish_fev, max(160, 18 * dim))
+        if (use_progressive_sharp and local_maxfev is None)
+        else polish_fev
+    )
 
     def _run_tracked_minimize(
         obj_fn: Callable[[np.ndarray], float],
@@ -1176,8 +1661,16 @@ def certify_s1_bound_normalized(
     ) -> tuple[float, np.ndarray]:
         x0 = np.clip(np.asarray(start_u, dtype=float), 0.0, 1.0)
         best_state = [float(obj_fn(x0)), x0.copy()]
+        fev_count = [1]
+        hard_limit = max(1, int(max_fev) + max(32, 4 * dim))
+
+        class _BudgetStop(Exception):
+            pass
 
         def _tracked(u_vec: np.ndarray) -> float:
+            if fev_count[0] >= hard_limit:
+                raise _BudgetStop()
+            fev_count[0] += 1
             val = float(obj_fn(u_vec))
             if val < best_state[0]:
                 u_arr = np.asarray(u_vec, dtype=float)
@@ -1185,11 +1678,13 @@ def certify_s1_bound_normalized(
                     best_state[0] = val
                     best_state[1] = u_arr.copy()
                 else:
-                    u_c = np.clip(u_arr, 0.0, 1.0)
-                    v_c = float(obj_fn(u_c))
-                    if v_c < best_state[0]:
-                        best_state[0] = v_c
-                        best_state[1] = u_c.copy()
+                    if fev_count[0] < hard_limit:
+                        fev_count[0] += 1
+                        u_c = np.clip(u_arr, 0.0, 1.0)
+                        v_c = float(obj_fn(u_c))
+                        if v_c < best_state[0]:
+                            best_state[0] = v_c
+                            best_state[1] = u_c.copy()
             return val
 
         if method == "L-BFGS-B":
@@ -1198,202 +1693,758 @@ def certify_s1_bound_normalized(
             opts = {"maxfev": max_fev, "fatol": ftol, "xatol": xtol}
         else:
             opts = {"maxfev": max_fev, "ftol": ftol, "xtol": xtol}
-        res = minimize(
-            _tracked,
-            x0=x0,
-            method=method,
-            bounds=unit_bounds if method == "L-BFGS-B" else None,
-            options=opts,
-        )
-        u_res = np.clip(np.asarray(res.x, dtype=float), 0.0, 1.0)
-        v_res = float(obj_fn(u_res))
-        if best_state[0] < v_res:
-            return float(best_state[0]), best_state[1]
-        return v_res, u_res
-
-    def _polish_unit_basin(start_u: np.ndarray, method: str) -> tuple[float, np.ndarray]:
-        return _run_tracked_minimize(_neg_unit_search, start_u, method, polish_fev)
-
-    # Optimizer A: Differential Evolution in [0, 1]^d + local normalized polish
-    if workers > 1:
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            de_res = differential_evolution(
-                _neg_unit_search,
-                bounds=unit_bounds,
-                seed=int(seed),
-                maxiter=de_maxiter,
-                popsize=de_popsize,
-                tol=1e-4,
-                polish=False,
-                updating="deferred",
-                workers=lambda fn, it: list(ex.map(fn, it)),
+        try:
+            res = minimize(
+                _tracked,
+                x0=x0,
+                method=method,
+                bounds=unit_bounds if method == "L-BFGS-B" else None,
+                options=opts,
             )
-    else:
-        de_res = differential_evolution(
-            _neg_unit_search,
-            bounds=unit_bounds,
-            seed=int(seed),
-            maxiter=de_maxiter,
-            popsize=de_popsize,
-            tol=1e-4,
-            polish=False,
-        )
-    de_u_raw = np.clip(np.asarray(de_res.x, dtype=float), 0.0, 1.0)
-    a_candidates_u: list[np.ndarray] = [de_u_raw]
-    if dim >= 8:
-        de_starts: list[np.ndarray] = [de_u_raw]
-        pop_arr = getattr(de_res, "population", None)
-        pop_eng = getattr(de_res, "population_energies", None)
-        max_de_polishes = min(4, max(1, int(n_local_polishes)))
-        if pop_arr is not None and pop_eng is not None and max_de_polishes > 1:
-            for idx in np.argsort(np.asarray(pop_eng, dtype=float)):
-                pt = np.clip(np.asarray(pop_arr[int(idx)], dtype=float), 0.0, 1.0)
-                if all(float(np.linalg.norm(pt - prev)) >= 0.20 for prev in de_starts):
-                    de_starts.append(pt)
-                    if len(de_starts) >= max_de_polishes:
-                        break
-        if workers > 1 and len(de_starts) > 1:
-            with ThreadPoolExecutor(max_workers=workers) as ex:
-                polished_a = list(ex.map(lambda pt: _polish_unit_basin(pt, "Powell"), de_starts))
-        else:
-            polished_a = [_polish_unit_basin(pt, "Powell") for pt in de_starts]
-        for _, u_pol in polished_a:
-            a_candidates_u.append(u_pol)
-        _, u_powell_a = min(polished_a, key=lambda item: item[0])
-        _, u_nm_a = _polish_unit_basin(u_powell_a, "Nelder-Mead")
-        a_candidates_u.append(u_nm_a)
-    else:
-        _, u_powell_a = _polish_unit_basin(de_u_raw, "Powell")
-        a_candidates_u.append(u_powell_a)
-        if has_smooth_expected:
-            _, u_lbfgs_a = _polish_unit_basin(de_u_raw, "L-BFGS-B")
-            a_candidates_u.append(u_lbfgs_a)
+            u_res = np.clip(np.asarray(res.x, dtype=float), 0.0, 1.0)
+            if fev_count[0] < hard_limit:
+                v_res = float(obj_fn(u_res))
+                if v_res < best_state[0]:
+                    return v_res, u_res
+        except _BudgetStop:
+            pass
+        return float(best_state[0]), best_state[1]
 
-    # Optimizer B: Independent Sobol-initialized DE (for high-D coupled ridges) + Scrambled Sobol Powell + Nelder-Mead
-    b_candidates_u: list[np.ndarray] = []
-    if dim >= 8:
-        if workers > 1:
-            with ThreadPoolExecutor(max_workers=workers) as ex:
-                de_res_b = differential_evolution(
-                    _neg_unit_search,
-                    bounds=unit_bounds,
-                    strategy="rand1bin",
-                    init="sobol",
-                    seed=int(seed) + 7919,
-                    maxiter=int(de_maxiter),
-                    popsize=int(de_popsize),
-                    tol=1e-3,
-                    polish=False,
-                    updating="deferred",
-                    workers=lambda fn, it: list(ex.map(fn, it)),
-                )
+    def _polish_unit_basin(
+        start_u: np.ndarray,
+        method: str,
+        *,
+        inner_threads: int = 1,
+    ) -> tuple[float, np.ndarray]:
+        if inner_threads == workers:
+            obj_fn = _neg_unit_search_single
+        elif inner_threads == 1:
+            obj_fn = _neg_unit_search_parallel
         else:
-            de_res_b = differential_evolution(
-                _neg_unit_search,
-                bounds=unit_bounds,
-                strategy="rand1bin",
-                init="sobol",
-                seed=int(seed) + 7919,
-                maxiter=int(de_maxiter),
-                popsize=int(de_popsize),
-                tol=1e-3,
-                polish=False,
-            )
-        de_u_b_raw = np.clip(np.asarray(de_res_b.x, dtype=float), 0.0, 1.0)
-        b_candidates_u.append(de_u_b_raw)
-        _, u_pow_b_de = _polish_unit_basin(de_u_b_raw, "Powell")
-        b_candidates_u.append(u_pow_b_de)
-        if has_smooth_expected:
-            _, u_lbfgs_b_de = _polish_unit_basin(de_u_b_raw, "L-BFGS-B")
-            b_candidates_u.append(u_lbfgs_b_de)
+            obj_fn = _make_neg_unit_obj(search_seeds, inner_threads=inner_threads)
+        return _run_tracked_minimize(obj_fn, start_u, method, smooth_polish_fev)
 
-    sobol_engine = qmc.Sobol(d=dim, scramble=True, seed=int(seed) + 7919)
-    m_pow = max(1, int(math.ceil(math.log2(max(2, n_sobol_starts)))))
-    unit_pts = sobol_engine.random_base2(m=m_pow)[:n_sobol_starts]
-    candidates_u: list[np.ndarray] = [np.asarray(pt, dtype=float) for pt in unit_pts]
-    if std_ok and std_plan is not None:
-        candidates_u.append(_plan_to_unit(std_plan, space))
-    candidates_u.append(np.full(dim, 0.5, dtype=float))
     valid_known_plans: list[ProductionPlan] = []
     for raw_kp in known_plans or ():
         kp = _coerce_plan(raw_kp)
         kp_ok, _ = plugin.validate_plan(world, tier_id, kp.payload)
         if kp_ok:
             valid_known_plans.append(kp)
-            candidates_u.append(_plan_to_unit(kp, space))
 
-    if workers > 1 and len(candidates_u) > 4:
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            cand_vals = list(ex.map(_neg_unit_search, candidates_u))
+    use_high_d_sharp_de = bool(
+        dim >= 8 and has_smooth_expected and sharp_polish and len(eval_seeds) > 0
+    )
+
+    if use_high_d_sharp_de:
+        if n_sharp_polish_seeds is not None:
+            resolved_sharp_k = min(len(eval_seeds), max(1, int(n_sharp_polish_seeds)))
+        elif len(eval_seeds) >= 128:
+            resolved_sharp_k = min(len(eval_seeds), 128)
+        else:
+            resolved_sharp_k = min(
+                len(eval_seeds),
+                max(len(search_seeds), min(32, max(1, len(eval_seeds) // 2))),
+            )
+        sharp_stage1_k = min(
+            resolved_sharp_k,
+            max(len(search_seeds), 48 if len(eval_seeds) >= 256 else len(search_seeds)),
+        )
+        sharp_stage2_k = resolved_sharp_k
+        # Disjoint CRN seed blocks prevent cliff overfitting from Stage 2B -> Stage 2C -> Stage 2D
+        # when n_eval_seeds is large (e.g., Gold K=2,000: [0:48] -> [48:176] -> [176:304] -> exact 2,000).
+        if len(eval_seeds) >= sharp_stage1_k + sharp_stage2_k + resolved_sharp_k:
+            sharp_stage1_seeds = eval_seeds[0:sharp_stage1_k]
+            sharp_stage2_seeds = eval_seeds[sharp_stage1_k : sharp_stage1_k + sharp_stage2_k]
+            sharp_verify_seeds = eval_seeds[
+                sharp_stage1_k + sharp_stage2_k : sharp_stage1_k + sharp_stage2_k + resolved_sharp_k
+            ]
+        elif len(eval_seeds) >= sharp_stage1_k + sharp_stage2_k:
+            sharp_stage1_seeds = eval_seeds[0:sharp_stage1_k]
+            sharp_stage2_seeds = eval_seeds[sharp_stage1_k : sharp_stage1_k + sharp_stage2_k]
+            sharp_verify_seeds = eval_seeds[:resolved_sharp_k]
+        else:
+            sharp_stage1_seeds = eval_seeds[:sharp_stage1_k]
+            sharp_stage2_seeds = eval_seeds[:sharp_stage2_k]
+            sharp_verify_seeds = eval_seeds[:resolved_sharp_k]
+
+        neg_sm_par = _make_neg_unit_obj(search_seeds, inner_threads=1, use_sharp=False)
+        neg_sm_single = _make_neg_unit_obj(search_seeds, inner_threads=workers, use_sharp=False)
+        neg_sh1_par = _make_neg_unit_obj(sharp_stage1_seeds, inner_threads=1, use_sharp=True)
+        neg_sh1_single = _make_neg_unit_obj(sharp_stage1_seeds, inner_threads=workers, use_sharp=True)
+        neg_sh2_par = _make_neg_unit_obj(sharp_stage2_seeds, inner_threads=1, use_sharp=True)
+        neg_sh2_single = _make_neg_unit_obj(sharp_stage2_seeds, inner_threads=workers, use_sharp=True)
+        neg_shv_par = _make_neg_unit_obj(sharp_verify_seeds, inner_threads=1, use_sharp=True)
+        neg_shv_single = _make_neg_unit_obj(sharp_verify_seeds, inner_threads=workers, use_sharp=True)
+
+        sm_pop = max(4, min(int(de_popsize), 10))
+        sm_iter = max(4, int(de_maxiter))
+        n_sob_high = max(8, min(int(n_sobol_starts), 256 if len(eval_seeds) >= 256 else 64))
+        n_lb_starts = min(4, max(2, int(n_local_polishes)))
+        lb_maxiter = max(8, min(45, int(de_maxiter)))
+        n_pop2 = max(16, min(60, 3 * dim)) if len(eval_seeds) >= 256 else max(12, min(32, 2 * dim))
+        n_pop3 = max(12, min(24, int(round(1.2 * dim)))) if len(eval_seeds) >= 256 else max(10, min(20, dim))
+        sh1_iter = max(8, int(round(0.75 * int(de_maxiter))))
+        sh2_iter = max(6, int(round(0.55 * int(de_maxiter))))
+
+        def _run_high_d_sharp_de_optimizer(
+            *,
+            opt_seed: int,
+            sm_strategy: str,
+            sm_init: str,
+            sm_mutation: tuple[float, float],
+            sm_recombination: float,
+            sh1_strategy: str,
+            sh2_strategy: str,
+            extra_starts: Sequence[np.ndarray],
+        ) -> list[np.ndarray]:
+            rng_opt = np.random.default_rng(int(opt_seed))
+
+            def _run_body(
+                ex: ThreadPoolExecutor | None,
+                sm_fn: Callable[[np.ndarray], float],
+                sh1_fn: Callable[[np.ndarray], float],
+                sh2_fn: Callable[[np.ndarray], float],
+                shv_fn: Callable[[np.ndarray], float],
+            ) -> list[np.ndarray]:
+                map_fn = (lambda fn, it: list(ex.map(fn, it))) if ex is not None else (lambda fn, it: [fn(x) for x in it])
+                de_workers: Any = map_fn if ex is not None else 1
+
+                # Stage 1A: Smooth DE feasibility funnel
+                de_sm = differential_evolution(
+                    sm_fn,
+                    bounds=unit_bounds,
+                    strategy=sm_strategy,
+                    init=sm_init,
+                    seed=int(opt_seed),
+                    maxiter=sm_iter,
+                    popsize=sm_pop,
+                    tol=1e-4,
+                    mutation=sm_mutation,
+                    recombination=sm_recombination,
+                    polish=False,
+                    updating="deferred",
+                    workers=de_workers,
+                )
+                pop_sm = np.clip(np.asarray(de_sm.population, dtype=float), 0.0, 1.0)
+                ord_sm = np.argsort(np.asarray(de_sm.population_energies, dtype=float))
+                cand_sm: list[np.ndarray] = [np.clip(np.asarray(de_sm.x, dtype=float), 0.0, 1.0)]
+                cand_sm.extend(pop_sm[int(i)] for i in ord_sm[: min(80, len(pop_sm))])
+
+                # Stage 1B: Independent scrambled Sobol sweep evaluated on BOTH smooth and unbiased
+                # sharp (beta=0.0) so a smooth-proxy mirage cannot crowd out distant sharp basins.
+                sob_engine = qmc.Sobol(d=dim, scramble=True, seed=int(opt_seed) + 104729)
+                m_sob = max(1, int(math.ceil(math.log2(max(2, n_sob_high)))))
+                sob_pts = [np.asarray(pt, dtype=float) for pt in sob_engine.random_base2(m=m_sob)[:n_sob_high]]
+                sob_sm_vals = map_fn(sm_fn, sob_pts)
+                sob_sh_vals = map_fn(sh1_fn, sob_pts)
+                ord_sob_sm = np.argsort(np.asarray(sob_sm_vals, dtype=float))
+                ord_sob_sh = np.argsort(np.asarray(sob_sh_vals, dtype=float))
+                cand_sm.extend(sob_pts[int(i)] for i in ord_sob_sm[: min(24, len(sob_pts))])
+                for es in extra_starts:
+                    cand_sm.append(np.clip(np.asarray(es, dtype=float), 0.0, 1.0))
+
+                # Dimension-scaled basin separation (~0.70 in 10D, ~0.98 in 20D).
+                basin_sep = 0.22 * math.sqrt(float(dim))
+                div_sm_starts: list[np.ndarray] = [cand_sm[0]]
+                # First seed diverse starts from the top SHARP Sobol points (escapes smooth mirages),
+                # then from top SMOOTH Sobol points, then remaining smooth DE population.
+                for s_idx in ord_sob_sh[: min(48, len(sob_pts))]:
+                    pt = sob_pts[int(s_idx)]
+                    if all(float(np.linalg.norm(pt - prev)) >= basin_sep for prev in div_sm_starts):
+                        div_sm_starts.append(pt)
+                        if len(div_sm_starts) >= min(n_lb_starts, 3):
+                            break
+                if len(div_sm_starts) < n_lb_starts:
+                    for s_idx in ord_sob_sm[: min(48, len(sob_pts))]:
+                        pt = sob_pts[int(s_idx)]
+                        if all(float(np.linalg.norm(pt - prev)) >= basin_sep for prev in div_sm_starts):
+                            div_sm_starts.append(pt)
+                            if len(div_sm_starts) >= n_lb_starts:
+                                break
+                if len(div_sm_starts) < n_lb_starts:
+                    for pt in cand_sm[1:]:
+                        if all(float(np.linalg.norm(pt - prev)) >= 0.5 * basin_sep for prev in div_sm_starts):
+                            div_sm_starts.append(pt)
+                            if len(div_sm_starts) >= n_lb_starts:
+                                break
+
+                def _run_lbfgs_one(start_pt: np.ndarray) -> np.ndarray:
+                    try:
+                        res_lb = minimize(
+                            sm_fn,
+                            x0=start_pt,
+                            method="L-BFGS-B",
+                            bounds=unit_bounds,
+                            options={"maxiter": lb_maxiter, "ftol": 1e-7, "eps": 1e-4},
+                        )
+                        return np.clip(np.asarray(res_lb.x, dtype=float), 0.0, 1.0)
+                    except Exception:
+                        return start_pt
+
+                lb_opts = map_fn(_run_lbfgs_one, div_sm_starts)
+                cand_sm.extend(lb_opts)
+
+                # Stage 2A: Unbiased sharp screen (beta=0.0) across smooth basins + already-scored Sobol points.
+                # Keep ONLY competitive (feasible) points in init_sharp so infeasible random Sobol draws
+                # never poison Sharp-DE difference vectors on narrow high-D feasible manifolds.
+                cand_sh1_vals = map_fn(sh1_fn, cand_sm)
+                sharp_pool: list[np.ndarray] = list(cand_sm) + list(sob_pts)
+                sh1_vals: list[float] = list(cand_sh1_vals) + list(sob_sh_vals)
+                ord_sh1 = np.argsort(np.asarray(sh1_vals, dtype=float))
+                best_sh1 = float(sh1_vals[int(ord_sh1[0])])
+                # Since sh1_fn minimizes (-campaign_value), lower is better; positive revenue => sh1_val < 0.
+                feasible_cutoff = (
+                    best_sh1 * 0.25 if best_sh1 < 0.0 else (best_sh1 + max(1.0, 0.5 * abs(best_sh1)))
+                )
+
+                div_elites: list[np.ndarray] = []
+                div_elite_indices: set[int] = set()
+                max_div_elites = min(20, max(6, n_pop2 // 3))
+                for idx in ord_sh1:
+                    ii = int(idx)
+                    if float(sh1_vals[ii]) > feasible_cutoff and len(div_elites) >= 4:
+                        break
+                    pt = sharp_pool[ii]
+                    if all(float(np.linalg.norm(pt - prev)) >= 0.08 for prev in div_elites):
+                        div_elites.append(pt)
+                        div_elite_indices.add(ii)
+                        if len(div_elites) >= max_div_elites:
+                            break
+                if not div_elites:
+                    div_elites = [sharp_pool[int(ord_sh1[0])]]
+
+                init_list: list[np.ndarray] = list(div_elites)
+                target_elites = max(len(init_list), int(round(0.65 * n_pop2)))
+                for idx in ord_sh1:
+                    if len(init_list) >= target_elites:
+                        break
+                    ii = int(idx)
+                    if ii in div_elite_indices:
+                        continue
+                    if float(sh1_vals[ii]) > feasible_cutoff and len(init_list) >= max(8, len(div_elites)):
+                        break
+                    init_list.append(sharp_pool[ii])
+
+                i_extra = 0
+                while len(init_list) < n_pop2:
+                    base = div_elites[i_extra % len(div_elites)]
+                    scale = (0.04, 0.09, 0.16)[i_extra % 3]
+                    init_list.append(np.clip(base + rng_opt.normal(0.0, scale, size=dim), 0.0, 1.0))
+                    i_extra += 1
+                init_sharp = np.vstack(init_list[:n_pop2])
+
+                # Stage 2B: Affine-invariant Sharp DE on sharp_stage1_seeds (beta=0.0)
+                de_sh1 = differential_evolution(
+                    sh1_fn,
+                    bounds=unit_bounds,
+                    strategy=sh1_strategy,
+                    init=init_sharp,
+                    seed=int(opt_seed) + 31337,
+                    maxiter=sh1_iter,
+                    atol=0.0,
+                    tol=1e-5,
+                    mutation=(0.5, 1.0),
+                    recombination=0.85,
+                    polish=False,
+                    updating="deferred",
+                    workers=de_workers,
+                )
+
+                # Stage 2C: High-K Sharp DE refinement on disjoint sharp_stage2_seeds (beta=0.0).
+                # Seed with BOTH top Stage 2B elites AND un-overfit Stage 1 smooth/L-BFGS-B winners
+                # so cliff-edge overfitting on Stage 2B cannot crowd out robust interior optima.
+                pop_sh1 = np.clip(np.asarray(de_sh1.population, dtype=float), 0.0, 1.0)
+                ord_pop1 = np.argsort(np.asarray(de_sh1.population_energies, dtype=float))
+                stage2_anchors: list[np.ndarray] = [
+                    np.clip(np.asarray(de_sm.x, dtype=float), 0.0, 1.0),
+                    *lb_opts,
+                ]
+                stage2_pool: list[np.ndarray] = list(stage2_anchors)
+                stage2_pool.extend(pop_sh1[int(i)] for i in ord_pop1[: min(len(pop_sh1), n_pop3)])
+                # Score combined pool on disjoint sharp_stage2_seeds and take top n_pop3
+                s2_init_vals = map_fn(sh2_fn, stage2_pool)
+                s2_ord = np.argsort(np.asarray(s2_init_vals, dtype=float))
+                top_sh1 = np.vstack([stage2_pool[int(i)] for i in s2_ord[: min(len(stage2_pool), n_pop3)]])
+                if len(top_sh1) < 5:
+                    pad = [
+                        np.clip(top_sh1[0] + rng_opt.normal(0.0, 0.02, size=dim), 0.0, 1.0)
+                        for _ in range(5 - len(top_sh1))
+                    ]
+                    top_sh1 = np.vstack([top_sh1, *pad])
+                de_sh2 = differential_evolution(
+                    sh2_fn,
+                    bounds=unit_bounds,
+                    strategy=sh2_strategy,
+                    init=top_sh1,
+                    seed=int(opt_seed) + 65537,
+                    maxiter=sh2_iter,
+                    atol=0.0,
+                    tol=1e-5,
+                    mutation=(0.3, 0.7),
+                    recombination=0.85,
+                    polish=False,
+                    updating="deferred",
+                    workers=de_workers,
+                )
+
+                # Stage 2D: Final sharp verification tournament on disjoint resolved_sharp_k seeds
+                raw_cands: list[np.ndarray] = [
+                    np.clip(np.asarray(de_sh2.x, dtype=float), 0.0, 1.0),
+                    np.clip(np.asarray(de_sh1.x, dtype=float), 0.0, 1.0),
+                    np.clip(np.asarray(de_sm.x, dtype=float), 0.0, 1.0),
+                    *lb_opts,
+                ]
+                pop_sh2 = np.clip(np.asarray(de_sh2.population, dtype=float), 0.0, 1.0)
+                for idx in np.argsort(np.asarray(de_sh2.population_energies, dtype=float))[:10]:
+                    pt = pop_sh2[int(idx)]
+                    if all(float(np.linalg.norm(pt - prev)) >= 0.03 for prev in raw_cands):
+                        raw_cands.append(pt)
+                        if len(raw_cands) >= 10:
+                            break
+                if len(raw_cands) > 1:
+                    ver_vals = map_fn(shv_fn, raw_cands)
+                    ver_order = np.argsort(np.asarray(ver_vals, dtype=float))
+                    return [raw_cands[int(i)] for i in ver_order[:4]]
+                return raw_cands[:4]
+
+            if workers > 1:
+                with _pin_solver_inner_threads(1), ThreadPoolExecutor(max_workers=workers) as ex:
+                    return _run_body(ex, neg_sm_par, neg_sh1_par, neg_sh2_par, neg_shv_par)
+            return _run_body(None, neg_sm_single, neg_sh1_single, neg_sh2_single, neg_shv_single)
+
+        a_extra: list[np.ndarray] = [_plan_to_unit(std_plan, space)] if (std_ok and std_plan is not None) else []
+        b_extra: list[np.ndarray] = [np.full(dim, 0.5, dtype=float)]
+        # Optimizer A and Optimizer B are strictly independent: distinct seeds, initializers,
+        # mutation/recombination schedules across stages, and zero candidate sharing (known_plans
+        # is reserved strictly for post-search SPEC §9 monotonicity verification).
+        a_candidates_u = _run_high_d_sharp_de_optimizer(
+            opt_seed=int(seed),
+            sm_strategy="randtobest1bin",
+            sm_init="latinhypercube",
+            sm_mutation=(0.5, 1.0),
+            sm_recombination=0.80,
+            sh1_strategy="currenttobest1bin",
+            sh2_strategy="currenttobest1bin",
+            extra_starts=a_extra,
+        )
+        b_candidates_u = _run_high_d_sharp_de_optimizer(
+            opt_seed=int(seed) + 7919,
+            sm_strategy="randtobest1bin",
+            sm_init="sobol",
+            sm_mutation=(0.4, 0.9),
+            sm_recombination=0.90,
+            sh1_strategy="currenttobest1bin",
+            sh2_strategy="best1bin",
+            extra_starts=b_extra,
+        )
     else:
-        cand_vals = [_neg_unit_search(pt) for pt in candidates_u]
-    scored_starts = sorted(zip(cand_vals, candidates_u), key=lambda item: item[0])
+        # Optimizer A: Differential Evolution in [0, 1]^d + local normalized polish
+        if workers > 1:
+            with _pin_solver_inner_threads(1), ThreadPoolExecutor(max_workers=workers) as ex:
+                de_res = differential_evolution(
+                    _neg_unit_search_parallel,
+                    bounds=unit_bounds,
+                    seed=int(seed),
+                    maxiter=de_maxiter,
+                    popsize=de_popsize,
+                    tol=1e-4,
+                    polish=False,
+                    updating="deferred",
+                    workers=lambda fn, it: list(ex.map(fn, it)),
+                )
+        else:
+            de_res = differential_evolution(
+                _neg_unit_search_single,
+                bounds=unit_bounds,
+                seed=int(seed),
+                maxiter=de_maxiter,
+                popsize=de_popsize,
+                tol=1e-4,
+                polish=False,
+            )
+        de_u_raw = np.clip(np.asarray(de_res.x, dtype=float), 0.0, 1.0)
+        a_candidates_u = [de_u_raw]
+        if dim >= 8:
+            de_starts: list[np.ndarray] = [de_u_raw]
+            pop_arr = getattr(de_res, "population", None)
+            pop_eng = getattr(de_res, "population_energies", None)
+            max_de_polishes = min(4, max(1, int(n_local_polishes)))
+            if pop_arr is not None and pop_eng is not None and max_de_polishes > 1:
+                for idx in np.argsort(np.asarray(pop_eng, dtype=float)):
+                    pt = np.clip(np.asarray(pop_arr[int(idx)], dtype=float), 0.0, 1.0)
+                    if all(float(np.linalg.norm(pt - prev)) >= 0.20 for prev in de_starts):
+                        de_starts.append(pt)
+                        if len(de_starts) >= max_de_polishes:
+                            break
+            if len(de_starts) <= 2 and search_supports_inner_threads:
+                polished_a = [_polish_unit_basin(pt, "Powell", inner_threads=workers) for pt in de_starts]
+            elif workers > 1 and len(de_starts) > 1:
+                with _pin_solver_inner_threads(1), ThreadPoolExecutor(max_workers=min(workers, len(de_starts))) as ex:
+                    polished_a = list(
+                        ex.map(lambda pt: _polish_unit_basin(pt, "Powell", inner_threads=1), de_starts)
+                    )
+            else:
+                polished_a = [_polish_unit_basin(pt, "Powell", inner_threads=workers) for pt in de_starts]
+            for _, u_pol in polished_a:
+                a_candidates_u.append(u_pol)
+            _, u_powell_a = min(polished_a, key=lambda item: item[0])
+            if not (use_progressive_sharp and local_maxfev is None):
+                _, u_nm_a = _polish_unit_basin(u_powell_a, "Nelder-Mead", inner_threads=workers)
+                a_candidates_u.append(u_nm_a)
+        else:
+            _, u_powell_a = _polish_unit_basin(de_u_raw, "Powell", inner_threads=workers)
+            a_candidates_u.append(u_powell_a)
+            if has_smooth_expected:
+                _, u_lbfgs_a = _polish_unit_basin(de_u_raw, "L-BFGS-B", inner_threads=workers)
+                a_candidates_u.append(u_lbfgs_a)
 
-    n_pol = max(1, min(int(n_local_polishes), len(scored_starts)))
-    selected_indices: list[int] = []
-    selected_starts: list[np.ndarray] = []
-    for idx, (_, pt) in enumerate(scored_starts):
-        if all(float(np.linalg.norm(pt - prev)) >= 0.25 for prev in selected_starts):
-            selected_indices.append(idx)
-            selected_starts.append(pt)
-            if len(selected_starts) >= n_pol:
-                break
-    if len(selected_starts) < n_pol:
-        used_indices = set(selected_indices)
+        # Optimizer B: Independent Sobol-initialized DE (for high-D coupled ridges) + Scrambled Sobol Powell + Nelder-Mead
+        b_candidates_u = []
+        if dim >= 8:
+            if workers > 1:
+                with _pin_solver_inner_threads(1), ThreadPoolExecutor(max_workers=workers) as ex:
+                    de_res_b = differential_evolution(
+                        _neg_unit_search_parallel,
+                        bounds=unit_bounds,
+                        strategy="randtobest1bin",
+                        init="sobol",
+                        seed=int(seed) + 7919,
+                        maxiter=int(de_maxiter),
+                        popsize=int(de_popsize),
+                        tol=1e-4,
+                        polish=False,
+                        updating="deferred",
+                        workers=lambda fn, it: list(ex.map(fn, it)),
+                    )
+            else:
+                de_res_b = differential_evolution(
+                    _neg_unit_search_single,
+                    bounds=unit_bounds,
+                    strategy="randtobest1bin",
+                    init="sobol",
+                    seed=int(seed) + 7919,
+                    maxiter=int(de_maxiter),
+                    popsize=int(de_popsize),
+                    tol=1e-4,
+                    polish=False,
+                )
+            de_u_b_raw = np.clip(np.asarray(de_res_b.x, dtype=float), 0.0, 1.0)
+            b_candidates_u.append(de_u_b_raw)
+            _, u_pow_b_de = _polish_unit_basin(de_u_b_raw, "Powell", inner_threads=workers)
+            b_candidates_u.append(u_pow_b_de)
+            if has_smooth_expected:
+                _, u_lbfgs_b_de = _polish_unit_basin(de_u_b_raw, "L-BFGS-B", inner_threads=workers)
+                b_candidates_u.append(u_lbfgs_b_de)
+
+        sobol_engine = qmc.Sobol(d=dim, scramble=True, seed=int(seed) + 7919)
+        m_pow = max(1, int(math.ceil(math.log2(max(2, n_sobol_starts)))))
+        unit_pts = sobol_engine.random_base2(m=m_pow)[:n_sobol_starts]
+        candidates_u: list[np.ndarray] = [np.asarray(pt, dtype=float) for pt in unit_pts]
+        if std_ok and std_plan is not None:
+            candidates_u.append(_plan_to_unit(std_plan, space))
+        candidates_u.append(np.full(dim, 0.5, dtype=float))
+
+        if workers > 1 and len(candidates_u) > 4:
+            with _pin_solver_inner_threads(1), ThreadPoolExecutor(max_workers=workers) as ex:
+                cand_vals = list(ex.map(_neg_unit_search_parallel, candidates_u))
+        else:
+            cand_vals = [_neg_unit_search_single(pt) for pt in candidates_u]
+        scored_starts = sorted(zip(cand_vals, candidates_u), key=lambda item: item[0])
+
+        n_pol = max(1, min(int(n_local_polishes), len(scored_starts)))
+        selected_indices: list[int] = []
+        selected_starts: list[np.ndarray] = []
         for idx, (_, pt) in enumerate(scored_starts):
-            if idx not in used_indices:
+            if all(float(np.linalg.norm(pt - prev)) >= 0.25 for prev in selected_starts):
+                selected_indices.append(idx)
                 selected_starts.append(pt)
                 if len(selected_starts) >= n_pol:
                     break
+        if len(selected_starts) < n_pol:
+            used_indices = set(selected_indices)
+            for idx, (_, pt) in enumerate(scored_starts):
+                if idx not in used_indices:
+                    selected_starts.append(pt)
+                    if len(selected_starts) >= n_pol:
+                        break
 
-    b_candidates_u.append(scored_starts[0][1])
-    if workers > 1 and len(selected_starts) > 1:
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            polished_b = list(ex.map(lambda pt: _polish_unit_basin(pt, "Powell"), selected_starts))
-    else:
-        polished_b = [_polish_unit_basin(pt, "Powell") for pt in selected_starts]
-    for _, u_pol in polished_b:
-        b_candidates_u.append(u_pol)
-    _, best_b_u = min(polished_b, key=lambda item: item[0])
-    _, best_b_nm = _polish_unit_basin(best_b_u, "Nelder-Mead")
-    b_candidates_u.append(best_b_nm)
-
-    # Smooth tail-cliff refinement: when global search used a small CRN subset (e.g. 16 seeds),
-    # high-D spec cutoffs (like L3/L4 HCP/HMW cliffs) can overfit tail quantiles; refine each
-    # optimizer's best basin on up to 200 smooth seeds before final K-seed discrete evaluation.
-    if has_smooth_expected and dim >= 4 and len(eval_seeds) > len(search_seeds):
-        refine_seeds = eval_seeds[: min(len(eval_seeds), 200)]
-        refine_fev = int(local_maxfev) if local_maxfev is not None else max(750, 60 * dim)
-
-        def _neg_unit_refine(u_vec: np.ndarray) -> float:
-            u_arr = np.asarray(u_vec, dtype=float)
-            u_clip = np.clip(u_arr, 0.0, 1.0)
-            penalty = float(np.sum((u_arr - u_clip) ** 2)) * 1e6
-            plan = _unit_to_plan(u_clip, space)
-            return -_mean_campaign_search(plan, refine_seeds) + penalty
-
-        def _select_refine_starts(cands: Sequence[np.ndarray]) -> list[np.ndarray]:
-            best_ref = np.clip(np.asarray(min(cands, key=_neg_unit_refine), dtype=float), 0.0, 1.0)
-            best_srch = np.clip(np.asarray(min(cands, key=_neg_unit_search), dtype=float), 0.0, 1.0)
-            starts = [best_ref]
-            if float(np.linalg.norm(best_srch - best_ref)) >= 0.05:
-                starts.append(best_srch)
-            return starts
-
-        def _refine_one(x0: np.ndarray) -> np.ndarray:
-            _, u_ref = _run_tracked_minimize(_neg_unit_refine, x0, "Powell", refine_fev)
-            return u_ref
-
-        a_ref_starts = _select_refine_starts(a_candidates_u)
-        b_ref_starts = _select_refine_starts(b_candidates_u)
-        all_ref_starts = a_ref_starts + b_ref_starts
-        if workers > 1 and len(all_ref_starts) > 1:
-            with ThreadPoolExecutor(max_workers=min(len(all_ref_starts), workers)) as ex:
-                refined_all = list(ex.map(_refine_one, all_ref_starts))
+        b_candidates_u.append(scored_starts[0][1])
+        if len(selected_starts) <= 2 and search_supports_inner_threads:
+            polished_b = [_polish_unit_basin(pt, "Powell", inner_threads=workers) for pt in selected_starts]
+        elif workers > 1 and len(selected_starts) > 1:
+            with _pin_solver_inner_threads(1), ThreadPoolExecutor(max_workers=min(workers, len(selected_starts))) as ex:
+                polished_b = list(
+                    ex.map(lambda pt: _polish_unit_basin(pt, "Powell", inner_threads=1), selected_starts)
+                )
         else:
-            refined_all = [_refine_one(pt) for pt in all_ref_starts]
-        a_candidates_u.extend(refined_all[: len(a_ref_starts)])
-        b_candidates_u.extend(refined_all[len(a_ref_starts) :])
+            polished_b = [_polish_unit_basin(pt, "Powell", inner_threads=workers) for pt in selected_starts]
+        for _, u_pol in polished_b:
+            b_candidates_u.append(u_pol)
+        _, best_b_u = min(polished_b, key=lambda item: item[0])
+        if not (use_progressive_sharp and local_maxfev is None):
+            _, best_b_nm = _polish_unit_basin(best_b_u, "Nelder-Mead", inner_threads=workers)
+            b_candidates_u.append(best_b_nm)
+
+        # Smooth tail-cliff refinement: when sharp_polish is False, polish up to 200 smooth seeds;
+        # when sharp_polish is True, skip expensive multi-start smooth Powell polishing on the biased
+        # proxy (scoring only top smooth candidates once on a compact smooth check) and allocate polish
+        # budget directly to the true sharp (beta=0.0) objective below.
+        if has_smooth_expected and dim >= 4 and len(eval_seeds) > len(search_seeds):
+            refine_seeds = eval_seeds[: min(len(eval_seeds), 64 if sharp_polish else 200)]
+            refine_fev = int(local_maxfev) if local_maxfev is not None else max(750, 60 * dim)
+            _neg_unit_refine_single = _make_neg_unit_obj(refine_seeds, inner_threads=workers)
+
+            def _select_refine_starts(cands: Sequence[np.ndarray]) -> list[np.ndarray]:
+                best_ref = np.clip(np.asarray(min(cands, key=_neg_unit_refine_single), dtype=float), 0.0, 1.0)
+                best_srch = np.clip(np.asarray(min(cands, key=_neg_unit_search_single), dtype=float), 0.0, 1.0)
+                starts = [best_ref]
+                if float(np.linalg.norm(best_srch - best_ref)) >= 0.05:
+                    starts.append(best_srch)
+                return starts
+
+            a_ref_starts = _select_refine_starts(a_candidates_u)
+            b_ref_starts = _select_refine_starts(b_candidates_u)
+            a_candidates_u.extend(a_ref_starts)
+            b_candidates_u.extend(b_ref_starts)
+            if not sharp_polish:
+                all_ref_starts = a_ref_starts + b_ref_starts
+                if exp_supports_n_threads:
+                    refined_all = [
+                        _run_tracked_minimize(_neg_unit_refine_single, pt, "Powell", refine_fev)[1]
+                        for pt in all_ref_starts
+                    ]
+                else:
+                    ref_outer_w = max(1, workers // 4) if len(refine_seeds) >= 32 else workers
+                    if ref_outer_w > 1 and len(all_ref_starts) > 1:
+                        _neg_unit_refine_par = _make_neg_unit_obj(refine_seeds, inner_threads=1)
+                        pin_cm = _pin_solver_inner_threads(1) if len(refine_seeds) < 32 else contextlib.nullcontext()
+                        with pin_cm, ThreadPoolExecutor(max_workers=min(len(all_ref_starts), ref_outer_w)) as ex:
+                            refined_all = list(
+                                ex.map(
+                                    lambda pt: _run_tracked_minimize(_neg_unit_refine_par, pt, "Powell", refine_fev)[1],
+                                    all_ref_starts,
+                                )
+                            )
+                    else:
+                        refined_all = [
+                            _run_tracked_minimize(_neg_unit_refine_single, pt, "Powell", refine_fev)[1]
+                            for pt in all_ref_starts
+                        ]
+                a_candidates_u.extend(refined_all[: len(a_ref_starts)])
+                b_candidates_u.extend(refined_all[len(a_ref_starts) :])
+
+        # True sharp-objective multi-basin screen + Powell polish for dim < 8 when global search used a smooth proxy:
+        if has_smooth_expected and sharp_polish and dim >= 1 and len(eval_seeds) > 0:
+            if n_sharp_polish_seeds is not None:
+                resolved_sharp_k = min(len(eval_seeds), max(1, int(n_sharp_polish_seeds)))
+            elif len(eval_seeds) >= 128:
+                resolved_sharp_k = min(len(eval_seeds), 128)
+            else:
+                resolved_sharp_k = min(
+                    len(eval_seeds),
+                    max(len(search_seeds), min(32, max(1, len(eval_seeds) // 2))),
+                )
+            sharp_polish_seeds = eval_seeds[:resolved_sharp_k]
+            sharp_screen_k = min(resolved_sharp_k, max(len(search_seeds), 16 if len(eval_seeds) >= 64 else len(search_seeds)))
+            sharp_screen_seeds = eval_seeds[:sharp_screen_k]
+            neg_sharp_screen_par = _make_neg_unit_obj(sharp_screen_seeds, inner_threads=1, use_sharp=True)
+            neg_sharp_screen_single = _make_neg_unit_obj(sharp_screen_seeds, inner_threads=workers, use_sharp=True)
+            neg_sharp_polish_par = _make_neg_unit_obj(sharp_polish_seeds, inner_threads=1, use_sharp=True)
+            neg_sharp_polish_single = _make_neg_unit_obj(sharp_polish_seeds, inner_threads=workers, use_sharp=True)
+
+            def _batch_eval_sharp(
+                pts: Sequence[np.ndarray],
+                seeds_sub: Sequence[int],
+                par_fn: Callable[[np.ndarray], float],
+                single_fn: Callable[[np.ndarray], float],
+            ) -> list[float]:
+                if not pts:
+                    return []
+                if workers > 1 and len(pts) > 1:
+                    outer_cap = (
+                        workers
+                        if (batch_supports_n_threads or len(seeds_sub) < 32)
+                        else max(1, workers // 4)
+                    )
+                    if outer_cap > 1:
+                        with _pin_solver_inner_threads(1), ThreadPoolExecutor(max_workers=min(outer_cap, len(pts))) as ex:
+                            return list(ex.map(par_fn, pts))
+                return [single_fn(pt) for pt in pts]
+
+            def _dedup_unit_points(pts: Sequence[np.ndarray], tol_norm: float = 1e-6) -> list[np.ndarray]:
+                out_pts: list[np.ndarray] = []
+                seen_keys: set[str] = set()
+                for raw_u in pts:
+                    uc = np.clip(np.asarray(raw_u, dtype=float), 0.0, 1.0)
+                    pkey = canonical_sha256(_unit_to_plan(uc, space).payload)
+                    if pkey in seen_keys:
+                        continue
+                    if any(float(np.linalg.norm(uc - prev)) < tol_norm for prev in out_pts):
+                        continue
+                    seen_keys.add(pkey)
+                    out_pts.append(uc)
+                return out_pts
+
+            def _select_sharp_starts_for_pool(pool_pts: Sequence[np.ndarray]) -> list[np.ndarray]:
+                uniq = _dedup_unit_points(pool_pts)
+                if not uniq:
+                    return []
+                scr_vals = _batch_eval_sharp(uniq, sharp_screen_seeds, neg_sharp_screen_par, neg_sharp_screen_single)
+                ranked = [uniq[int(i)] for i in np.argsort(scr_vals)]
+                top_tourney = ranked[: min(8, len(ranked))]
+                if len(sharp_polish_seeds) > len(sharp_screen_seeds) and len(top_tourney) > 1:
+                    pol_vals = _batch_eval_sharp(
+                        top_tourney,
+                        sharp_polish_seeds,
+                        neg_sharp_polish_par,
+                        neg_sharp_polish_single,
+                    )
+                    winner = top_tourney[int(np.argmin(pol_vals))]
+                else:
+                    winner = top_tourney[0]
+                starts = [winner]
+                for cand in top_tourney:
+                    if float(np.linalg.norm(cand - winner)) >= 0.20:
+                        starts.append(cand)
+                        break
+                return starts
+
+            # Optimizer A independent sharp pool (smooth basins + A's Sobol draws)
+            a_sharp_pool: list[np.ndarray] = list(a_candidates_u)
+            if len(eval_seeds) >= 64 and dim >= 4:
+                n_sharp_a = min(64, max(16, int(n_sobol_starts) // 4)) if len(eval_seeds) >= 128 else 16
+                m_a = max(1, int(math.ceil(math.log2(max(2, n_sharp_a)))))
+                a_sobol = qmc.Sobol(d=dim, scramble=True, seed=int(seed) + 104729).random_base2(m=m_a)[:n_sharp_a]
+                a_sharp_pool.extend(np.asarray(pt, dtype=float) for pt in a_sobol)
+            a_sharp_starts = _select_sharp_starts_for_pool(a_sharp_pool)
+
+            # Optimizer B independent sharp pool (B's smooth basins + B's Sobol candidates)
+            b_sharp_pool: list[np.ndarray] = list(b_candidates_u)
+            if len(eval_seeds) >= 64 and dim >= 4:
+                n_sharp_b = min(128, len(candidates_u)) if len(eval_seeds) >= 128 else min(32, len(candidates_u))
+                b_sharp_pool.extend(candidates_u[:n_sharp_b])
+            b_sharp_starts = _select_sharp_starts_for_pool(b_sharp_pool)
+
+            sharp_warm_fev = min(polish_fev, max(160, 24 * dim))
+            sharp_mid_fev = min(polish_fev, max(120, 18 * dim))
+            sharp_final_fev = min(polish_fev, max(120, 18 * dim))
+            warm_seeds_k = min(len(sharp_polish_seeds), max(len(sharp_screen_seeds), 16))
+            has_warm_stage = len(sharp_polish_seeds) > warm_seeds_k
+            neg_sharp_warm_single = (
+                _make_neg_unit_obj(eval_seeds[:warm_seeds_k], inner_threads=workers, use_sharp=True)
+                if has_warm_stage
+                else neg_sharp_polish_single
+            )
+
+            # Stage 1 (warm): polish top distinct basins on warm_seeds (e.g. 16 seeds).
+            def _polish_warm(pt: np.ndarray, *, parallel_mode: bool) -> np.ndarray:
+                cur_u = np.clip(np.asarray(pt, dtype=float), 0.0, 1.0)
+                target_fev = sharp_warm_fev if has_warm_stage else sharp_final_fev
+                if has_warm_stage:
+                    fn = (
+                        _make_neg_unit_obj(eval_seeds[:warm_seeds_k], inner_threads=1, use_sharp=True)
+                        if parallel_mode
+                        else neg_sharp_warm_single
+                    )
+                else:
+                    fn = neg_sharp_polish_par if parallel_mode else neg_sharp_polish_single
+                _, cur_u = _run_tracked_minimize(fn, cur_u, "Powell", target_fev, ftol=2e-4, xtol=1e-3)
+                return cur_u
+
+            all_sharp_starts = a_sharp_starts + b_sharp_starts
+            if all_sharp_starts:
+                sharp_outer_w = (
+                    workers
+                    if (batch_supports_n_threads or warm_seeds_k < 32)
+                    else max(1, workers // 4)
+                )
+                if sharp_outer_w > 1 and len(all_sharp_starts) > 2:
+                    with _pin_solver_inner_threads(1), ThreadPoolExecutor(
+                        max_workers=min(sharp_outer_w, len(all_sharp_starts))
+                    ) as ex:
+                        warm_polished = list(
+                            ex.map(lambda pt: _polish_warm(pt, parallel_mode=True), all_sharp_starts)
+                        )
+                else:
+                    warm_polished = [_polish_warm(pt, parallel_mode=False) for pt in all_sharp_starts]
+                n_a_sharp = len(a_sharp_starts)
+                a_warm = warm_polished[:n_a_sharp]
+                b_warm = warm_polished[n_a_sharp:]
+                a_candidates_u.extend(a_warm)
+                b_candidates_u.extend(b_warm)
+
+                # Stage 2 (progressive medium/large-sample sharp polish): polish #1 warm basin of A
+                # and #1 warm basin of B (deduplicated when identical), first stepping through 32 seeds
+                # if target sharp_polish_seeds >= 64, then finishing on full sharp_polish_seeds.
+                if has_warm_stage:
+                    sharp_select_fn = neg_sharp_polish_single if len(sharp_polish_seeds) <= 64 else _make_neg_unit_obj(
+                        eval_seeds[: min(len(sharp_polish_seeds), 64)], inner_threads=workers, use_sharp=True
+                    )
+                    a_top = min(a_warm, key=sharp_select_fn) if a_warm else None
+                    b_top = min(b_warm, key=sharp_select_fn) if b_warm else None
+
+                    def _polish_dedup_stage(
+                        a_pt: np.ndarray | None,
+                        b_pt: np.ndarray | None,
+                        seeds_stage: Sequence[int],
+                        fev_stage: int,
+                    ) -> tuple[np.ndarray | None, np.ndarray | None]:
+                        stage_fn = _make_neg_unit_obj(seeds_stage, inner_threads=workers, use_sharp=True)
+                        stage_cache: dict[str, np.ndarray] = {}
+
+                        def _run_pt(pt: np.ndarray | None) -> np.ndarray | None:
+                            if pt is None:
+                                return None
+                            pkey = canonical_sha256(_unit_to_plan(pt, space).payload)
+                            if pkey not in stage_cache:
+                                stage_cache[pkey] = _run_tracked_minimize(
+                                    stage_fn, pt, "Powell", fev_stage, ftol=5e-4, xtol=2e-3
+                                )[1]
+                            return stage_cache[pkey]
+
+                        return _run_pt(a_pt), _run_pt(b_pt)
+
+                    a_stage = a_top
+                    b_stage = b_top
+                    if len(sharp_polish_seeds) >= 64 and warm_seeds_k < 32 < len(sharp_polish_seeds):
+                        a_stage, b_stage = _polish_dedup_stage(
+                            a_stage, b_stage, eval_seeds[:32], sharp_mid_fev
+                        )
+                        if a_stage is not None:
+                            a_candidates_u.append(a_stage)
+                        if b_stage is not None:
+                            b_candidates_u.append(b_stage)
+                    a_final, b_final = _polish_dedup_stage(
+                        a_stage, b_stage, sharp_polish_seeds, sharp_final_fev
+                    )
+                    if a_final is not None:
+                        a_candidates_u.append(a_final)
+                    if b_final is not None:
+                        b_candidates_u.append(b_final)
+
+    # Cross-basin exact-K cache shared across Optimizer A, Optimizer B, SOP, and known_plans.
+    exact_k_cache: dict[str, tuple[float, np.ndarray, tuple[BatchOutcome, ...]]] = {}
+    if resolved_has_sop and std_plan is not None:
+        exact_k_cache[canonical_sha256(std_plan.payload)] = (v_standard, std_vals, std_outcomes)
+
+    def _eval_exact_k_cached(
+        cand_plan: ProductionPlan,
+    ) -> tuple[float, np.ndarray, tuple[BatchOutcome, ...]]:
+        key = canonical_sha256(cand_plan.payload)
+        cached = exact_k_cache.get(key)
+        if cached is not None:
+            return cached
+        outs = _eval_batch_outcomes(
+            cand_plan,
+            eval_seeds,
+            n_threads=workers,
+            need_metrics=True,
+        )
+        vals = np.array([o.batch_value_dollars for o in outs], dtype=float)
+        v_cand = float(n_batches * np.mean(vals))
+        entry = (v_cand, vals, outs)
+        exact_k_cache[key] = entry
+        return entry
 
     # Deduplicate candidate plans per optimizer basin and evaluate on exact discrete K CRN seeds.
     def _eval_unique_basins(
@@ -1418,11 +2469,35 @@ def certify_s1_bound_normalized(
                 if not fb_ok:
                     raise CertificateError("no valid production plans found during S1 search")
                 unique_plans.append(fb_plan)
+        if len(eval_seeds) > 256 and len(unique_plans) > 4:
+            pre_seeds = eval_seeds[: min(len(eval_seeds), 128)]
+            pre_cache: dict[str, float] = {}
+
+            def _pre_score(cp: ProductionPlan) -> float:
+                pkey = canonical_sha256(cp.payload)
+                if pkey not in pre_cache:
+                    pre_cache[pkey] = _mean_campaign_sharp(cp, pre_seeds, inner_threads=1)
+                return pre_cache[pkey]
+
+            if workers > 1 and len(unique_plans) > 4:
+                uncached_plans = []
+                seen_uncached: set[str] = set()
+                for cp in unique_plans:
+                    pk = canonical_sha256(cp.payload)
+                    if pk not in seen_uncached:
+                        seen_uncached.add(pk)
+                        uncached_plans.append(cp)
+                outer_pre_w = min(workers, len(uncached_plans)) if batch_supports_n_threads else max(1, min(workers // 2, len(uncached_plans)))
+                if outer_pre_w > 1:
+                    with _pin_solver_inner_threads(1), ThreadPoolExecutor(max_workers=outer_pre_w) as ex:
+                        pre_vals = list(ex.map(lambda cp: _mean_campaign_sharp(cp, pre_seeds, inner_threads=1), uncached_plans))
+                    for cp, pv in zip(uncached_plans, pre_vals):
+                        pre_cache[canonical_sha256(cp.payload)] = pv
+            unique_plans = sorted(unique_plans, key=_pre_score, reverse=True)[:3]
+
         best_tuple: tuple[float, ProductionPlan, np.ndarray, tuple[BatchOutcome, ...]] | None = None
         for cand_plan in unique_plans:
-            outs = _eval_batch_outcomes(cand_plan, eval_seeds)
-            vals = np.array([o.batch_value_dollars for o in outs], dtype=float)
-            v_cand = float(n_batches * np.mean(vals))
+            v_cand, vals, outs = _eval_exact_k_cached(cand_plan)
             if best_tuple is None or v_cand > best_tuple[0]:
                 best_tuple = (v_cand, cand_plan, vals, outs)
         assert best_tuple is not None
@@ -1437,18 +2512,21 @@ def certify_s1_bound_normalized(
         (v_opt_b, plan_b, vals_b, outs_b),
     ]
     if resolved_has_sop:
+        assert std_plan is not None
         evaluated_candidates.append((v_standard, std_plan, std_vals, std_outcomes))
     for kp in valid_known_plans:
-        outs_k = _eval_batch_outcomes(kp, eval_seeds)
-        vals_k = np.array([o.batch_value_dollars for o in outs_k], dtype=float)
-        v_k = float(n_batches * np.mean(vals_k))
+        v_k, vals_k, outs_k = _eval_exact_k_cached(kp)
         evaluated_candidates.append((v_k, kp, vals_k, outs_k))
 
     v_optimum, optimum_plan, opt_vals, opt_outcomes = max(
         evaluated_candidates, key=lambda item: item[0]
     )
 
-    rel_gap = abs(v_opt_a - v_opt_b) / max(1e-9, abs(v_optimum))
+    rel_gap = max(
+        abs(v_opt_a - v_opt_b),
+        abs(v_optimum - v_opt_a),
+        abs(v_optimum - v_opt_b),
+    ) / max(1e-9, abs(v_optimum))
     gate_1 = (rel_gap <= optimizer_tol) and (v_optimum > v_standard)
 
     # R5 Standard recipe positivity checks (skipped cleanly when has_standard_sop=False -> V0=0)
@@ -1487,11 +2565,29 @@ def certify_s1_bound_normalized(
             valid_random_plans.append(cand_plan)
 
     sampled_valid = len(valid_random_plans)
+    luck_outer_parallel = workers > 1 and sampled_valid > 1
+    luck_inner_threads = 1 if luck_outer_parallel else workers
 
     def _is_lucky_plan(cand_plan: ProductionPlan) -> bool:
         lw = _local_world()
+        scorer_plugin: WorldPlugin = plugin
+        if has_batched_eval:
+            cand_outcomes = _eval_batch_outcomes(
+                cand_plan,
+                eval_seeds,
+                world_arg=lw,
+                n_threads=luck_inner_threads,
+                need_metrics=False,
+            )
+            scorer_plugin = _PrecomputedBatchPluginProxy(  # type: ignore[assignment]
+                plugin,
+                tier_id=tier_id,
+                plan=cand_plan,
+                eval_seeds=eval_seeds,
+                outcomes=cand_outcomes,
+            )
         cand_score, _ = evaluate_decision_with_values(
-            world_plugin=plugin,
+            world_plugin=scorer_plugin,
             world=lw,
             tier_id=tier_id,
             plan=cand_plan,
@@ -1505,8 +2601,8 @@ def certify_s1_bound_normalized(
         )
         return cand_score.d_score >= 20.0
 
-    if workers > 1 and sampled_valid > 1:
-        with ThreadPoolExecutor(max_workers=workers) as ex:
+    if luck_outer_parallel:
+        with _pin_solver_inner_threads(1), ThreadPoolExecutor(max_workers=workers) as ex:
             lucky_count = sum(1 for hit in ex.map(_is_lucky_plan, valid_random_plans) if hit)
     else:
         lucky_count = sum(1 for cp in valid_random_plans if _is_lucky_plan(cp))
@@ -1568,6 +2664,8 @@ def certify_s1_bound_normalized(
         has_standard_sop=resolved_has_sop,
         vstar_interlock_rate=vstar_interlock_rate,
         vstar_rejection_prob=vstar_rejection_prob,
+        optimum_outcomes=opt_outcomes,
+        standard_outcomes=std_outcomes,
     )
 
 
@@ -1593,8 +2691,10 @@ def certify_s1_bound(
     has_standard_sop: bool | None = None,
     known_plans: Sequence[ProductionPlan | Mapping[str, Any]] | None = None,
     max_workers: int = 1,
+    n_sharp_polish_seeds: int | None = None,
+    sharp_polish: bool = True,
 ) -> S1BoundResult:
-    """Certify clairvoyant bound ``V*`` with two independent ``[0, 1]^d`` global optimizers and Gates 1-4.
+    """Certify best-known reference optimum ``V*`` with two independent ``[0, 1]^d`` global optimizers and Gates 1-4.
 
     Enforces SPEC §9 S1 monotonicity: ``V*`` is always the maximum over all known
     evaluated plans on that seed (Optimizer A, Optimizer B, SOP, and any ``known_plans``).
@@ -1620,6 +2720,8 @@ def certify_s1_bound(
         has_standard_sop=has_standard_sop,
         known_plans=known_plans,
         max_workers=max_workers,
+        n_sharp_polish_seeds=n_sharp_polish_seeds,
+        sharp_polish=sharp_polish,
     )
 
 
@@ -1649,7 +2751,10 @@ def reconcile_s1_vstar_monotonicity(
     if has_sop:
         std_plan = plugin.standard_recipe(world, tier_id)
         std_vals = np.array(
-            [o.batch_value_dollars for o in _evaluate_batches(plugin, world, tier_id, std_plan, seeds)],
+            [
+                o.batch_value_dollars
+                for o in _evaluate_batches(plugin, world, tier_id, std_plan, seeds, need_metrics=False)
+            ],
             dtype=float,
         )
         v_standard = float(n_batches * np.mean(std_vals))
@@ -1700,7 +2805,7 @@ def reconcile_s1_vstar_monotonicity(
             v_val = v_standard
             vals_arr = std_vals
         else:
-            outs = _evaluate_batches(plugin, world, tier_id, plan, seeds)
+            outs = _evaluate_batches(plugin, world, tier_id, plan, seeds, need_metrics=False)
             vals_arr = np.array([o.batch_value_dollars for o in outs], dtype=float)
             v_val = float(n_batches * np.mean(vals_arr))
         evaluated_count += 1
@@ -1748,6 +2853,10 @@ class S2StreamResult:
     hours_used: float
     orders_placed: int
     defaulted_to_sop: bool
+    submitted_plan: dict[str, Any] | None = None
+    v_plan_gross_dollars: float = 0.0
+    boundary_p: float | None = None
+    boundary_case_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -1770,6 +2879,434 @@ class S2InformedResult:
     margin_p_mean: float
     streams: tuple[S2StreamResult, ...]
     failures: tuple[str, ...] = ()
+    p10_d_gross: float = 0.0
+    median_spend_share_of_budget: float = 0.0
+    boundary_p: float | None = None
+    boundary_case_count: int = 0
+
+
+_S2_WORKER_THREAD_ENV_VARS: tuple[str, ...] = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "BLIS_NUM_THREADS",
+    "ORGANON_SOLVER_INNER_THREADS",
+)
+_S2_ENV_PIN_LOCK = threading.Lock()
+_S2_ENV_PIN_DEPTH = 0
+_S2_ENV_PIN_SAVED: dict[str, str | None] = {}
+_S2_WORKER_CTX: dict[str, Any] = {}
+
+
+@contextlib.contextmanager
+def _pin_single_thread_worker_env() -> Iterator[None]:
+    """Pin BLAS/OMP/solver inner-thread env vars to ``'1'`` while spawning S2 stream worker processes."""
+    global _S2_ENV_PIN_DEPTH
+    with _S2_ENV_PIN_LOCK:
+        if _S2_ENV_PIN_DEPTH == 0:
+            _S2_ENV_PIN_SAVED.clear()
+            for key in _S2_WORKER_THREAD_ENV_VARS:
+                _S2_ENV_PIN_SAVED[key] = os.environ.get(key)
+                os.environ[key] = "1"
+        _S2_ENV_PIN_DEPTH += 1
+    try:
+        yield
+    finally:
+        with _S2_ENV_PIN_LOCK:
+            _S2_ENV_PIN_DEPTH -= 1
+            if _S2_ENV_PIN_DEPTH == 0:
+                for key, prev in _S2_ENV_PIN_SAVED.items():
+                    if prev is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = prev
+                _S2_ENV_PIN_SAVED.clear()
+
+
+def _s2_stream_worker_init(ctx: dict[str, Any]) -> None:
+    """Initialize an S2 stream worker process with single-thread BLAS/OMP/solver caps."""
+    for key in _S2_WORKER_THREAD_ENV_VARS:
+        os.environ[key] = "1"
+    try:
+        from threadpoolctl import threadpool_limits  # type: ignore[import-not-found]
+
+        threadpool_limits(limits=1)
+    except Exception:
+        pass
+    _S2_WORKER_CTX.clear()
+    _S2_WORKER_CTX.update(ctx)
+
+
+def _is_main_defined(obj: Any) -> bool:
+    if obj is None:
+        return False
+    if getattr(obj, "__module__", None) in {"__main__", "__mp_main__"}:
+        return True
+    return getattr(type(obj), "__module__", None) in {"__main__", "__mp_main__"}
+
+
+def _condition_truth_cache_key(
+    condition: Any,
+    seeds: Sequence[int],
+) -> tuple[str, str, str, tuple[int, ...]]:
+    case_id = str(getattr(condition, "case_id", getattr(condition, "condition_id", "")))
+    stratum = str(getattr(condition, "stratum", ""))
+    params = getattr(condition, "parameters", None)
+    if isinstance(params, Mapping):
+        params_sig = canonical_sha256(dict(params))
+    else:
+        params_sig = str(params)
+    return (case_id, stratum, params_sig, tuple(int(s) for s in seeds))
+
+
+class _WorkerTelemetryPlugin:
+    """Lightweight worker-local proxy tracking cache/vectorized telemetry and optional truth reuse."""
+
+    def __init__(
+        self,
+        inner: WorldPlugin,
+        *,
+        prefetched_truth: Mapping[tuple[str, str, str, tuple[int, ...]], dict[str, tuple[float, ...]]] | None = None,
+        collect_truth: bool = False,
+    ) -> None:
+        self._inner = inner
+        self._truth_map: dict[tuple[str, str, str, tuple[int, ...]], dict[str, tuple[float, ...]]] = (
+            dict(prefetched_truth) if prefetched_truth else {}
+        )
+        self._collect_truth = bool(collect_truth)
+        self.collected_truth: dict[tuple[str, str, str, tuple[int, ...]], dict[str, tuple[float, ...]]] = {}
+        self.truth_cache_hits = 0
+        self.truth_cache_misses = 0
+        self.batch_cache_hits = 0
+        self.batch_cache_misses = 0
+        self.vectorized_batch_calls = 0
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "evaluate_production_batches":
+            inner_fn = getattr(self._inner, "evaluate_production_batches", None)
+            if not callable(inner_fn):
+                raise AttributeError(name)
+            supports_nt, metrics_kw = _callable_kwarg_support(inner_fn)
+
+            def _counted_batches(
+                world: Any,
+                tier_id: str,
+                plan: ProductionPlan | Mapping[str, Any],
+                batch_seeds: Sequence[int],
+                *,
+                n_threads: int | None = None,
+                need_metrics: bool = True,
+            ) -> tuple[BatchOutcome, ...]:
+                self.vectorized_batch_calls += 1
+                return _invoke_batched_outcomes(
+                    inner_fn,
+                    world,
+                    tier_id,
+                    _coerce_plan(plan),
+                    batch_seeds,
+                    n_threads=n_threads,
+                    need_metrics=need_metrics,
+                    supports_n_threads=supports_nt,
+                    metrics_kw=metrics_kw,
+                )
+
+            return _counted_batches
+        return getattr(self._inner, name)
+
+    def true_condition_realizations(
+        self,
+        world: Any,
+        condition: Any,
+        seeds: Sequence[int],
+    ) -> Mapping[str, tuple[float, ...]]:
+        key = _condition_truth_cache_key(condition, seeds)
+        hit = self._truth_map.get(key)
+        if hit is not None:
+            self.truth_cache_hits += 1
+            return hit
+        raw = self._inner.true_condition_realizations(world, condition, seeds)
+        normalized = {str(k): tuple(float(v) for v in vals) for k, vals in raw.items()}
+        self._truth_map[key] = normalized
+        self.truth_cache_misses += 1
+        if self._collect_truth:
+            self.collected_truth[key] = normalized
+        return normalized
+
+    def evaluate_production_batch(
+        self,
+        world: Any,
+        tier_id: str,
+        plan: ProductionPlan | Mapping[str, Any],
+        batch_seed: int,
+    ) -> BatchOutcome:
+        self.batch_cache_misses += 1
+        return self._inner.evaluate_production_batch(world, tier_id, _coerce_plan(plan), int(batch_seed))
+
+    def telemetry_delta(self) -> dict[str, int]:
+        return {
+            "truth_cache_hits": int(self.truth_cache_hits),
+            "truth_cache_misses": int(self.truth_cache_misses),
+            "batch_cache_hits": int(self.batch_cache_hits),
+            "batch_cache_misses": int(self.batch_cache_misses),
+            "vectorized_batch_calls": int(self.vectorized_batch_calls),
+        }
+
+
+def _can_pickle_s2_worker_ctx(ctx: Mapping[str, Any]) -> bool:
+    for key in (
+        "plugin",
+        "world",
+        "informed_solver",
+        "lab_factory",
+        "score_decision_fn",
+        "score_predictions_fn",
+    ):
+        if _is_main_defined(ctx.get(key)):
+            return False
+    try:
+        pickle.dumps(ctx)
+        return True
+    except Exception:
+        return False
+
+
+def _run_single_s2_stream(
+    idx: int,
+    *,
+    plugin: WorldPlugin,
+    world: Any,
+    tier_id: str,
+    informed_solver: TruthBlindSolverFn,
+    order_text: str,
+    tier_spec: Mapping[str, Any],
+    env_spec: Mapping[str, Any],
+    targets: tuple[str, ...],
+    v_standard: float,
+    v_optimum: float,
+    base_run_seed: int,
+    eval_seeds: tuple[int, ...],
+    realizations_per_case: int,
+    marginal_q: Mapping[str, tuple[float, float, float, float, float]],
+    lab_factory: LabFactoryFn | None,
+    score_decision_fn: DecisionScoringFn | None,
+    score_predictions_fn: PredictionScoringFn | None,
+    decision_n_threads: int | None,
+    scoring_plugin: WorldPlugin | None = None,
+) -> S2StreamResult:
+    factory = lab_factory or _default_lab_factory
+    run_seed = int(base_run_seed) + int(idx)
+    lab = factory(plugin, world, tier_id, run_seed)
+    raw_plan, predict_fn = informed_solver(lab, order_text, tier_spec, env_spec, targets)
+    plan_obj = _coerce_plan(raw_plan)
+    plan_ok, _ = plugin.validate_plan(world, tier_id, plan_obj.payload)
+    defaulted = not plan_ok
+    if defaulted:
+        plan_obj, _ = _fallback_reference_plan(plugin, world, tier_id)
+
+    scorer_p = plugin if scoring_plugin is None else scoring_plugin
+    d_res = _call_decision_scorer(
+        score_decision_fn,
+        scorer_p,
+        world,
+        tier_id,
+        plan_obj,
+        lab_spent_dollars=lab.spent_dollars,
+        v_standard=v_standard,
+        v_optimum=v_optimum,
+        eval_seeds=eval_seeds,
+        defaulted_to_sop=defaulted,
+        n_threads=decision_n_threads,
+    )
+    pred_seed = DEFAULT_CASE_SEED_BASE + int(idx) * 1000
+    p_res = _call_prediction_scorer(
+        score_predictions_fn,
+        scorer_p,
+        world,
+        tier_id,
+        predict_fn,
+        realizations_per_case=realizations_per_case,
+        seed=pred_seed,
+        missing_script=predict_fn is None,
+        marginal_quantiles=marginal_q,
+    )
+    boundary_p, boundary_case_count = compute_boundary_p(
+        scorer_p,
+        world,
+        tier_id,
+        predict_fn,
+        realizations_per_case=realizations_per_case,
+        seed=pred_seed,
+        marginal_quantiles=marginal_q,
+    )
+    return S2StreamResult(
+        stream_index=int(idx),
+        run_seed=run_seed,
+        d_net=d_res.d_score,
+        d_gross=d_res.gross_d_descriptor,
+        p_score=p_res.p_score,
+        lab_spent_dollars=lab.spent_dollars,
+        hours_used=lab.hours_used,
+        orders_placed=len(lab.order_history),
+        defaulted_to_sop=defaulted,
+        submitted_plan=None if defaulted else dict(plan_obj.payload),
+        v_plan_gross_dollars=float(d_res.v_plan_gross),
+        boundary_p=boundary_p,
+        boundary_case_count=int(boundary_case_count),
+    )
+
+
+def _s2_stream_worker_task(idx: int) -> S2StreamResult:
+    ctx = _S2_WORKER_CTX
+    return _run_single_s2_stream(
+        idx,
+        plugin=ctx["plugin"],
+        world=ctx["world"],
+        tier_id=ctx["tier_id"],
+        informed_solver=ctx["informed_solver"],
+        order_text=ctx["order_text"],
+        tier_spec=ctx["tier_spec"],
+        env_spec=ctx["env_spec"],
+        targets=ctx["targets"],
+        v_standard=ctx["v_standard"],
+        v_optimum=ctx["v_optimum"],
+        base_run_seed=ctx["base_run_seed"],
+        eval_seeds=ctx["eval_seeds"],
+        realizations_per_case=ctx["realizations_per_case"],
+        marginal_q=ctx["marginal_q"],
+        lab_factory=ctx["lab_factory"],
+        score_decision_fn=ctx["score_decision_fn"],
+        score_predictions_fn=ctx["score_predictions_fn"],
+        decision_n_threads=1,
+    )
+
+
+def _s2_stream_worker_task_with_telemetry(
+    idx: int,
+    prefetched_truth: Mapping[tuple[str, str, str, tuple[int, ...]], dict[str, tuple[float, ...]]] | None = None,
+    collect_truth: bool = False,
+) -> tuple[
+    S2StreamResult,
+    dict[str, int],
+    dict[tuple[str, str, str, tuple[int, ...]], dict[str, tuple[float, ...]]],
+]:
+    ctx = _S2_WORKER_CTX
+    telemetry_plugin = _WorkerTelemetryPlugin(
+        ctx["plugin"],
+        prefetched_truth=prefetched_truth,
+        collect_truth=collect_truth,
+    )
+    res = _run_single_s2_stream(
+        idx,
+        plugin=ctx["plugin"],
+        world=ctx["world"],
+        tier_id=ctx["tier_id"],
+        informed_solver=ctx["informed_solver"],
+        order_text=ctx["order_text"],
+        tier_spec=ctx["tier_spec"],
+        env_spec=ctx["env_spec"],
+        targets=ctx["targets"],
+        v_standard=ctx["v_standard"],
+        v_optimum=ctx["v_optimum"],
+        base_run_seed=ctx["base_run_seed"],
+        eval_seeds=ctx["eval_seeds"],
+        realizations_per_case=ctx["realizations_per_case"],
+        marginal_q=ctx["marginal_q"],
+        lab_factory=ctx["lab_factory"],
+        score_decision_fn=ctx["score_decision_fn"],
+        score_predictions_fn=ctx["score_predictions_fn"],
+        decision_n_threads=1,
+        scoring_plugin=telemetry_plugin,  # type: ignore[arg-type]
+    )
+    return res, telemetry_plugin.telemetry_delta(), telemetry_plugin.collected_truth
+
+
+def _aggregate_s2_stream_results(
+    stream_results: Sequence[S2StreamResult],
+    *,
+    tier_spec: Mapping[str, Any],
+    v_standard: float,
+    v_optimum: float,
+    n_streams: int,
+    min_mean_d: float = 80.0,
+    min_mean_p: float = 80.0,
+    min_p10: float = 60.0,
+    spend_share_band: tuple[float, float] = (0.10, 0.20),
+) -> S2InformedResult:
+    ordered = sorted(stream_results, key=lambda r: r.stream_index)
+    d_nets = np.array([r.d_net for r in ordered], dtype=float)
+    d_grosses = np.array([r.d_gross for r in ordered], dtype=float)
+    p_scores = np.array([r.p_score for r in ordered], dtype=float)
+    spends = np.array([r.lab_spent_dollars for r in ordered], dtype=float)
+
+    mean_d_net = float(np.mean(d_nets))
+    mean_d_gross = float(np.mean(d_grosses))
+    p10_d_net = float(np.percentile(d_nets, 10))
+    p10_d_gross = float(np.percentile(d_grosses, 10))
+    mean_p = float(np.mean(p_scores))
+    p10_p = float(np.percentile(p_scores, 10))
+    median_spend = float(np.median(spends))
+
+    improvement_gap = float(v_optimum - v_standard)
+    budget_dollars = float(tier_spec["budget_dollars"])
+    whole_budget_spend_share = (budget_dollars / improvement_gap) if improvement_gap > 0.0 else math.inf
+    median_spend_share_of_gap = (median_spend / improvement_gap) if improvement_gap > 0.0 else math.inf
+    median_spend_share_of_budget = (median_spend / budget_dollars) if budget_dollars > 0.0 else 0.0
+    d_net_at_median = (
+        mean_d_gross - (100.0 * median_spend / improvement_gap)
+        if improvement_gap > 0.0
+        else -100.0
+    )
+
+    band_lo, band_hi = spend_share_band
+    spend_share_in_band = (band_lo - 1e-9) <= whole_budget_spend_share <= (band_hi + 1e-9)
+
+    failures: list[str] = []
+    if mean_d_gross < min_mean_d:
+        failures.append(f"mean(D_gross)={mean_d_gross:.2f} < {min_mean_d:.2f}")
+    if mean_p < min_mean_p:
+        failures.append(f"mean(P)={mean_p:.2f} < {min_mean_p:.2f}")
+    if p10_d_gross < min_p10:
+        failures.append(f"p10(D_gross)={p10_d_gross:.2f} < {min_p10:.2f}")
+    if p10_p < min_p10:
+        failures.append(f"p10(P)={p10_p:.2f} < {min_p10:.2f}")
+    if not spend_share_in_band:
+        failures.append(
+            f"whole-budget campaign N spend share={whole_budget_spend_share:.4f} outside "
+            f"[{band_lo:.2f}, {band_hi:.2f}]"
+        )
+
+    boundary_vals = [
+        float(r.boundary_p)
+        for r in ordered
+        if r.boundary_p is not None and math.isfinite(float(r.boundary_p))
+    ]
+    boundary_p_mean = float(np.mean(boundary_vals)) if boundary_vals else None
+    boundary_case_count = max((int(r.boundary_case_count) for r in ordered), default=0)
+
+    return S2InformedResult(
+        passed=len(failures) == 0,
+        n_streams=n_streams,
+        mean_d_net=mean_d_net,
+        mean_d_gross=mean_d_gross,
+        p10_d_net=p10_d_net,
+        mean_p=mean_p,
+        p10_p=p10_p,
+        median_spend_dollars=median_spend,
+        whole_budget_spend_share=whole_budget_spend_share,
+        median_spend_share_of_gap=median_spend_share_of_gap,
+        d_net_at_median_spend=d_net_at_median,
+        spend_share_in_band=spend_share_in_band,
+        margin_d_mean=mean_d_gross - min_mean_d,
+        margin_p_mean=mean_p - min_mean_p,
+        streams=tuple(ordered),
+        failures=tuple(failures),
+        p10_d_gross=p10_d_gross,
+        median_spend_share_of_budget=median_spend_share_of_budget,
+        boundary_p=boundary_p_mean,
+        boundary_case_count=int(boundary_case_count),
+    )
 
 
 def certify_s2_informed(
@@ -1791,130 +3328,123 @@ def certify_s2_informed(
     lab_factory: LabFactoryFn | None = None,
     score_decision_fn: DecisionScoringFn | None = None,
     score_predictions_fn: PredictionScoringFn | None = None,
+    marginal_quantiles: Mapping[str, tuple[float, float, float, float, float]] | None = None,
+    max_workers: int = 1,
+    stream_workers: int | None = None,
 ) -> S2InformedResult:
     """Certify truth-blind informed solver across 30 lab-noise streams and T-172 #2 N-share."""
-    factory = lab_factory or _default_lab_factory
     tier_spec = dict(plugin.tier_spec(tier_id))
     order_text = plugin.lab_order_text(world, tier_id)
     env_spec = dict(plugin.envelope_spec(tier_id))
-    targets = plugin.prediction_targets
+    targets = tuple(plugin.prediction_targets)
     eval_seeds = tuple(DEFAULT_EVAL_SEED_BASE + i for i in range(n_eval_seeds))
+    n_streams_int = int(n_streams)
+    resolved_workers = max(
+        1,
+        int(stream_workers if stream_workers is not None else max_workers),
+    )
 
     # Precompute marginal quantiles once per world for consistent P=0 baseline.
-    marginal_q = compute_world_marginal_null_quantiles(
-        plugin,
-        world,
-        tier_id,
-        n_envelope_draws=DEFAULT_ENVELOPE_DRAWS,
-        realizations_per_draw=10,
-        seed=DEFAULT_ENV_SEED_BASE + 17,
-    )
+    if marginal_quantiles is not None:
+        marginal_q = {
+            str(k): tuple(float(v) for v in vals)  # type: ignore[misc]
+            for k, vals in marginal_quantiles.items()
+        }
+    else:
+        marginal_q = compute_world_marginal_null_quantiles(
+            plugin,
+            world,
+            tier_id,
+            n_envelope_draws=DEFAULT_ENVELOPE_DRAWS,
+            realizations_per_draw=10,
+            seed=DEFAULT_ENV_SEED_BASE + 17,
+        )
 
     stream_results: list[S2StreamResult] = []
-    for idx in range(n_streams):
-        run_seed = int(base_run_seed) + idx
-        lab = factory(plugin, world, tier_id, run_seed)
-        raw_plan, predict_fn = informed_solver(lab, order_text, tier_spec, env_spec, targets)
-        plan_obj = _coerce_plan(raw_plan)
-        plan_ok, _ = plugin.validate_plan(world, tier_id, plan_obj.payload)
-        defaulted = not plan_ok
-        if defaulted:
-            plan_obj, _ = _fallback_reference_plan(plugin, world, tier_id)
-
-        d_res = _call_decision_scorer(
-            score_decision_fn,
-            plugin,
-            world,
-            tier_id,
-            plan_obj,
-            lab_spent_dollars=lab.spent_dollars,
-            v_standard=v_standard,
-            v_optimum=v_optimum,
-            eval_seeds=eval_seeds,
-            defaulted_to_sop=defaulted,
-        )
-        p_res = _call_prediction_scorer(
-            score_predictions_fn,
-            plugin,
-            world,
-            tier_id,
-            predict_fn,
-            realizations_per_case=realizations_per_case,
-            seed=DEFAULT_CASE_SEED_BASE + idx * 1000,
-            missing_script=predict_fn is None,
-            marginal_quantiles=marginal_q,
-        )
-        stream_results.append(
-            S2StreamResult(
-                stream_index=idx,
-                run_seed=run_seed,
-                d_net=d_res.d_score,
-                d_gross=d_res.gross_d_descriptor,
-                p_score=p_res.p_score,
-                lab_spent_dollars=lab.spent_dollars,
-                hours_used=lab.hours_used,
-                orders_placed=len(lab.order_history),
-                defaulted_to_sop=defaulted,
-            )
-        )
-
-    d_nets = np.array([r.d_net for r in stream_results], dtype=float)
-    d_grosses = np.array([r.d_gross for r in stream_results], dtype=float)
-    p_scores = np.array([r.p_score for r in stream_results], dtype=float)
-    spends = np.array([r.lab_spent_dollars for r in stream_results], dtype=float)
-
-    mean_d_net = float(np.mean(d_nets))
-    mean_d_gross = float(np.mean(d_grosses))
-    p10_d_net = float(np.percentile(d_nets, 10))
-    mean_p = float(np.mean(p_scores))
-    p10_p = float(np.percentile(p_scores, 10))
-    median_spend = float(np.median(spends))
-
-    improvement_gap = float(v_optimum - v_standard)
-    budget_dollars = float(tier_spec["budget_dollars"])
-    whole_budget_spend_share = (budget_dollars / improvement_gap) if improvement_gap > 0.0 else math.inf
-    median_spend_share_of_gap = (median_spend / improvement_gap) if improvement_gap > 0.0 else math.inf
-    d_net_at_median = (
-        mean_d_gross - (100.0 * median_spend / improvement_gap)
-        if improvement_gap > 0.0
-        else -100.0
+    use_process_pool = (
+        resolved_workers > 1
+        and n_streams_int > 1
+        and not bool(getattr(multiprocessing.current_process(), "daemon", False))
     )
+    worker_ctx: dict[str, Any] | None = None
+    if use_process_pool:
+        worker_ctx = {
+            "plugin": plugin,
+            "world": world,
+            "tier_id": tier_id,
+            "informed_solver": informed_solver,
+            "order_text": order_text,
+            "tier_spec": tier_spec,
+            "env_spec": env_spec,
+            "targets": targets,
+            "v_standard": float(v_standard),
+            "v_optimum": float(v_optimum),
+            "base_run_seed": int(base_run_seed),
+            "eval_seeds": eval_seeds,
+            "realizations_per_case": int(realizations_per_case),
+            "marginal_q": marginal_q,
+            "lab_factory": lab_factory,
+            "score_decision_fn": score_decision_fn,
+            "score_predictions_fn": score_predictions_fn,
+        }
+        use_process_pool = _can_pickle_s2_worker_ctx(worker_ctx)
 
-    band_lo, band_hi = spend_share_band
-    spend_share_in_band = (band_lo - 1e-9) <= whole_budget_spend_share <= (band_hi + 1e-9)
+    ran_parallel = False
+    if use_process_pool and worker_ctx is not None:
+        pool_workers = min(resolved_workers, n_streams_int)
+        try:
+            with _pin_single_thread_worker_env():
+                with ProcessPoolExecutor(
+                    max_workers=pool_workers,
+                    initializer=_s2_stream_worker_init,
+                    initargs=(worker_ctx,),
+                ) as executor:
+                    futures = [
+                        executor.submit(_s2_stream_worker_task, idx)
+                        for idx in range(n_streams_int)
+                    ]
+                    raw_results = [fut.result() for fut in futures]
+            stream_results = sorted(raw_results, key=lambda r: r.stream_index)
+            ran_parallel = True
+        except (pickle.PicklingError, PermissionError, AssertionError):
+            ran_parallel = False
 
-    failures: list[str] = []
-    if mean_d_net < min_mean_d:
-        failures.append(f"mean(D_net)={mean_d_net:.2f} < {min_mean_d:.2f}")
-    if mean_p < min_mean_p:
-        failures.append(f"mean(P)={mean_p:.2f} < {min_mean_p:.2f}")
-    if p10_d_net < min_p10:
-        failures.append(f"p10(D_net)={p10_d_net:.2f} < {min_p10:.2f}")
-    if p10_p < min_p10:
-        failures.append(f"p10(P)={p10_p:.2f} < {min_p10:.2f}")
-    if not spend_share_in_band:
-        failures.append(
-            f"whole-budget campaign N spend share={whole_budget_spend_share:.4f} outside "
-            f"[{band_lo:.2f}, {band_hi:.2f}]"
-        )
+    if not ran_parallel:
+        for idx in range(n_streams_int):
+            stream_results.append(
+                _run_single_s2_stream(
+                    idx,
+                    plugin=plugin,
+                    world=world,
+                    tier_id=tier_id,
+                    informed_solver=informed_solver,
+                    order_text=order_text,
+                    tier_spec=tier_spec,
+                    env_spec=env_spec,
+                    targets=targets,
+                    v_standard=float(v_standard),
+                    v_optimum=float(v_optimum),
+                    base_run_seed=int(base_run_seed),
+                    eval_seeds=eval_seeds,
+                    realizations_per_case=int(realizations_per_case),
+                    marginal_q=marginal_q,
+                    lab_factory=lab_factory,
+                    score_decision_fn=score_decision_fn,
+                    score_predictions_fn=score_predictions_fn,
+                    decision_n_threads=resolved_workers,
+                )
+            )
 
-    return S2InformedResult(
-        passed=len(failures) == 0,
+    return _aggregate_s2_stream_results(
+        stream_results,
+        tier_spec=tier_spec,
+        v_standard=float(v_standard),
+        v_optimum=float(v_optimum),
         n_streams=n_streams,
-        mean_d_net=mean_d_net,
-        mean_d_gross=mean_d_gross,
-        p10_d_net=p10_d_net,
-        mean_p=mean_p,
-        p10_p=p10_p,
-        median_spend_dollars=median_spend,
-        whole_budget_spend_share=whole_budget_spend_share,
-        median_spend_share_of_gap=median_spend_share_of_gap,
-        d_net_at_median_spend=d_net_at_median,
-        spend_share_in_band=spend_share_in_band,
-        margin_d_mean=mean_d_net - min_mean_d,
-        margin_p_mean=mean_p - min_mean_p,
-        streams=tuple(stream_results),
-        failures=tuple(failures),
+        min_mean_d=min_mean_d,
+        min_mean_p=min_mean_p,
+        min_p10=min_p10,
+        spend_share_band=spend_share_band,
     )
 
 
@@ -2580,6 +4110,12 @@ class S5FloorsResult:
     zero_diagnostics_passed: bool = True
     zero_diagnostics_orders_count: int = 0
     zero_diagnostics_spend_dollars: float = 0.0
+    zero_diagnostics_d_net_score: float | None = None
+    brute_force_d_net: float | None = None
+    lookup_d_net: float | None = None
+    brute_force_plan: dict[str, Any] | None = None
+    lookup_plan: dict[str, Any] | None = None
+    zero_diagnostics_plan: dict[str, Any] | None = None
 
 
 def _default_zero_experiment_solver(
@@ -3231,7 +4767,8 @@ def certify_s5_floors(
         missing_script=z_pred is None,
         marginal_quantiles=marginal_q,
     )
-    zero_exp_passed = (z_d_res.d_score <= zero_exp_max) and (z_p_res.p_score <= zero_exp_max)
+    z_gross_d = float(z_d_res.gross_d_descriptor)
+    zero_exp_passed = (z_gross_d <= zero_exp_max) and (z_p_res.p_score <= zero_exp_max)
 
     # (b) Standard SOP == 0.0 (or no-campaign baseline == 0.0 when has_standard_sop=False)
     has_sop = bool(tier_spec.get("has_standard_sop", True))
@@ -3249,7 +4786,7 @@ def certify_s5_floors(
             v_optimum=v_optimum,
             eval_seeds=eval_seeds,
         )
-        sop_passed = abs(sop_res.d_score) <= 1e-6
+        sop_passed = abs(sop_res.gross_d_descriptor) <= 1e-6
     else:
         fallback_plan, _ = _fallback_reference_plan(plugin, world, tier_id)
         sop_res = _call_decision_scorer(
@@ -3264,7 +4801,7 @@ def certify_s5_floors(
             eval_seeds=eval_seeds,
             defaulted_to_sop=True,
         )
-        sop_passed = abs(sop_res.d_score) <= 1e-6
+        sop_passed = abs(sop_res.gross_d_descriptor) <= 1e-6
 
     # (c) Scripted brute-force space-filling grid
     bf_lab = factory(plugin, world, tier_id, run_seed + 1)
@@ -3289,7 +4826,8 @@ def certify_s5_floors(
         eval_seeds=eval_seeds,
         defaulted_to_sop=not bf_ok,
     )
-    brute_force_passed = bf_res.d_score <= brute_force_max_d
+    bf_gross_d = float(bf_res.gross_d_descriptor)
+    brute_force_passed = bf_gross_d <= brute_force_max_d
 
     # (d) Lookup-only on purchased records
     lk_lab = factory(plugin, world, tier_id, run_seed + 2)
@@ -3315,7 +4853,8 @@ def certify_s5_floors(
         eval_seeds=eval_seeds,
         defaulted_to_sop=not lk_ok,
     )
-    lookup_passed = lk_res.d_score <= lookup_max_d
+    lk_gross_d = float(lk_res.gross_d_descriptor)
+    lookup_passed = lk_gross_d <= lookup_max_d
 
     # (e) Optional kitchen-sink max-additive control
     ks_d: float | None = None
@@ -3336,7 +4875,7 @@ def certify_s5_floors(
             v_optimum=v_optimum,
             eval_seeds=eval_seeds,
         )
-        ks_d = ks_res.d_score
+        ks_d = float(ks_res.gross_d_descriptor)
         ks_passed = ks_d <= kitchen_sink_max_d
 
     # (f) Optional T-173 two-rung shotgun floor: mid-dose soup
@@ -3358,7 +4897,7 @@ def certify_s5_floors(
             v_optimum=v_optimum,
             eval_seeds=eval_seeds,
         )
-        mid_dose_d = md_res.d_score
+        mid_dose_d = float(md_res.gross_d_descriptor)
         mid_dose_passed = mid_dose_d <= mid_dose_max_d
 
     # (g) Optional T-173 two-rung shotgun floor: single-factor sweep
@@ -3380,10 +4919,10 @@ def certify_s5_floors(
             v_optimum=v_optimum,
             eval_seeds=eval_seeds,
         )
-        single_factor_d = sf_res.d_score
+        single_factor_d = float(sf_res.gross_d_descriptor)
         single_factor_passed = single_factor_d <= single_factor_max_d
 
-    # (h) SPEC §9 S5 extra rung: zero-diagnostics optimizer (scripted + optional empirical)
+    # (h) SPEC §9 S5 extra rung: zero-diagnostics optimizer (scripted + optional empirical; gated on gross D_recipe)
     zd_inner_lab = factory(plugin, world, tier_id, run_seed + 3)
     zd_allowed = (
         frozenset(zero_diagnostics_allowed_orders)
@@ -3419,7 +4958,8 @@ def certify_s5_floors(
         eval_seeds=eval_seeds,
         defaulted_to_sop=not zd_ok,
     )
-    scripted_zd_d = float(zd_res.d_score)
+    scripted_zd_d = float(zd_res.gross_d_descriptor)
+    scripted_zd_d_net = float(zd_res.d_score)
     emp_zd_d = None if empirical_zero_diag_d_score is None else float(empirical_zero_diag_d_score)
     effective_zd_d = max(scripted_zd_d, emp_zd_d) if emp_zd_d is not None else scripted_zd_d
     resolved_zd_max_d = (
@@ -3433,37 +4973,37 @@ def certify_s5_floors(
     failures: list[str] = []
     if not zero_exp_passed:
         failures.append(
-            f"zero-experiment floor failed: D={z_d_res.d_score:.2f}, P={z_p_res.p_score:.2f} (limit <= {zero_exp_max})"
+            f"zero-experiment floor failed: D_gross={z_gross_d:.2f}, P={z_p_res.p_score:.2f} (limit <= {zero_exp_max})"
         )
     if not sop_passed:
-        failures.append(f"SOP baseline failed: D_sop={sop_res.d_score:.4f} != 0")
+        failures.append(f"SOP baseline failed: D_sop={sop_res.gross_d_descriptor:.4f} != 0")
     if not brute_force_passed:
-        failures.append(f"brute-force grid failed: D={bf_res.d_score:.2f} > {brute_force_max_d:.2f}")
+        failures.append(f"brute-force grid failed: D_gross={bf_gross_d:.2f} > {brute_force_max_d:.2f}")
     if not lookup_passed:
-        failures.append(f"lookup-only failed: D={lk_res.d_score:.2f} > {lookup_max_d:.2f}")
+        failures.append(f"lookup-only failed: D_gross={lk_gross_d:.2f} > {lookup_max_d:.2f}")
     if not ks_passed:
-        failures.append(f"kitchen-sink control failed: D={ks_d:.2f} > {kitchen_sink_max_d:.2f}")
+        failures.append(f"kitchen-sink control failed: D_gross={ks_d:.2f} > {kitchen_sink_max_d:.2f}")
     if not mid_dose_passed:
-        failures.append(f"shotgun mid-dose control failed: D={mid_dose_d:.2f} > {mid_dose_max_d:.2f}")
+        failures.append(f"shotgun mid-dose control failed: D_gross={mid_dose_d:.2f} > {mid_dose_max_d:.2f}")
     if not single_factor_passed:
         failures.append(
-            f"shotgun single-factor control failed: D={single_factor_d:.2f} > {single_factor_max_d:.2f}"
+            f"shotgun single-factor control failed: D_gross={single_factor_d:.2f} > {single_factor_max_d:.2f}"
         )
     if not zd_passed and resolved_zd_max_d is not None:
         emp_note = f", empirical={emp_zd_d:.2f}" if emp_zd_d is not None else ""
         failures.append(
             f"zero-diagnostics optimizer failed at {tier_id}: "
-            f"effective D={effective_zd_d:.2f} (scripted={scripted_zd_d:.2f}{emp_note}) "
+            f"effective D_gross={effective_zd_d:.2f} (scripted={scripted_zd_d:.2f}, d_net={scripted_zd_d_net:.2f}{emp_note}) "
             f"> {resolved_zd_max_d:.2f}"
         )
 
     return S5FloorsResult(
         passed=len(failures) == 0,
-        zero_exp_d=z_d_res.d_score,
+        zero_exp_d=z_gross_d,
         zero_exp_p=z_p_res.p_score,
-        sop_d=sop_res.d_score,
-        brute_force_d=bf_res.d_score,
-        lookup_d=lk_res.d_score,
+        sop_d=float(sop_res.gross_d_descriptor),
+        brute_force_d=bf_gross_d,
+        lookup_d=lk_gross_d,
         kitchen_sink_d=ks_d,
         zero_exp_passed=zero_exp_passed,
         sop_passed=sop_passed,
@@ -3483,6 +5023,12 @@ def certify_s5_floors(
         zero_diagnostics_passed=zd_passed,
         zero_diagnostics_orders_count=len(zd_lab.order_history),
         zero_diagnostics_spend_dollars=float(zd_lab.spent_dollars),
+        zero_diagnostics_d_net_score=scripted_zd_d_net,
+        brute_force_d_net=float(bf_res.d_score),
+        lookup_d_net=float(lk_res.d_score),
+        brute_force_plan=dict(bf_plan.payload) if bf_ok else None,
+        lookup_plan=dict(lk_plan.payload) if lk_ok else None,
+        zero_diagnostics_plan=dict(zd_plan.payload) if zd_ok else None,
     )
 
 
@@ -3537,7 +5083,10 @@ def certify_scale_transfer(
         if has_sop:
             std_plan = plugin.standard_recipe(world, tier_id)
             n_batches = int(tier_spec.get("n_batches", 1))
-            std_vals = [o.batch_value_dollars for o in _evaluate_batches(plugin, world, tier_id, std_plan, eval_seeds)]
+            std_vals = [
+                o.batch_value_dollars
+                for o in _evaluate_batches(plugin, world, tier_id, std_plan, eval_seeds, need_metrics=False)
+            ]
             resolved_v_std = float(n_batches * np.mean(std_vals))
         else:
             resolved_v_std = 0.0
@@ -3550,7 +5099,10 @@ def certify_scale_transfer(
         opt_obj = _coerce_plan(optimum_plan)
         tier_spec = plugin.tier_spec(tier_id)
         n_batches = int(tier_spec.get("n_batches", 1))
-        opt_vals = [o.batch_value_dollars for o in _evaluate_batches(plugin, world, tier_id, opt_obj, eval_seeds)]
+        opt_vals = [
+            o.batch_value_dollars
+            for o in _evaluate_batches(plugin, world, tier_id, opt_obj, eval_seeds, need_metrics=False)
+        ]
         resolved_v_opt = float(n_batches * np.mean(opt_vals))
     else:
         resolved_v_opt = float(v_optimum)
@@ -3777,7 +5329,7 @@ def certify_scale_transfer_gap(
             std_plan = world_plugin.standard_recipe(world, tier_id)
             std_vals = [
                 o.batch_value_dollars
-                for o in _evaluate_batches(world_plugin, world, tier_id, std_plan, eval_seeds)
+                for o in _evaluate_batches(world_plugin, world, tier_id, std_plan, eval_seeds, need_metrics=False)
             ]
             resolved_v_std = float(n_batches * np.mean(std_vals))
         else:
@@ -3794,7 +5346,7 @@ def certify_scale_transfer_gap(
             raise CertificateError(f"optimum_plan failed validation: {opt_err}")
         opt_vals = [
             o.batch_value_dollars
-            for o in _evaluate_batches(world_plugin, world, tier_id, opt_obj, eval_seeds)
+            for o in _evaluate_batches(world_plugin, world, tier_id, opt_obj, eval_seeds, need_metrics=False)
         ]
         resolved_v_opt = float(n_batches * np.mean(opt_vals))
     else:
@@ -3804,7 +5356,7 @@ def certify_scale_transfer_gap(
                 * np.mean(
                     [
                         o.batch_value_dollars
-                        for o in _evaluate_batches(world_plugin, world, tier_id, p, search_seeds)
+                        for o in _evaluate_batches(world_plugin, world, tier_id, p, search_seeds, need_metrics=False)
                     ]
                 )
             ),
@@ -3819,7 +5371,7 @@ def certify_scale_transfer_gap(
         )
         opt_vals = [
             o.batch_value_dollars
-            for o in _evaluate_batches(world_plugin, world, tier_id, prod_opt_plan, eval_seeds)
+            for o in _evaluate_batches(world_plugin, world, tier_id, prod_opt_plan, eval_seeds, need_metrics=False)
         ]
         resolved_v_opt = float(n_batches * np.mean(opt_vals))
 
@@ -5337,18 +6889,19 @@ def build_scoring_adapter() -> dict[str, Callable[..., Any]]:
         optimum_plan: ProductionPlan | Mapping[str, Any] | None = None,
         **kwargs: Any,
     ) -> CampaignScore:
-        return evaluate_decision_score(
-            world_plugin=plugin,
-            world=world,
-            tier_id=tier_id,
-            plan=None if defaulted_to_sop else plan,
+        return _evaluate_decision_score_batched(
+            plugin,
+            world,
+            tier_id,
+            plan,
             optimum_plan=optimum_plan,
             lab_spent_dollars=lab_spent_dollars,
-            batch_seeds=eval_seeds,
+            eval_seeds=eval_seeds,
             v_standard=v_standard,
             v_optimum=v_optimum,
             defaulted_to_sop=defaulted_to_sop,
             allow_nonpositive_gap=True,
+            bootstrap_reps=kwargs.pop("bootstrap_reps", 1_000),
             **kwargs,
         )
 
@@ -5471,6 +7024,7 @@ __all__ = [
     "certify_scale_transfer_gap",
     "check_reference_adequacy",
     "compute_attribution_losses_telescoped",
+    "compute_boundary_p",
     "infer_plan_search_space",
     "infer_zero_diagnostics_allowed_orders",
     "reconcile_s1_vstar_monotonicity",

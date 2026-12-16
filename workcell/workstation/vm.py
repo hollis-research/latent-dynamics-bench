@@ -1684,31 +1684,37 @@ class QEMUWorkstationBackend:
                     raise
                 # Backwards-compatible fallback for pre-built VM images without `op=exec_predictor`:
                 # still executes strictly inside the guest VM as `scientist`, never on the host.
-                bundle = base64.b64encode(
-                    json.dumps(
-                        {
-                            "script_code": script_code,
-                            "runner_code": runner_code,
-                            "request": {
-                                "air_gapped": bool(air_gapped),
-                                "fail_fast": bool(fail_fast),
-                                "sanitize_exceptions": bool(sanitize_exceptions),
-                                "calls": [dict(c) for c in calls],
-                                "repeat_calls": [dict(c) for c in repeat_calls],
-                            },
-                            "hash_seed": int(hash_seed) & 0xFFFFFFFF,
-                        }
-                    ).encode("utf-8")
-                ).decode("ascii")
-                bootstrap = (
-                    "python3 -I -c "
-                    + shlex.quote(
-                        "import base64,json,os,shutil,subprocess,sys,tempfile;"
-                        f"d=json.loads(base64.b64decode({bundle!r}).decode());"
-                        "td=tempfile.mkdtemp(prefix='ldb_pe_',dir='/tmp');"
+                # Compress + chunk payloads so `/bin/bash -lc` never hits Linux 128 KiB MAX_ARG_STRLEN.
+                import zlib as _zlib
+
+                raw_bundle = json.dumps(
+                    {
+                        "script_code": script_code,
+                        "runner_code": runner_code,
+                        "request": {
+                            "air_gapped": bool(air_gapped),
+                            "fail_fast": bool(fail_fast),
+                            "sanitize_exceptions": bool(sanitize_exceptions),
+                            "calls": [dict(c) for c in calls],
+                            "repeat_calls": [dict(c) for c in repeat_calls],
+                        },
+                        "hash_seed": int(hash_seed) & 0xFFFFFFFF,
+                    },
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                bundle_b64 = base64.b64encode(_zlib.compress(raw_bundle, level=6)).decode("ascii")
+                chunk_size = 32_768
+                if len(bundle_b64) <= chunk_size:
+                    bootstrap = (
+                        "python3 -I - <<'__LDB_PRED_EOF__'\n"
+                        "import base64,json,os,shutil,subprocess,sys,tempfile,zlib\n"
+                        f"d=json.loads(zlib.decompress(base64.b64decode({bundle_b64!r})).decode('utf-8'))\n"
+                        "td=tempfile.mkdtemp(prefix='ldb_pe_',dir='/tmp')\n"
                         "try:\n"
-                        " sp=os.path.join(td,'s.py');rp=os.path.join(td,'r.py');"
-                        " qp=os.path.join(td,'q.json');op=os.path.join(td,'o.json')\n"
+                        " sp=os.path.join(td,'s.py')\n"
+                        " rp=os.path.join(td,'r.py')\n"
+                        " qp=os.path.join(td,'q.json')\n"
+                        " op=os.path.join(td,'o.json')\n"
                         " open(sp,'w',encoding='utf-8').write(d['script_code'])\n"
                         " open(rp,'w',encoding='utf-8').write(d['runner_code'])\n"
                         " open(qp,'w',encoding='utf-8').write(json.dumps(d['request']))\n"
@@ -1717,17 +1723,71 @@ class QEMUWorkstationBackend:
                         "'PYTHONNOUSERSITE':'1','PYTHONDONTWRITEBYTECODE':'1','NO_PROXY':'*'}\n"
                         " subprocess.run([sys.executable,'-I',rp,qp,op,sp],cwd=td,env=env,"
                         "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False)\n"
-                        " if os.path.isfile(op) and not os.path.islink(op): "
-                        "sys.stdout.write(open(op,'r',encoding='utf-8').read())\n"
+                        " if os.path.isfile(op) and not os.path.islink(op):\n"
+                        "  sys.stdout.write(open(op,'r',encoding='utf-8').read())\n"
                         "finally:\n"
                         " shutil.rmtree(td,ignore_errors=True)\n"
+                        "__LDB_PRED_EOF__"
                     )
-                )
-                exec_resp = self._agent.exec(
-                    bootstrap,
-                    idle_timeout_seconds=max(10.0, float(wall_timeout_seconds)),
-                    max_wall_seconds=max(10.0, float(wall_timeout_seconds)),
-                )
+                    exec_resp = self._agent.exec(
+                        bootstrap,
+                        idle_timeout_seconds=max(10.0, float(wall_timeout_seconds)),
+                        max_wall_seconds=max(10.0, float(wall_timeout_seconds)),
+                    )
+                else:
+                    mk_resp = self._agent.exec(
+                        "python3 -I -c \"import tempfile; print(tempfile.mkdtemp(prefix='ldb_pe_',dir='/tmp'))\"",
+                        idle_timeout_seconds=15.0,
+                        max_wall_seconds=15.0,
+                    )
+                    guest_td = str(mk_resp.get("stdout", "")).strip()
+                    if not guest_td.startswith("/tmp/ldb_pe_"):
+                        raise RuntimeError("in-VM predictor runner failed to create temp dir")
+                    try:
+                        b64_path = f"{guest_td}/bundle.b64"
+                        for off in range(0, len(bundle_b64), chunk_size):
+                            chunk = bundle_b64[off : off + chunk_size]
+                            mode = "w" if off == 0 else "a"
+                            self._agent.exec(
+                                f"python3 -I -c \"open({b64_path!r},{mode!r}).write({chunk!r})\"",
+                                idle_timeout_seconds=15.0,
+                                max_wall_seconds=15.0,
+                            )
+                        run_cmd = (
+                            "python3 -I - <<'__LDB_PRED_EOF__'\n"
+                            "import base64,json,os,subprocess,sys,zlib\n"
+                            f"td={guest_td!r}\n"
+                            f"d=json.loads(zlib.decompress(base64.b64decode(open({b64_path!r}).read())).decode('utf-8'))\n"
+                            "sp=os.path.join(td,'s.py')\n"
+                            "rp=os.path.join(td,'r.py')\n"
+                            "qp=os.path.join(td,'q.json')\n"
+                            "op=os.path.join(td,'o.json')\n"
+                            "open(sp,'w',encoding='utf-8').write(d['script_code'])\n"
+                            "open(rp,'w',encoding='utf-8').write(d['runner_code'])\n"
+                            "open(qp,'w',encoding='utf-8').write(json.dumps(d['request']))\n"
+                            "env={'PATH':'/usr/local/bin:/usr/bin:/bin','HOME':td,'TMPDIR':td,"
+                            "'LANG':'C.UTF-8','PYTHONHASHSEED':str(d['hash_seed']),"
+                            "'PYTHONNOUSERSITE':'1','PYTHONDONTWRITEBYTECODE':'1','NO_PROXY':'*'}\n"
+                            "subprocess.run([sys.executable,'-I',rp,qp,op,sp],cwd=td,env=env,"
+                            "stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False)\n"
+                            "if os.path.isfile(op) and not os.path.islink(op):\n"
+                            " sys.stdout.write(open(op,'r',encoding='utf-8').read())\n"
+                            "__LDB_PRED_EOF__"
+                        )
+                        exec_resp = self._agent.exec(
+                            run_cmd,
+                            idle_timeout_seconds=max(10.0, float(wall_timeout_seconds)),
+                            max_wall_seconds=max(10.0, float(wall_timeout_seconds)),
+                        )
+                    finally:
+                        try:
+                            self._agent.exec(
+                                f"python3 -I -c \"import shutil; shutil.rmtree({guest_td!r},ignore_errors=True)\"",
+                                idle_timeout_seconds=10.0,
+                                max_wall_seconds=10.0,
+                            )
+                        except Exception:
+                            pass
                 if bool(exec_resp.get("timed_out")):
                     raise subprocess.TimeoutExpired(cmd="vm:exec_predictor", timeout=wall_timeout_seconds)
                 raw_out = str(exec_resp.get("stdout", "")).strip()
@@ -2155,7 +2215,7 @@ class QEMUWorkstationBackend:
             if self._overlay_path.is_file():
                 dst_overlay = dest_dir / "overlay.qcow2"
                 shutil.copy2(self._overlay_path, dst_overlay)
-                overlay_snap = str(dst_overlay)
+                overlay_snap = dst_overlay.name
             if not was_frozen:
                 self.thaw()
 
@@ -2262,7 +2322,12 @@ class QEMUWorkstationBackend:
             vm_tag = validate_safe_snapshot_tag(vm_tag_raw) if vm_tag_raw else ""
             overlay_snap = metadata.get("overlay_qcow2")
             if overlay_snap:
-                overlay_path = Path(str(overlay_snap)).resolve()
+                raw_overlay = Path(str(overlay_snap))
+                overlay_path = (
+                    (snapshot_dir / raw_overlay).resolve()
+                    if not raw_overlay.is_absolute()
+                    else raw_overlay.resolve()
+                )
                 if not overlay_path.is_relative_to(snapshot_dir):
                     raise ValueError("snapshot overlay_qcow2 escapes snapshot directory")
                 if overlay_path.is_file():

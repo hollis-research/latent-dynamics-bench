@@ -852,7 +852,25 @@ class LabService:
 
     def get_catalogue(self) -> dict[str, Any]:
         with self._lock:
-            cat = self._world_plugin.equipment_catalogue(self._tier_id)
+            cat_fn = self._world_plugin.equipment_catalogue
+            cat = None
+            try:
+                sig = inspect.signature(cat_fn)
+                accepts_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD
+                    for p in sig.parameters.values()
+                )
+                kwargs: dict[str, Any] = {}
+                if "sim_now_iso" in sig.parameters or accepts_var_kw:
+                    kwargs["sim_now_iso"] = self._clock.now_iso
+                if "world" in sig.parameters or accepts_var_kw:
+                    kwargs["world"] = self._world
+                if kwargs:
+                    cat = cat_fn(self._tier_id, **kwargs)
+            except (TypeError, ValueError):
+                cat = None
+            if cat is None:
+                cat = cat_fn(self._tier_id)
             return dict(
                 _scrub_catalogue_cents(
                     canonicalize_value(cat),
@@ -2226,8 +2244,11 @@ class LabService:
         return service
 
 
-class _ThreadingUnixStreamServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
+if hasattr(socketserver, "UnixStreamServer"):
+    class _ThreadingUnixStreamServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        daemon_threads = True
+else:  # pragma: no cover - Windows lacks AF_UNIX stream server in socketserver
+    _ThreadingUnixStreamServer = None  # type: ignore[assignment,misc]
 
 
 def _make_request_handler(service: LabService) -> type[BaseHTTPRequestHandler]:

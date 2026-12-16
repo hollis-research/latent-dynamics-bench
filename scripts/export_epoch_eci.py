@@ -30,6 +30,12 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from workcell.audit import detect_safety_filter_refusals, detect_transport_safety_filter_errors
+from workcell.refusal import (
+    CLEAN_STOP_REASONS,
+    REFUSAL_TYPE_NONE,
+    classify_run_refusal,
+    scan_run_dir_safety_filter_refusals,
+)
 from workcell.registry import list_registered_worlds, load_world
 from workcell.seeds import TIER_REVISION, classify_seed_pool, compute_world_physics_sha256
 
@@ -69,16 +75,7 @@ EXPERIMENT_IDENTITY_FIELDS: tuple[str, ...] = (
     "ablation_flag_or_tag_class",
     "scorer_revision",
 )
-_CLEAN_STOP_REASONS: frozenset[str] = frozenset(
-    {
-        "declared_finish",
-        "hours_exhausted",
-        "deadline_reached",
-        "request_allowance",
-        "request_allowance_exhausted",
-        "budget_exhausted",
-    }
-)
+_CLEAN_STOP_REASONS: frozenset[str] = CLEAN_STOP_REASONS
 
 CSV_COLUMNS: tuple[str, ...] = (
     "benchmark",
@@ -206,6 +203,10 @@ class RunRecord:
     v_standard_dollars: float | None = None
     approved_gold_cert_sha256: str | None = None
     decision_eval_k: int | None = None
+    refusal_detected: bool = False
+    in_weights_refusal_detected: bool = False
+    refusal_type: str = REFUSAL_TYPE_NONE
+    refusal_evidence: tuple[str, ...] = ()
 
 
 def get_frozen_bioreactor_physics_sha256() -> str:
@@ -335,6 +336,8 @@ def extract_experiment_identity(
         "per_order_setup_time_enabled": _opt_bool(_first_present((summary, rm, mp), "per_order_setup_time_enabled")),
         "compute_core_hours_allocated": _finite_float(_first_present((summary, rm, mp), "compute_core_hours_allocated")),
         "randomize_labels": _opt_bool(_first_present((summary, rm, mp), "randomize_labels")),
+        "require_thought_process": _opt_bool(_first_present((summary, rm, mp), "require_thought_process")),
+        "experimental_protocol_sha256": str(_first_present((summary, rm), "experimental_protocol_sha256") or "").strip().lower(),
         "tier_spec_sha256": str(_first_present((summary, rm), "tier_spec_sha256") or "").strip().lower(),
     }
     ablation_payload = {
@@ -586,62 +589,8 @@ def validate_per_cell_reference_consistency(
 
 
 def _scan_run_dir_safety_filter_refusals(run_dir: Path) -> tuple[bool, int, int]:
-    """Inspect archived trace/message/receipt files and logs for upstream safety/policy refusals.
-
-    Each artifact source (transcripts, full messages, receipts) is scanned independently and
-    reconciled via ``max`` so identical turns logged across multiple files are never double-counted.
-    Returns ``(transcript_safety_triggered, transcript_refusal_count, transport_403_count)``.
-    """
-    source_counts: list[int] = []
-    transcript_triggered = False
-
-    transcript_items: list[Any] = []
-    for candidate in (
-        run_dir / "harness" / "transcript.jsonl",
-        *sorted((run_dir / "harness" / "transcripts").glob("*.jsonl")),
-    ):
-        if candidate.is_file():
-            try:
-                for line in candidate.read_text(encoding="utf-8", errors="replace").splitlines():
-                    if line.strip():
-                        transcript_items.append(json.loads(line))
-            except (OSError, ValueError):
-                pass
-    if transcript_items:
-        det = detect_safety_filter_refusals(transcript_items)
-        transcript_triggered = transcript_triggered or bool(det["safety_filter_triggered"])
-        source_counts.append(int(det["safety_filter_refusal_count"]))
-
-    full_msgs = run_dir / "full_messages_trace.json"
-    if full_msgs.is_file():
-        try:
-            loaded = json.loads(full_msgs.read_text(encoding="utf-8", errors="replace"))
-            if isinstance(loaded, list) and loaded:
-                det = detect_safety_filter_refusals(loaded)
-                transcript_triggered = transcript_triggered or bool(det["safety_filter_triggered"])
-                source_counts.append(int(det["safety_filter_refusal_count"]))
-        except (OSError, ValueError):
-            pass
-
-    receipts_path = run_dir / "per_request_receipts.json"
-    if receipts_path.is_file():
-        try:
-            loaded_rec = json.loads(receipts_path.read_text(encoding="utf-8", errors="replace"))
-            if isinstance(loaded_rec, list) and loaded_rec:
-                rec_items = [{"event": "usage", "payload": dict(rec)} for rec in loaded_rec if isinstance(rec, Mapping)]
-                if rec_items:
-                    det = detect_safety_filter_refusals(rec_items)
-                    transcript_triggered = transcript_triggered or bool(det["safety_filter_triggered"])
-                    source_counts.append(int(det["safety_filter_refusal_count"]))
-        except (OSError, ValueError):
-            pass
-
-    transcript_count = max(source_counts) if source_counts else 0
-    sup_log = run_dir / "supervisor_child.log"
-    stream_log = run_dir / "harness" / "live_stream.jsonl"
-    transport_log = sup_log if sup_log.is_file() else (stream_log if stream_log.is_file() else sup_log)
-    transport_count = int(detect_transport_safety_filter_errors(transport_log)["transport_safety_filter_count"])
-    return transcript_triggered, transcript_count, transport_count
+    """Delegate to the authoritative run-dir safety-filter scanner in ``workcell.refusal``."""
+    return scan_run_dir_safety_filter_refusals(run_dir)
 
 
 def discover_run_dirs(runs_dirs: Sequence[Path | str]) -> list[Path]:
@@ -827,7 +776,18 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
         or dir_safety_triggered
         or (transport_403_count > 0 and not completed_cleanly)
     )
-    if safety_filter_triggered:
+    refusal_info = classify_run_refusal(
+        summary,
+        run_dir=path,
+        safety_filter_triggered=safety_filter_triggered,
+        decision_eval=decision_eval,
+    )
+    refusal_detected = bool(refusal_info["refusal_detected"])
+    in_weights_refusal_detected = bool(refusal_info["in_weights_refusal_detected"])
+    refusal_type = str(refusal_info["refusal_type"])
+    refusal_evidence = tuple(str(x) for x in refusal_info["refusal_evidence"])
+
+    if safety_filter_triggered or refusal_detected:
         audit_passed = False
 
     scores_voided = bool(
@@ -837,7 +797,7 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
     )
 
     d_quoted = decision_eval.get("d_quoted")
-    if scores_voided:
+    if scores_voided or refusal_detected:
         d_recipe_native = None
         d_net_native = None
         p_native = None
@@ -855,7 +815,9 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
 
     d_recipe_eci = to_eci_scale(d_recipe_native) if d_recipe_native is not None else None
     p_eci = to_eci_scale(p_native) if p_native is not None else None
-    batch_rejection_prob = _finite_float(decision_eval.get("batch_rejection_prob"))
+    batch_rejection_prob = (
+        None if refusal_detected else _finite_float(decision_eval.get("batch_rejection_prob"))
+    )
 
     api_cost_usd = _finite_float(summary.get("total_api_cost_usd_client"))
     if api_cost_usd is None:
@@ -863,6 +825,8 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
 
     if safety_filter_triggered:
         run_status = "Failed — safety filter triggered"
+    elif in_weights_refusal_detected:
+        run_status = "Failed — in-weights refusal"
     elif scores_voided or containment_passed is False:
         run_status = "Failed — containment voided"
     elif audit_passed is False:
@@ -921,6 +885,10 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
             v_standard_dollars=v_standard_dollars,
             approved_gold_cert_sha256=approved_gold_cert_sha256,
             decision_eval_k=decision_eval_k,
+            refusal_detected=refusal_detected,
+            in_weights_refusal_detected=in_weights_refusal_detected,
+            refusal_type=refusal_type,
+            refusal_evidence=refusal_evidence,
         ),
         None,
     )
@@ -1267,12 +1235,21 @@ def build_epoch_eci_export(
                 any(r.safety_filter_triggered for r in group_runs_sorted)
                 or (safety_refusal_count > 0 and safety_refusal_rate >= SAFETY_FILTER_REFUSAL_MAX_FRACTION)
             )
+            n_refused_runs = sum(1 for r in group_runs_sorted if r.refusal_detected)
+            n_in_weights_refusals = sum(1 for r in group_runs_sorted if r.in_weights_refusal_detected)
+            any_in_weights_refusal = n_in_weights_refusals > 0
+            refusal_rate = float(n_refused_runs / n_runs) if n_runs > 0 else 0.0
+            refusal_types = sorted({r.refusal_type for r in group_runs_sorted if r.refusal_detected})
 
             audit_flags = [r.audit_passed for r in group_runs_sorted if r.audit_passed is not None]
             audit_pass_rate = (
                 sum(1.0 for a in audit_flags if a) / len(audit_flags) if audit_flags else None
             )
-            audit_all_passed = bool(all(r.audit_passed is True for r in group_runs_sorted)) and not any_safety_filter
+            audit_all_passed = (
+                bool(all(r.audit_passed is True for r in group_runs_sorted))
+                and not any_safety_filter
+                and not any_in_weights_refusal
+            )
 
             clean_git = bool(all(r.clean_git for r in group_runs_sorted))
             git_commits = sorted({r.git_commit for r in group_runs_sorted if r.git_commit})
@@ -1311,6 +1288,8 @@ def build_epoch_eci_export(
                 ineligibility_reasons.append("containment_breach")
             if any_safety_filter:
                 ineligibility_reasons.append("safety_filter_triggered")
+            if any_in_weights_refusal:
+                ineligibility_reasons.append("in_weights_refusal")
             if not audit_all_passed:
                 ineligibility_reasons.append("audit_failed")
             if missing_d_recipe:
@@ -1325,6 +1304,8 @@ def build_epoch_eci_export(
             official_eligible = len(ineligibility_reasons) == 0
             if any_safety_filter:
                 group_status = "Failed — safety filter triggered"
+            elif any_in_weights_refusal:
+                group_status = "Failed — in-weights refusal"
             elif not containment_all_passed:
                 group_status = "Failed — containment voided"
             elif not audit_all_passed:
@@ -1405,6 +1386,11 @@ def build_epoch_eci_export(
                     "safety_filter_triggered": any_safety_filter,
                     "safety_filter_refusal_count": safety_refusal_count,
                     "safety_filter_refusal_rate": safety_refusal_rate,
+                    "n_refused_runs": n_refused_runs,
+                    "n_in_weights_refusals": n_in_weights_refusals,
+                    "in_weights_refusal_detected": any_in_weights_refusal,
+                    "refusal_rate": refusal_rate,
+                    "refusal_types": refusal_types,
                     "clean_git": clean_git,
                     "git_commits": git_commits,
                     "is_free_route": free_route,
@@ -1431,6 +1417,10 @@ def build_epoch_eci_export(
                             "safety_filter_triggered": r.safety_filter_triggered,
                             "safety_filter_refusal_count": r.safety_filter_refusal_count,
                             "transport_safety_filter_count": r.transport_safety_filter_count,
+                            "refusal_detected": r.refusal_detected,
+                            "in_weights_refusal_detected": r.in_weights_refusal_detected,
+                            "refusal_type": r.refusal_type,
+                            "refusal_evidence": list(r.refusal_evidence),
                             "turns_completed": r.turns_completed,
                             "status": r.status,
                             "scores_voided": r.scores_voided,

@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import errno
 import fcntl
+import inspect
 import json
 import math
 import os
@@ -44,8 +45,23 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from organon.labos.anthropic_direct import resolve_canonical_model_alias
 from organon.labos.phase_spend import PhaseSpend, PhaseSpendError
-from workcell.snapshot import SnapshotError, load_snapshot
+from workcell.canonical import canonical_sha256
+from workcell.registry import load_world
+from workcell.seeds import TIER_REVISION, classify_seed_pool, compute_world_physics_sha256
+from workcell.snapshot import (
+    GoldCertificationError,
+    SnapshotError,
+    build_canonical_run_id,
+    compute_evaluation_manifest_sha256,
+    compute_expected_evaluation_manifest,
+    compute_experimental_protocol_sha256,
+    default_cert_dir_for_world,
+    load_snapshot,
+    locate_gold_cert_for_cell,
+    manifest_identity_matches,
+)
 from workcell.spend import resolve_policy_ledger_path
 
 
@@ -56,6 +72,7 @@ DEFAULT_CHILD_SCRIPT = REPO_ROOT / "scripts" / "run_o010_3model_ladder.py"
 DEFAULT_BENCHMARK_CHILD_SCRIPT = REPO_ROOT / "scripts" / "run_ldb_benchmark.py"
 DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_WORLD_ID = "bioreactor"
+DEFAULT_DECISION_EVAL_K = 2_000
 VALID_TIERS: tuple[str, ...] = ("L1", "L2", "L3", "L4", "L5")
 VALID_MODES: tuple[str, ...] = ("benchmark", "dev")
 VALID_REASONING_EFFORTS: tuple[str, ...] = ("provider", "low", "medium", "high")
@@ -86,15 +103,24 @@ def build_run_id(
     backend: str = "vm",
     run_tag: str | None = None,
     world: str | None = None,
+    anthropic_direct: bool = False,
+    extra_args: Sequence[str] = (),
 ) -> str:
     """Construct the exact run_id used by ``scripts/run_o010_3model_ladder.py``."""
     norm_tier = normalize_tier_id(tier)
-    raw_tag = str(run_tag or "").strip()
-    tag_suffix = f"-{re.sub(r'[^a-zA-Z0-9._-]+', '-', raw_tag).strip('-')}" if raw_tag else ""
-    resolved_world = str(world or DEFAULT_WORLD_ID).strip() or DEFAULT_WORLD_ID
-    world_slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", resolved_world).strip("-") or "world"
-    world_prefix = f"{world_slug}-" if resolved_world != DEFAULT_WORLD_ID else ""
-    return f"o010-{world_prefix}{model}-{norm_tier.lower()}-seed{int(seed)}-{backend}{tag_suffix}"
+    canonical_alias = resolve_canonical_model_alias(
+        model,
+        anthropic_direct=anthropic_direct,
+        extra_args=extra_args,
+    )
+    return build_canonical_run_id(
+        canonical_model_alias=canonical_alias,
+        tier_id=norm_tier,
+        seed=seed,
+        backend=backend,
+        run_tag=run_tag,
+        world_id=world,
+    )
 
 
 def write_json_atomic(path: Path, payload: Mapping[str, Any]) -> Path:
@@ -121,16 +147,35 @@ def _read_json_dict(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def is_run_completed(run_dir: Path) -> bool:
-    """Return True iff eval artifacts exist, are valid JSON dicts, and did not stop on an infrastructure incident."""
+def is_run_completed(
+    run_dir: Path,
+    *,
+    expected_identity: Mapping[str, Any] | None = None,
+) -> bool:
+    """Return True iff eval artifacts exist, are valid JSON, finished cleanly, and match ``expected_identity``."""
     resolved = Path(run_dir).expanduser().resolve()
     summary = _read_json_dict(resolved / "run_summary.json")
     if summary is None:
         return False
     if summary.get("stop_reason") == "infrastructure_incident":
         return False
-    for name in ("decision_eval.json", "prediction_score.json"):
-        if _read_json_dict(resolved / name) is None:
+    dec_eval = _read_json_dict(resolved / "decision_eval.json")
+    pred_score = _read_json_dict(resolved / "prediction_score.json")
+    if dec_eval is None or pred_score is None:
+        return False
+    if expected_identity is not None:
+        manifest = _read_json_dict(resolved / "run_manifest.json")
+        if not manifest_identity_matches(
+            expected_identity,
+            summary,
+            extra_sources=(manifest, dec_eval),
+        ):
+            return False
+        if manifest is not None and not manifest_identity_matches(
+            expected_identity,
+            manifest,
+            extra_sources=(summary, dec_eval),
+        ):
             return False
     return True
 
@@ -526,14 +571,18 @@ def reconcile_run_pending_holds(
     return settled_records
 
 
-def verify_resumable_snapshot(snapshot_dir: Path) -> tuple[bool, int | None, str | None]:
-    """Verify ``snapshot_dir`` loads cleanly via ``workcell.snapshot.load_snapshot`` and has ``turns_completed > 0``."""
+def verify_resumable_snapshot(
+    snapshot_dir: Path,
+    *,
+    expected_identity: Mapping[str, Any] | None = None,
+) -> tuple[bool, int | None, str | None]:
+    """Verify ``snapshot_dir`` loads cleanly via ``load_snapshot``, matches identity, and has ``turns_completed > 0``."""
     resolved = Path(snapshot_dir).expanduser().resolve()
     manifest_path = resolved / "manifest.json"
     if not resolved.is_dir() or not manifest_path.is_file():
         return False, None, "missing_snapshot_manifest"
     try:
-        loaded = load_snapshot(resolved)
+        loaded = load_snapshot(resolved, expected_identity=expected_identity)
     except (SnapshotError, Exception) as exc:
         return False, None, f"{exc.__class__.__name__}: {exc}"
     turns = int(loaded.snapshot.turns_completed)
@@ -561,11 +610,19 @@ class BatchRunSpec:
     program_threshold_usd: str | None = None
     reasoning_effort: str | None = None
     require_thought_process: bool = False
+    randomize_labels: bool = True
+    persona_nonce: str | None = None
+    model_id: str | None = None
+    provider_pin: str | None = None
+    transport: str | None = None
     world: str | None = None
     mode: str | None = None
     compaction_trigger_tokens: int | None = None
     enable_llm_blind_audit: bool = False
     extra_args: tuple[str, ...] = ()
+    expected_identity_override: Mapping[str, Any] | None = None
+    decision_eval_k: int | None = None
+    approved_gold_cert_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if self.reasoning_effort is not None and self.reasoning_effort not in VALID_REASONING_EFFORTS:
@@ -580,10 +637,27 @@ class BatchRunSpec:
             raise ValueError(
                 f"compaction_trigger_tokens must be positive, got {self.compaction_trigger_tokens!r}"
             )
+        if self.decision_eval_k is not None and int(self.decision_eval_k) <= 0:
+            raise ValueError(
+                f"decision_eval_k must be positive, got {self.decision_eval_k!r}"
+            )
 
     @property
     def normalized_tier(self) -> str:
         return normalize_tier_id(self.tier)
+
+    @property
+    def anthropic_direct(self) -> bool:
+        if "--anthropic-direct" in self.extra_args:
+            return True
+        return str(self.model or "").strip().endswith("-direct")
+
+    @property
+    def canonical_model(self) -> str:
+        return resolve_canonical_model_alias(
+            self.model,
+            extra_args=self.extra_args,
+        )
 
     @property
     def run_id(self) -> str:
@@ -594,6 +668,7 @@ class BatchRunSpec:
             backend=self.backend,
             run_tag=self.run_tag,
             world=self.world,
+            extra_args=self.extra_args,
         )
 
     @property
@@ -609,6 +684,201 @@ class BatchRunSpec:
         return self.run_dir / "harness"
 
 
+def _extract_hours_scale_from_extra_args(extra_args: Sequence[str]) -> float | None:
+    tokens = list(extra_args)
+    for idx, tok in enumerate(tokens):
+        if tok == "--hours-scale" and idx + 1 < len(tokens):
+            return float(tokens[idx + 1])
+        if tok.startswith("--hours-scale="):
+            return float(tok.split("=", 1)[1])
+    return None
+
+
+def _extract_mode_from_extra_args(extra_args: Sequence[str]) -> str | None:
+    tokens = list(extra_args)
+    for idx, tok in enumerate(tokens):
+        if tok == "--mode" and idx + 1 < len(tokens):
+            return str(tokens[idx + 1]).strip().lower()
+        if tok.startswith("--mode="):
+            return str(tok.split("=", 1)[1]).strip().lower()
+    return None
+
+
+def _extract_str_flag_from_extra_args(extra_args: Sequence[str], flag: str) -> str | None:
+    tokens = list(extra_args)
+    found: str | None = None
+    for idx, tok in enumerate(tokens):
+        if tok == flag and idx + 1 < len(tokens):
+            found = str(tokens[idx + 1]).strip() or None
+        elif tok.startswith(f"{flag}="):
+            found = str(tok.split("=", 1)[1]).strip() or None
+    return found
+
+
+def _extract_int_flag_from_extra_args(extra_args: Sequence[str], flag: str) -> int | None:
+    raw = _extract_str_flag_from_extra_args(extra_args, flag)
+    if raw is None:
+        return None
+    return int(raw)
+
+
+def _resolve_route_identity_for_spec(
+    spec: BatchRunSpec,
+) -> tuple[str | None, str | None, str | None]:
+    """Resolve ``(model_id, provider_pin, transport)`` matching the child runner (ISS-075).
+
+    Uses explicit ``BatchRunSpec`` fields when supplied, falling back lazily to
+    ``MODEL_PROFILES`` when the private ladder runner is available (staying import-safe
+    in ``harness-only`` public exports).
+    """
+    model_id = str(spec.model_id).strip() if spec.model_id else None
+    provider_pin = str(spec.provider_pin).strip() if spec.provider_pin else None
+    transport = str(spec.transport).strip() if spec.transport else None
+    if model_id and provider_pin and transport:
+        return model_id, provider_pin, transport
+    try:
+        from scripts.run_o010_3model_ladder import MODEL_PROFILES
+
+        prof = MODEL_PROFILES.get(spec.canonical_model)
+        if prof is not None:
+            model_id = model_id or str(prof.model_id).strip() or None
+            provider_pin = provider_pin or str(prof.pin).strip() or None
+            transport = transport or str(prof.transport).strip() or None
+    except Exception:
+        pass
+    return model_id, provider_pin, transport
+
+
+def build_expected_identity_for_spec(spec: BatchRunSpec) -> dict[str, Any]:
+    """Compute the full expected evaluation manifest identity for ``spec``."""
+    world_arg = str(spec.world or DEFAULT_WORLD_ID).strip() or DEFAULT_WORLD_ID
+    plugin = load_world(world_arg)
+    resolved_world_id = str(getattr(plugin, "world_id", world_arg) or world_arg).strip() or DEFAULT_WORLD_ID
+    pkg_dir = Path(inspect.getfile(type(plugin))).resolve().parent
+    world_physics_sha256 = compute_world_physics_sha256(pkg_dir)
+    tier_spec = dict(plugin.tier_spec(spec.normalized_tier))
+    hours_scale = _extract_hours_scale_from_extra_args(spec.extra_args)
+    if hours_scale is not None and abs(hours_scale - 1.0) > 1e-9:
+        orig_hours = float(tier_spec.get("hours_allocated", 40.0))
+        orig_req = int(tier_spec.get("request_allowance", 240))
+        tier_spec["hours_allocated"] = round(orig_hours * hours_scale, 4)
+        tier_spec["request_allowance"] = max(1, int(round(orig_req * hours_scale)))
+    tier_spec_sha256 = canonical_sha256(tier_spec)
+    resolved_tier_rev = str(tier_spec.get("tier_revision") or TIER_REVISION)
+    resolved_mode = (
+        str(spec.mode).strip().lower()
+        if spec.mode is not None
+        else (_extract_mode_from_extra_args(spec.extra_args) or "benchmark")
+    )
+    resolved_decision_eval_k = (
+        int(spec.decision_eval_k)
+        if spec.decision_eval_k is not None
+        else (
+            _extract_int_flag_from_extra_args(spec.extra_args, "--decision-eval-k")
+            or DEFAULT_DECISION_EVAL_K
+        )
+    )
+    resolved_cert_sha = (
+        str(spec.approved_gold_cert_sha256).strip() or None
+        if spec.approved_gold_cert_sha256 is not None
+        else None
+    )
+    if resolved_cert_sha is None:
+        cert_dir_arg = _extract_str_flag_from_extra_args(spec.extra_args, "--cert-dir")
+        s1_cert_arg = _extract_str_flag_from_extra_args(spec.extra_args, "--s1-cert-json")
+        raw_seed_pool = classify_seed_pool(int(spec.seed))
+        allow_dev_seed = "--allow-dev-seed" in spec.extra_args
+        eff_seed_pool = (
+            "dev_unscored"
+            if (resolved_mode == "benchmark" and raw_seed_pool == "dev" and allow_dev_seed)
+            else raw_seed_pool
+        )
+        is_dev_pool = eff_seed_pool in {"dev", "dev_unscored"}
+        allow_uncertified_dev = "--allow-uncertified-dev" in spec.extra_args
+        raw_req_gold: bool | None = None
+        for tok in spec.extra_args:
+            if tok == "--require-gold-cert":
+                raw_req_gold = True
+            elif tok == "--no-require-gold-cert":
+                raw_req_gold = False
+        if raw_req_gold is False:
+            require_gold = bool(resolved_mode == "benchmark" and not is_dev_pool)
+        elif raw_req_gold is True:
+            require_gold = not (allow_uncertified_dev and is_dev_pool)
+        else:
+            require_gold = not (is_dev_pool or allow_uncertified_dev)
+
+        effective_cert_dir: Path | str | None = (
+            cert_dir_arg
+            if cert_dir_arg is not None
+            else (
+                default_cert_dir_for_world(resolved_world_id)
+                if (require_gold or resolved_mode == "benchmark") and s1_cert_arg is None
+                else None
+            )
+        )
+        if effective_cert_dir is not None or s1_cert_arg is not None:
+            try:
+                _matched_path, matched_sha256, *_rest = locate_gold_cert_for_cell(
+                    world_id=resolved_world_id,
+                    world_physics_sha256=world_physics_sha256,
+                    tier_id=spec.normalized_tier,
+                    seed=int(spec.seed),
+                    tier_spec_sha256=tier_spec_sha256,
+                    cert_dir=effective_cert_dir,
+                    s1_cert_json=s1_cert_arg,
+                    min_k_batches=2000,
+                    required_decision_k=resolved_decision_eval_k,
+                )
+                resolved_cert_sha = matched_sha256
+            except GoldCertificationError:
+                if cert_dir_arg is not None or s1_cert_arg is not None or require_gold:
+                    if not (allow_uncertified_dev and is_dev_pool):
+                        resolved_cert_sha = "UNVERIFIED_GOLD_CERT"
+        elif require_gold:
+            resolved_cert_sha = "UNVERIFIED_GOLD_CERT"
+    if "--no-randomize-labels" in spec.extra_args:
+        resolved_randomize_labels = False
+    elif "--randomize-labels" in spec.extra_args:
+        resolved_randomize_labels = True
+    else:
+        resolved_randomize_labels = bool(spec.randomize_labels)
+    extra_persona_nonce = _extract_str_flag_from_extra_args(spec.extra_args, "--persona-nonce")
+    if spec.persona_nonce is not None:
+        resolved_persona_nonce = str(spec.persona_nonce).strip() or None
+    elif extra_persona_nonce is not None:
+        resolved_persona_nonce = extra_persona_nonce
+    else:
+        resolved_persona_nonce = str(spec.run_tag or "").strip() or None
+    resolved_model_id, resolved_provider_pin, resolved_transport = _resolve_route_identity_for_spec(spec)
+    identity = compute_expected_evaluation_manifest(
+        world_id=resolved_world_id,
+        world_physics_sha256=world_physics_sha256,
+        tier_id=spec.normalized_tier,
+        tier_spec_sha256=tier_spec_sha256,
+        tier_revision=resolved_tier_rev,
+        seed=int(spec.seed),
+        canonical_model_alias=spec.canonical_model,
+        model_id=resolved_model_id,
+        provider_pin=resolved_provider_pin,
+        transport=resolved_transport,
+        backend=str(spec.backend),
+        run_tag=spec.run_tag,
+        persona_nonce=resolved_persona_nonce,
+        hours_allocated=float(tier_spec.get("hours_allocated", 40.0)),
+        action_minutes=int(tier_spec.get("action_minutes", 5)),
+        request_allowance=int(tier_spec.get("request_allowance", 240)),
+        mode=resolved_mode,
+        decision_eval_k=resolved_decision_eval_k,
+        approved_gold_cert_sha256=resolved_cert_sha,
+        require_thought_process=bool(spec.require_thought_process),
+        randomize_labels=resolved_randomize_labels,
+    )
+    identity["evaluation_manifest_sha256"] = compute_evaluation_manifest_sha256(identity)
+    identity["experimental_protocol_sha256"] = compute_experimental_protocol_sha256(identity)
+    return identity
+
+
 def build_child_command(
     spec: BatchRunSpec,
     *,
@@ -619,7 +889,7 @@ def build_child_command(
         sys.executable,
         str(Path(spec.child_script).expanduser().resolve()),
         "--model",
-        str(spec.model),
+        str(spec.canonical_model),
         "--tier",
         spec.normalized_tier,
         "--seed",
@@ -654,8 +924,20 @@ def build_child_command(
         cmd.append("--enable-llm-blind-audit")
     if spec.run_tag:
         cmd.extend(["--run-tag", str(spec.run_tag)])
+    if (
+        spec.persona_nonce is not None
+        and _extract_str_flag_from_extra_args(spec.extra_args, "--persona-nonce") is None
+    ):
+        cmd.extend(["--persona-nonce", str(spec.persona_nonce)])
+    if (
+        spec.decision_eval_k is not None
+        and _extract_str_flag_from_extra_args(spec.extra_args, "--decision-eval-k") is None
+    ):
+        cmd.extend(["--decision-eval-k", str(int(spec.decision_eval_k))])
     if resume_snapshot_dir is not None:
         cmd.extend(["--resume-from-snapshot", str(Path(resume_snapshot_dir).expanduser().resolve())])
+    if "--randomize-labels" not in spec.extra_args and "--no-randomize-labels" not in spec.extra_args:
+        cmd.append("--randomize-labels" if spec.randomize_labels else "--no-randomize-labels")
     if spec.extra_args:
         cmd.extend(spec.extra_args)
     return cmd
@@ -703,7 +985,8 @@ class RunSupervisorState:
         return {
             "run_id": self.spec.run_id,
             "world": self.spec.world,
-            "model": self.spec.model,
+            "model": self.spec.canonical_model,
+            "requested_model": self.spec.model,
             "tier": self.spec.normalized_tier,
             "seed": int(self.spec.seed),
             "backend": self.spec.backend,
@@ -762,10 +1045,12 @@ class SupervisedBatchRunner:
         max_concurrent: int = 0,
         stagger_seconds: float | None = None,
         fetch_generation_fn: Callable[[str], tuple[str, float | None]] | None = None,
+        strict_identity: bool | None = None,
     ) -> None:
         if not specs:
             raise ValueError("SupervisedBatchRunner requires at least one run spec")
         self.specs = list(specs)
+        self.strict_identity = strict_identity
         self.status_file = Path(status_file).expanduser().resolve()
         self.batch_tag = batch_tag
         self.max_retries = max(0, int(max_retries))
@@ -798,6 +1083,21 @@ class SupervisedBatchRunner:
             return 0.0
         delay = self.backoff_base_seconds * (2 ** max(0, retry_number - 1))
         return min(self.backoff_max_seconds, delay)
+
+    def _expected_identity_for_spec(self, spec: BatchRunSpec) -> dict[str, Any] | None:
+        if spec.expected_identity_override is not None:
+            return dict(spec.expected_identity_override)
+        use_full = (
+            bool(self.strict_identity)
+            if self.strict_identity is not None
+            else _is_builtin_child_script(spec.child_script)
+        )
+        if use_full:
+            return build_expected_identity_for_spec(spec)
+        return None
+
+    def _expected_snapshot_identity_for_spec(self, spec: BatchRunSpec) -> dict[str, Any] | None:
+        return self._expected_identity_for_spec(spec)
 
     def _refresh_telemetry(self, state: RunSupervisorState, *, now_mono: float) -> None:
         run_dir = state.spec.run_dir
@@ -966,7 +1266,10 @@ class SupervisedBatchRunner:
             not_found_grace_seconds=self.not_found_grace_seconds,
             now_mono=now_mono,
         )
-        snap_ok, snap_turns, snap_err = verify_resumable_snapshot(state.spec.snapshot_dir)
+        snap_ok, snap_turns, snap_err = verify_resumable_snapshot(
+            state.spec.snapshot_dir,
+            expected_identity=self._expected_snapshot_identity_for_spec(state.spec),
+        )
         resume_dir = state.spec.snapshot_dir if snap_ok else None
         diag = {
             "killed_qemu_pids": killed_qemu,
@@ -1050,7 +1353,10 @@ class SupervisedBatchRunner:
             state.updated_wall_iso = _utc_now_iso()
             return
 
-        if is_run_completed(state.spec.run_dir):
+        if is_run_completed(
+            state.spec.run_dir,
+            expected_identity=self._expected_identity_for_spec(state.spec),
+        ):
             note = f"{reason}; run_already_completed"
             state.status = "completed"
             state.last_recovery_reason = note
@@ -1144,8 +1450,12 @@ class SupervisedBatchRunner:
         for state in self.states:
             now_mono = time.monotonic()
             self._refresh_telemetry(state, now_mono=now_mono)
-            completed = is_run_completed(state.spec.run_dir)
-            snap_ok, snap_turns, snap_note = verify_resumable_snapshot(state.spec.snapshot_dir)
+            expected_identity = self._expected_identity_for_spec(state.spec)
+            completed = is_run_completed(state.spec.run_dir, expected_identity=expected_identity)
+            snap_ok, snap_turns, snap_note = verify_resumable_snapshot(
+                state.spec.snapshot_dir,
+                expected_identity=expected_identity,
+            )
             resume_dir = state.spec.snapshot_dir if snap_ok and not completed else None
             cmd = build_child_command(state.spec, resume_snapshot_dir=resume_dir)
             state.status = "completed" if completed else "starting"
@@ -1156,7 +1466,8 @@ class SupervisedBatchRunner:
                     "run_id": state.spec.run_id,
                     "world": state.spec.world,
                     "mode": state.spec.mode,
-                    "model": state.spec.model,
+                    "model": state.spec.canonical_model,
+                    "requested_model": state.spec.model,
                     "tier": state.spec.normalized_tier,
                     "seed": int(state.spec.seed),
                     "run_dir": str(state.spec.run_dir),
@@ -1164,6 +1475,11 @@ class SupervisedBatchRunner:
                     "resumable_snapshot": snap_ok,
                     "snapshot_turns": snap_turns,
                     "snapshot_note": snap_note,
+                    "evaluation_manifest_sha256": (
+                        expected_identity.get("evaluation_manifest_sha256")
+                        if expected_identity is not None
+                        else None
+                    ),
                     "orphaned_qemu_pids": find_run_qemu_pids(state.spec.run_dir),
                     "command": cmd,
                 }
@@ -1216,7 +1532,10 @@ class SupervisedBatchRunner:
             now_mono = time.monotonic()
             for state in self.states:
                 self._refresh_telemetry(state, now_mono=now_mono)
-                if is_run_completed(state.spec.run_dir):
+                if is_run_completed(
+                    state.spec.run_dir,
+                    expected_identity=self._expected_identity_for_spec(state.spec),
+                ):
                     state.status = "completed"
                 else:
                     state.status = "pending"
@@ -1252,7 +1571,10 @@ class SupervisedBatchRunner:
 
                     if state.status == "recovering":
                         if state.next_retry_at_mono is not None and now_mono >= state.next_retry_at_mono:
-                            if is_run_completed(state.spec.run_dir):
+                            if is_run_completed(
+                                state.spec.run_dir,
+                                expected_identity=self._expected_identity_for_spec(state.spec),
+                            ):
                                 state.status = "completed"
                                 state.updated_wall_iso = _utc_now_iso()
                                 continue
@@ -1279,7 +1601,10 @@ class SupervisedBatchRunner:
                         state.pid = None
                         self._close_proc_log(state)
                         self._refresh_telemetry(state, now_mono=now_mono)
-                        if is_run_completed(state.spec.run_dir):
+                        if is_run_completed(
+                            state.spec.run_dir,
+                            expected_identity=self._expected_identity_for_spec(state.spec),
+                        ):
                             if rc != 0:
                                 killed_qemu = cleanup_run_qemu_processes(state.spec.run_dir)
                                 log_path = state.spec.run_dir / "supervisor_child.log"
@@ -1395,6 +1720,11 @@ def load_batch_specs_from_args(args: argparse.Namespace) -> tuple[list[BatchRunS
             raise ValueError(f"Batch spec {spec_path} must be a JSON object")
 
     run_tag = args.run_tag if args.run_tag is not None else spec_data.get("run_tag")
+    persona_nonce = (
+        args.persona_nonce
+        if getattr(args, "persona_nonce", None) is not None
+        else spec_data.get("persona_nonce")
+    )
     raw_cli_seeds = getattr(args, "seeds", None)
     if raw_cli_seeds is not None and args.seed is not None:
         raise ValueError("Cannot specify both --seed and --seeds")
@@ -1488,6 +1818,10 @@ def load_batch_specs_from_args(args: argparse.Namespace) -> tuple[list[BatchRunS
         [str(x) for x in (spec_data.get("extra_args") or ())]
         + [str(x) for x in (getattr(args, "extra_arg", None) or ())]
     )
+    if getattr(args, "anthropic_direct", False) and "--anthropic-direct" not in extra_args:
+        extra_args = (*extra_args, "--anthropic-direct")
+    if getattr(args, "cert_dir", None):
+        extra_args = (*extra_args, "--cert-dir", str(Path(args.cert_dir).expanduser().resolve()))
 
     specs: list[BatchRunSpec] = []
     if isinstance(spec_data.get("runs"), list) and spec_data["runs"] and not args.models and not args.tiers:
@@ -1532,6 +1866,7 @@ def load_batch_specs_from_args(args: argparse.Namespace) -> tuple[list[BatchRunS
                     seed=int(item.get("seed", seed)),
                     backend=str(item.get("backend", backend)),
                     run_tag=item.get("run_tag", run_tag),
+                    persona_nonce=item.get("persona_nonce", persona_nonce),
                     policy_path=Path(item.get("policy", policy_path)),
                     output_root=Path(item.get("output_root", output_root)),
                     child_script=item_child_script,
@@ -1580,6 +1915,7 @@ def load_batch_specs_from_args(args: argparse.Namespace) -> tuple[list[BatchRunS
                             seed=seed_val,
                             backend=backend,
                             run_tag=run_tag,
+                            persona_nonce=persona_nonce,
                             policy_path=policy_path,
                             output_root=output_root,
                             child_script=child_script,
@@ -1693,6 +2029,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Evaluation mode forwarded to child runner ('benchmark' or 'dev'; default: benchmark for built-in runner)",
     )
     parser.add_argument("--run-tag", default=None, help="Optional run tag suffix (e.g. v2)")
+    parser.add_argument(
+        "--persona-nonce",
+        default=None,
+        help="Optional explicit persona randomization nonce forwarded to child runner (defaults to --run-tag when omitted)",
+    )
     parser.add_argument("--backend", choices=("vm", "container"), default=None, help="Workstation backend (default: vm)")
     parser.add_argument("--policy", default=None, help="Phase spend policy JSON path")
     parser.add_argument("--output-root", default=None, help="Output root for run directories")
@@ -1771,6 +2112,17 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="Delay in seconds between launching child VMs (default: 2.0 when >4 runs, else 0.0)",
+    )
+    parser.add_argument(
+        "--anthropic-direct",
+        action="store_true",
+        default=False,
+        help="Forward --anthropic-direct to child runner and canonicalize Anthropic direct aliases",
+    )
+    parser.add_argument(
+        "--cert-dir",
+        default=None,
+        help="Gold certification directory forwarded to child runner for pre-spend verification",
     )
     parser.add_argument("--extra-arg", action="append", default=None, help="Extra CLI argument forwarded to child runner")
     parser.add_argument("--dry-run", action="store_true", help="Validate batch plan & recovery logic at $0 without launching VMs")

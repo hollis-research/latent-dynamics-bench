@@ -129,3 +129,70 @@ def test_persona_randomized_plugin_rewrites_all_installed_worlds_safely() -> Non
         if len(orig_short) >= 4:
             assert orig_short not in sys_prompt
             assert orig_short not in work_order
+
+
+def test_lab_service_health_uses_randomized_persona_and_runner_wires_proxy_iss071() -> None:
+    """Regression for ISS-071: LabService /health must expose the randomized persona, not canonical company_name."""
+    import ast
+    from pathlib import Path
+    from workcell.clock import BusinessCalendar, SimulatedClock, resolve_clock_timing
+    from workcell.events import EventQueue, HookRegistry
+    from workcell.lab_service import InMemoryLabLedger, LabService
+
+    seen_world_ids: set[str] = set()
+    for reg_name in list_registered_worlds():
+        base = load_world(reg_name)
+        wid = str(getattr(base, "world_id", reg_name))
+        if wid in seen_world_ids:
+            continue
+        seen_world_ids.add(wid)
+
+        orig_company = str(getattr(base, "company_name", "") or "")
+        persona = generate_persona(wid, "L3", 3001, source_company_name=orig_company)
+        wrapped = PersonaRandomizedPlugin(base, persona)
+        world = wrapped.generate_world(3001, "L3")
+        ts = wrapped.tier_spec("L3")
+        clock = SimulatedClock(
+            start_iso=str(ts["start_iso"]),
+            deadline_iso=str(ts["deadline_iso"]),
+            timezone=wrapped.site_timezone,
+            hours_allocated=float(ts.get("hours_allocated", 24.0)),
+            **resolve_clock_timing(ts),
+        )
+        svc = LabService(
+            world_plugin=wrapped,
+            run_seed=3001,
+            tier_id="L3",
+            world=world,
+            clock=clock,
+            event_queue=EventQueue(run_seed=3001),
+            hook_registry=HookRegistry(),
+            ledger=InMemoryLabLedger.from_tier_spec(ts),
+            business_calendar=BusinessCalendar(
+                timezone=wrapped.site_timezone,
+                holidays_fn=wrapped.public_holidays,
+            ),
+        )
+        health = svc.health()
+        assert health["company"] == persona.company_name
+        if orig_company:
+            assert health["company"] != orig_company
+
+    # Verify scripts/run_o010_3model_ladder.py (when present) passes plugin_proxy to LabService and load_snapshot
+    runner_path = Path(__file__).resolve().parents[2] / "scripts" / "run_o010_3model_ladder.py"
+    if runner_path.is_file():
+        tree = ast.parse(runner_path.read_text(encoding="utf-8"))
+        lab_calls: list[str] = []
+        snap_calls: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                if node.func.id in {"LabService", "load_snapshot"}:
+                    for kw in node.keywords:
+                        if kw.arg == "world_plugin" and isinstance(kw.value, ast.Name):
+                            if node.func.id == "LabService":
+                                lab_calls.append(kw.value.id)
+                            else:
+                                snap_calls.append(kw.value.id)
+        assert lab_calls and all(v == "plugin_proxy" for v in lab_calls), f"LabService world_plugin={lab_calls}"
+        assert snap_calls and all(v == "plugin_proxy" for v in snap_calls), f"load_snapshot world_plugin={snap_calls}"
+

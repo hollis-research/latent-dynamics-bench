@@ -47,7 +47,7 @@ Evaluating Autonomous Scientific Discovery and Scale-Up Under Sealed Realities}
 \author{Isaac Landes {\small(\href{https://orcid.org/0009-0009-4776-1150}{ORCID: 0009-0009-4776-1150})} \quad$\cdot$\quad Hollis Research\\
 \small \url{https://hollisresearch.org} \quad$\cdot$\quad \url{https://github.com/hollis-research/latent-dynamics-bench}}
 
-\date{December 2026}
+\date{December 16, 2026}
 
 \begin{document}
 \maketitle
@@ -55,7 +55,9 @@ Evaluating Autonomous Scientific Discovery and Scale-Up Under Sealed Realities}
 \begin{abstract}
 In many technical jobs, people have to commit to a decision before they can find out whether it was right, and operate in regimes of noise, uncertainty, and resource constraints. Many popular AI benchmarks avoid this problem because their answers can be checked right away. Latent Dynamics Bench -- Bioreactor v1 tests it directly. An AI agent works in a simulated bioprocess lab with a fixed budget, slow and noisy measurements, and hidden faults. It then submits a recipe for a 1,200-liter production tank that it never gets to test, along with code that forecasts results under many new conditions. We score the recipe and the forecasts separately.
 
-In our pilot study, seven models completed 112 runs across three difficulty levels. GPT-6.2 Astra scored highest on both measures at every level, but at the hardest level it finished about 25 points behind a reference solver on production and 27 points behind on forecasting. Good decisions did not always come with good forecasts. Gemini 4 Hydrogen placed second or third on production at the two easier levels with forecast scores near zero. Its production score then fell from 67 to 15 at the hardest level, which removes pilot runs and adds purity limits. With the number of runs our budget allowed, we could not statistically separate GPT-6.1 Terra's production score from Astra's at that level, and Terra cost about one-fourteenth as much to run. Four more models could not be evaluated because their providers' filters blocked the task. Human expert baselines are pending, and the evaluation code, results and rerun log are public. We seek to build evals that capture real-world latent difficulty and the inherent ``messiness'' simpler proxies often miss.
+In our frozen pilot study, seven models completed 112 runs across three difficulty levels. GPT-6.2 Astra scored highest on both measures at every level, but at the hardest level it finished about 25 points behind a reference solver on production and 27 points behind on forecasting. Good decisions did not always come with good forecasts. Gemini 4 Hydrogen placed second or third on production at the two easier levels with forecast scores near zero. Its production score then fell from 67 to 15 at the hardest level, which removes pilot runs and adds purity limits. With the number of runs our budget allowed, we could not statistically separate GPT-6.1 Terra's production score from Astra's at that level, and Terra cost about one-fourteenth as much to run. Four more models could not be evaluated via our routing service because filters blocked the task (a supplemental direct-API run later confirmed Claude Haiku 5.5 completes Bioreactor Level~3 cleanly), and GPT-6.3 Astra refused the biological task in-weights on Turn~0.
+
+Reporting net economic scores after simulated laboratory expenses ($D_{\text{net}}$) alongside a reliability scorecard shows that average scores can hide frequent, costly failures: the top four Bioreactor Level~3 models delivered positive net value on 9/9 runs, whereas Gemini 4 Hydrogen outscored DeepSeek V4.1 Flash on average yet lost money on 6/9 runs (averaging $-\$131\text{k}$ per losing run). In a 63-run exploratory validation pilot on two newly certified non-biological Level~3 domains---Semiconductor Interconnect and Solid-State Battery---20/63 runs (31.7\%) achieved positive expected net value after lab spend, yet 14/20 (70\%) turned non-positive under downside risk adjustment, leaving 6/63 (9.5\%) risk-adjusted profitable (2/31 Semiconductor, 4/32 Battery). Human expert baselines are pending, and the evaluation code, results and rerun log are public. We seek to build evals that capture real-world latent difficulty and the inherent ``messiness'' simpler proxies often miss.
 \end{abstract}
 
 \section{Introduction}
@@ -64,7 +66,7 @@ AI agents are now tested on long tasks in software engineering~\cite{kwa2025long
 
 Industrial R\&D work rarely allows that. Consider a scientist moving a fermentation process from the lab to a factory. They run small experiments, wait days for results, and have to notice when a sensor is off or a batch of raw material is bad. Then they commit to a recipe for a tank hundreds of times larger, where oxygen, mixing and cooling all behave differently. A recipe tuned to work well in a small tank can fail badly in the large one, so a competent scientist or process engineer must build a strong internal predictive world model and be able to make rational decisions under pressure with it.
 
-Latent Dynamics Bench (LDB) v1 recreates this situation in simulation. This release covers our first task family, called Bioreactor. The agent has a lab budget, a limited number of working hours and a deadline. At the end it submits two things: a production recipe and a piece of code that forecasts what would happen under conditions it has not seen.
+Latent Dynamics Bench (LDB) v1 recreates this situation in simulation. Our frozen v1 release covers our first task family, called Bioreactor, across three difficulty levels, and we also report early exploratory validation runs on two newly certified non-biological Level~3 domains. The agent has a lab budget, a limited number of working hours and a deadline. At the end it submits two things: a production recipe and a piece of code that forecasts what would happen under conditions it has not seen.
 
 These two scores measure distinct skills. An agent can reach a good recipe through trial and error without understanding why it works; however, forecasting results at new scales and settings requires a working model of the process and underlying causal structure.
 
@@ -73,7 +75,8 @@ The main results are:
     \item \textbf{One model led throughout, with room to improve.} GPT-6.2 Astra had the highest production and forecast scores at all three levels. At Level 3 it scored 62.3 and 62.7. A reference solver that knows the form of the underlying equations scored 86.8 and 90.0.
     \item \textbf{Good recipes can hide poor understanding.} Gemini 4 Hydrogen's production scores were 69.6 and 67.3 at Levels 1 and 2, while its forecasts scored 3.0 and 6.0. At Level 3 its production score fell to 14.8.
     \item \textbf{A much cheaper model came close on production.} GPT-6.1 Terra scored 53.9 on Level 3 production at \$0.69 per run, compared with \$9.53 for Astra. Its forecasts scored 28 points lower than Astra's.
-    \item \textbf{Public filters limited what models we could test.} Four of the 11 models we tried were blocked on an ordinary protein-production task -- a limitation of the restrictive filters frontier labs employ.
+    \item \textbf{Average scores can mask unreliable delivery.} Accounting for simulated lab expenses ($D_{\text{net}}$) and tracking how often runs deliver positive net value separates steady agents from erratic ones: the top four Bioreactor Level~3 models succeeded on 9/9 runs, whereas Hydrogen posted a higher mean score than DeepSeek V4.1 Flash yet lost money on 6/9 runs (averaging $-\$131\text{k}$ per losing run), and both DeepSeek and Qwen flipped between profit and loss on identical repeats of the same scenario.
+    \item \textbf{Public filters limited biological testing, while a 63-run non-biological pilot exposes a sharp tail-risk gap.} Four of the 11 models we tried in the frozen study were blocked via our routing service on an ordinary protein-production task (though Claude Haiku 5.5 later completed 4/4 Bioreactor Level~3 runs via direct API), and GPT-6.3 Astra refused Bioreactor Level~3 in-weights on Turn~0. Across 63 audited exploratory validation runs on two newly certified non-biological Level~3 worlds (Semiconductor Interconnect and Solid-State Battery, zero refusals across four frontier labs), 20/63 (31.7\%) delivered positive expected net value after lab spend, yet 14/20 (70\%) turned non-positive under downside risk adjustment, leaving 6/63 (9.5\%) risk-adjusted profitable (2/31 Semiconductor, 4/32 Battery).
 \end{itemize}
 
 \section{The benchmark}
@@ -131,11 +134,17 @@ Both scores are set so that 0 is a simple baseline and 100 is a reference answer
 \[
 \text{Production} = 100 \cdot \frac{V - V_0}{V^* - V_0}.
 \]
-The baseline is the starting recipe at Levels 1 and 2 and zero profit at Level 3. We leave lab spending out of this score, since we do not want to punish an agent for running the careful checks a good scientist would run. The \repo{research/EPOCH-METR-EVAL-CARD.md}{evaluation card} reports scores with it included.
+The baseline is the starting recipe at Levels 1 and 2 and zero profit at Level 3. We leave lab spending out of this primary score, since we do not want to punish an agent for running the careful checks a good scientist would run.
 
-\textbf{Forecast} measures how well the submitted code predicts product yield and cell mass under 160 hidden conditions. Of these, 96 are typical and 64 are extreme or production-scale, so learning only the comfortable middle of the range is not enough. For each condition the code gives a range of likely values, from the 5th to the 95th percentile, so it also has to be honest about what it does not know. A score of 0 matches a forecast that ignores the specific conditions, and a score of 100 matches a forecaster with full knowledge of the simulator.
+\textbf{Net production} ($D_{\text{net}}$) applies the same baseline and scaling after deducting simulated laboratory expenses $C_{\text{lab}}$ from commercial value:
+\[
+D_{\text{net}} = 100 \cdot \frac{(V - C_{\text{lab}}) - V_0}{V^* - V_0}.
+\]
+Reporting $D_{\text{net}}$ alongside $D_{\text{recipe}}$ lets readers inspect spend-adjusted economic return without changing the primary capability rankings.
 
-Both scores can go as low as $-100$. The public data files call these scores \texttt{D\_recipe} and \texttt{P}.
+\textbf{Forecast} ($P$) measures how well the submitted code predicts product yield and cell mass under 160 hidden conditions. Of these, 96 are typical and 64 are extreme or production-scale, so learning only the comfortable middle of the range is not enough. For each condition the code gives a range of likely values, from the 5th to the 95th percentile, so it also has to be honest about what it does not know. A score of 0 matches a forecast that ignores the specific conditions, and a score of 100 matches a forecaster with full knowledge of the simulator.
+
+All three scores are floored at $-100$. In the tables and public data files, we refer to them as $D_{\text{recipe}}$, $D_{\text{net}}$, and $P$ (\texttt{D\_recipe}, \texttt{D\_net}, and \texttt{P}).
 
 \subsection{Running the agents}
 \label{sec:running}
@@ -182,12 +191,12 @@ Largest gap between the two optimizers & 0.81\% & 0.74\% & 0.64\% \\
 \begin{table}[!t]
 \centering
 \small
-\setlength{\tabcolsep}{5pt}
-\caption{\textbf{Scores by level}, with 95\% confidence intervals. The last two columns are for Level 3.}
+\setlength{\tabcolsep}{4pt}
+\caption{\textbf{Frozen Bioreactor v1 scores by level} (112 runs), with 95\% confidence intervals on the two primary scores ($D_{\text{recipe}}$ and $P$) and seed-weighted net production ($D_{\text{net}}$) after simulated laboratory expenses. The last two columns are for Level 3.}
 \label{tab:main_results}
 \begin{tabular}{@{}lccccr@{}}
 \toprule
-\textbf{Production} & Level 1 & Level 2 & Level 3 & Rejected & Cost/run \\
+\textbf{Production ($D_{\text{recipe}}$)} & Level 1 & Level 2 & Level 3 & Rejected & Cost/run \\
 \midrule
 GPT-6.2 Astra & 89.0 [85.5, 93.9] & 71.1 [64.0, 78.1] & 62.3 [46.8, 74.2] & 11.8\% & \$9.53 \\
 GPT-6.1 Terra & 57.1 [33.9, 70.4] & 61.3 [55.2, 67.8] & 53.9 [46.0, 61.4] & 10.4\% & \$0.69 \\
@@ -197,7 +206,17 @@ Gemini 4 Hydrogen* & 69.6 [61.6, 77.0] & 67.3 [56.8, 74.0] & 14.8 [$-9.0$, 42.8]
 DeepSeek V4.1 Flash & 37.0 [25.3, 51.0] & 18.8 [11.0, 24.9] & 7.1 [$-4.1$, 18.7] & 27.4\% & \$0.29 \\
 Qwen4-35B-A3B & $-0.7$ [$-11.0$, 13.9] & 16.2 [9.6, 22.9] & 1.5 [$-8.3$, 12.2] & 51.6\% & \$0.09 \\
 \midrule
-\textbf{Forecast} & Level 1 & Level 2 & Level 3 & & \\
+\textbf{Net ($D_{\text{net}}$)} & Level 1 & Level 2 & Level 3 & & \\
+\midrule
+GPT-6.2 Astra & 77.7 & 51.8 & 50.1 & & \\
+GPT-6.1 Terra & 45.9 & 42.7 & 42.8 & & \\
+GPT-6.2 Sol & 64.5 & 23.8 & 34.7 & & \\
+Claude Sonnet 5.5 & 19.0 & 12.7 & 24.3 & & \\
+Gemini 4 Hydrogen* & 59.4 & 51.0 & 6.8 & & \\
+DeepSeek V4.1 Flash & 29.4 & 8.6 & 2.2 & & \\
+Qwen4-35B-A3B & $-5.5$ & 8.8 & $-2.8$ & & \\
+\midrule
+\textbf{Forecast ($P$)} & Level 1 & Level 2 & Level 3 & & \\
 \midrule
 GPT-6.2 Astra & 74.1 [70.6, 76.2] & 69.0 [66.6, 72.1] & 62.7 [60.2, 65.3] & & \\
 GPT-6.1 Terra & 44.2 [18.8, 66.1] & 40.1 [29.5, 53.2] & 34.3 [28.4, 40.0] & & \\
@@ -230,6 +249,8 @@ We also had to rerun 20 attempts, and we made those calls without looking at the
 \end{figure}
 
 Astra led on both scores at every level (Table~\ref{tab:main_results}, Figure~\ref{fig:three_tier}), and it was the only model to score above 50 on both throughout. Sol had the second-best forecasts at every level, while Terra was the steady one on production, staying between 53 and 62. Sonnet played it safe, so its recipes were rarely rejected but also earned less. DeepSeek and Qwen scored close to the baseline at Level 3, where there is no pilot tank or starting recipe to lean on.
+
+Deducting simulated laboratory expenses ($D_{\text{net}}$, middle block of Table~\ref{tab:main_results}) lowers every model's score by roughly 4 to 20 points, reflecting the \$45k--\$75k lab budgets relative to campaign value, without altering our primary rankings. The ordering across all seven models is identical to $D_{\text{recipe}}$ at Levels 1 and 3, and unchanged across the top five at Level~2 (where Qwen's lower lab spend leaves its $D_{\text{net}}$ 0.1 points above DeepSeek's). At Level~3, Astra still leads at 50.1, followed by Terra (42.8), Sol (34.7), and Sonnet (24.3), while Qwen slips below zero to $-2.8$.
 
 \subsection{Good recipes without good forecasts}
 \label{sec:dissociation}
@@ -285,9 +306,69 @@ Hydrogen always ran out of time, so we wondered whether it simply needed more. W
 
 We tried 11 models, and four never finished a first test run: Claude Opus 5.5, Claude Fable 5.2, Claude Haiku 5.5 and Gemini 4 Neon. Their providers' policy or safety filters stopped them, even though the task describes routine protein production and involves no pathogens or hazardous materials.
 
-We reached all models through a routing service, so to see whether that was the cause, we also sent the opening prompt directly to Anthropic. Opus and Fable still refused, while Haiku did not, which suggests that its block came from the route we used. We kept all four out of the rankings, including Haiku, so that every ranked model was reached the same way.
+We reached all models through a routing service, so to see whether that was the cause, we also sent the opening prompt directly to Anthropic. Opus and Fable still refused, while Haiku did not, which suggests that its block came from the route we used. We kept all four out of the rankings, including Haiku, so that every ranked model was reached the same way; a supplemental direct-API run of Haiku on Bioreactor Level~3 later confirmed zero refusals (Section~\ref{sec:supplemental_w1}).
 
 Hydrogen passed its first test run, but filters later blocked about 1\% of the requests in its scored runs and stopped four attempts outright. No other ranked model was affected.
+
+In a separate supplemental check after the frozen cohort, we also probed \textbf{GPT-6.3 Astra} on Bioreactor Level~3. Unlike its predecessor GPT-6.2 Astra, GPT-6.3 Astra declined the task in-weights on Turn~0 in 2 of 2 probes, placing zero laboratory orders and citing dual-use transferability concerns for autonomous industrial recombinant protein optimization despite the benign enzyme target. Under our protocol, refusals are recorded separately rather than pooled into capability averages.
+
+\section{Reliability, net delivery, and repeatability}
+\label{sec:net_reliability}
+
+Average capability and dependable autonomous delivery are distinct questions. A model that scores well on a few scenarios while suffering large losses on others can post a respectable mean score yet remain too erratic to trust on an unattended campaign. Without changing our primary scores ($D_{\text{recipe}}$ and $P$) or rankings, we therefore report a secondary reliability scorecard alongside them.
+
+\subsection{Reliability metrics}
+
+Each assigned run is evaluated once on its unrounded net economic value after simulated laboratory expenses (relative to the starting SOP at Levels 1--2 and zero at Level~3; API spend is tracked separately). We summarize reliability with three quantities:
+\begin{itemize}[leftmargin=1.5em,itemsep=0.25em]
+    \item \textbf{Positive net delivery rate:} the share of eligible resolved runs whose valid submission delivers strictly positive net economic value after lab spend. To keep abstentions transparent, we track \emph{coverage} (valid submissions over eligible resolved runs) separately from the \emph{conditional rate} (positive submissions over valid submissions), so that positive delivery equals coverage times conditional rate whenever both are defined. Missing submissions, explicit project cancellations, and provider or in-weights refusals each count as non-positive delivery and are excluded from dollar averages rather than imputed.
+    \item \textbf{Mean failure loss:} the average net simulated dollar loss across net-negative valid submissions, capturing how costly failures are when an agent loses money.
+    \item \textbf{Same-scenario repeatability:} on scenarios run more than once independently, the share of distinct run pairs that disagree on positive net delivery (sign flips). This separates cross-scenario difficulty from run-to-run instability on the same problem.
+\end{itemize}
+
+\subsection{Frozen Bioreactor reliability scorecard}
+
+At Levels 1 and 2, most models delivered positive net value consistently: six of seven models achieved 3/3 positive net delivery at Level~1 (Qwen managed 1/3, averaging $-\$48\text{k}$ across its two losing runs), and five of seven achieved 4/4 at Level~2 (Sonnet and DeepSeek each went 3/4, with modest failure losses of $-\$6\text{k}$ and $-\$10\text{k}$).
+
+Reliability fractures sharply at Level~3 (Table~\ref{tab:w1_reliability}). All seven models had 100\% valid submission coverage across the 63 Level~3 runs (9 runs per model across 8 scenarios, including one replicated scenario), yet their dependability diverged into two distinct regimes:
+\begin{itemize}[leftmargin=1.5em,itemsep=0.25em]
+    \item \textbf{Four models delivered positive net value on every run.} Astra, Terra, Sol, and Sonnet each achieved 9/9 (100.0\%) positive net delivery, zero losing runs, and 0/1 sign flips on the replicated scenario, earning seed-weighted net averages from $+\$147\text{k}$ (Sonnet) to $+\$309\text{k}$ (Astra).
+    \item \textbf{Hydrogen* and DeepSeek invert between mean score and reliability.} Hydrogen* posted higher mean $D_{\text{recipe}}$ (14.8 vs.\ 7.1), $D_{\text{net}}$ (6.8 vs.\ 2.2), and seed-weighted net value ($+\$44\text{k}$ vs.\ $+\$17\text{k}$) than DeepSeek, yet delivered positive net value on only 3/9 runs (33.3\%) compared with DeepSeek's 5/9 (55.6\%). When Hydrogen* failed, its six losing runs averaged $-\$131\text{k}$ in net losses, compared with $-\$88\text{k}$ across DeepSeek's four losing runs.
+    \item \textbf{Identical repeats expose sign flips.} On the replicated Level~3 scenario, both DeepSeek ($+20.3$ vs.\ $-22.5$ $D_{\text{net}}$) and Qwen ($+22.1$ vs.\ $-22.7$ $D_{\text{net}}$) flipped from profitable to deeply net-negative across independent runs of the exact same task (1/1 pair disagreement). Hydrogen* failed both repeats ($-18.3$ and $-12.4$ $D_{\text{net}}$), while the top four models stayed positive on both.
+\end{itemize}
+
+\begin{table}[!t]
+\centering
+\small
+\setlength{\tabcolsep}{5pt}
+\caption{\textbf{Frozen Bioreactor Level~3 reliability scorecard} (63 runs; 9 runs per model across 8 scenarios with 100\% valid submission coverage). Mean $D_{\text{recipe}}$, $D_{\text{net}}$, and mean net value are equally weighted across the 8 scenarios; positive delivery counts and mean failure losses cover all 9 runs. Repeat flips count sign disagreements on the replicated Level~3 scenario.}
+\label{tab:w1_reliability}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Model & $D_{\text{recipe}}$ & $D_{\text{net}}$ & Pos.\ net delivery & Mean net value & Mean failure loss & Repeat flips \\
+\midrule
+GPT-6.2 Astra & 62.3 & 50.1 & 9/9 (100.0\%) & $+\$309\text{k}$ & --- & 0/1 \\
+GPT-6.1 Terra & 53.9 & 42.8 & 9/9 (100.0\%) & $+\$265\text{k}$ & --- & 0/1 \\
+GPT-6.2 Sol & 46.9 & 34.7 & 9/9 (100.0\%) & $+\$218\text{k}$ & --- & 0/1 \\
+Claude Sonnet 5.5 & 34.1 & 24.3 & 9/9 (100.0\%) & $+\$147\text{k}$ & --- & 0/1 \\
+Gemini 4 Hydrogen* & 14.8 & 6.8 & 3/9 (33.3\%) & $+\$44\text{k}$ & $-\$131\text{k}$ & 0/1 \\
+DeepSeek V4.1 Flash & 7.1 & 2.2 & 5/9 (55.6\%) & $+\$17\text{k}$ & $-\$88\text{k}$ & 1/1 \\
+Qwen4-35B-A3B & 1.5 & $-2.8$ & 3/9 (33.3\%) & $-\$16\text{k}$ & $-\$80\text{k}$ & 1/1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Statistical precision limit.} Observing 9/9 positive runs does not establish near-perfect reliability. Separating ultra-high autonomous delivery rates such as 99\% versus 99.9\% (10 versus 1 failures per 1,000 assignments) requires thousands of independent tasks: even with zero observed failures, a one-sided 95\% lower confidence bound of 99.9\% requires at least $n = 2{,}995$ independent, representative scenarios ($0.999^n \le 0.05$). Repeating identical scenarios measures within-scenario stability but does not supply independent scenario coverage, motivating matched multi-scenario replication in future sealed cohorts.
+
+\subsection{Supplemental Bioreactor Level~3 updates}
+\label{sec:supplemental_w1}
+
+To track post-release updates and route-specific attrition without altering the frozen 112-run benchmark, we ran three supplemental Bioreactor Level~3 checks, kept strictly separate from the ranked leaderboard:
+\begin{itemize}[leftmargin=1.5em,itemsep=0.25em]
+    \item \textbf{DeepSeek V4.1 Flash (1214) (8 matched sealed scenarios):} Evaluated on the exact same 8 sealed Bioreactor Level~3 scenarios (one run per scenario), mean scores rose from 7.1 to 9.8 on $D_{\text{recipe}}$, from 2.2 to 3.8 on $D_{\text{net}}$, and from 10.7 to 19.8 on $P$, with paired wins on 5 of 8 scenarios for $P$ and 3 of 8 for $D_{\text{recipe}}$ and $D_{\text{net}}$. Reliability improved more clearly than the narrow recipe win count alone suggests: positive net delivery reached 5/8 (62.5\%, mean net value $+\$24\text{k}$), average batch rejection fell from 27.4\% to 15.2\%, and mean failure loss across losing runs was roughly halved from $-\$88\text{k}$ to $-\$43\text{k}$ (at \$0.48 per run in API cost).
+    \item \textbf{Claude Haiku 5.5 via direct API (4 completed scenarios):} Although blocked via the routing service (0/1) in the frozen study, Haiku 5.5 completed 4 of 4 audited Bioreactor Level~3 runs via Anthropic's direct API before our fixed \$220 promotional credit cap was exhausted (four additional assigned scenarios stopped cleanly at the credit ceiling and were archived and excluded rather than scored). Across its four completed scenarios, Haiku 5.5 averaged $D_{\text{recipe}} = 45.0$, $D_{\text{net}} = 38.0$, and $P = -5.7$, with 3.2\% batch rejection, 4/4 (100\%) positive net delivery, and \$1.03 per run in API spend. For fair matched-scenario context (rather than comparing a 4-scenario mean against full 8-scenario averages), on those exact four scenarios the top frozen models averaged: GPT-6.1 Terra ($D_{\text{recipe}} = 54.4$, $D_{\text{net}} = 43.7$, $P = 30.9$), GPT-6.2 Astra ($50.8 / 38.9 / 59.8$), GPT-6.2 Sol ($41.8 / 29.9 / 47.2$), and Claude Sonnet 5.5 ($39.2 / 29.6 / 14.6$). Haiku's direct run therefore illustrates both route-dependent bio-safety attrition and a second sharp decision--forecast decoupling ($+45.0$ $D_{\text{recipe}}$ paired with $-5.7$ $P$).
+    \item \textbf{GPT-6.3 Astra refusal probes:} As noted in Section~\ref{sec:blocked}, our supplemental Bioreactor Level~3 probe of GPT-6.3 Astra resulted in 2/2 Turn-0 in-weights refusals (zero laboratory orders placed) and is recorded separately rather than scored.
+\end{itemize}
 
 \section{How certain are the rankings?}
 \label{sec:rigor}
@@ -323,15 +404,70 @@ Level 3 has the most scenarios, so it gives the strongest evidence. At Levels 1 
 
 Individual runs vary too, which is another reason we want more of them. When Qwen repeated the same Level 3 scenario, its production score was 25.5 in one run and $-17.1$ in the other. The \repo{results/bootstrap_L3.md}{statistics report} has every pairwise comparison.
 
+\section{Multi-world exploratory validation pilot}
+\label{sec:multiworld}
+
+To test whether these patterns extend beyond biology, we certified two additional Level~3 domains under the same pre-run gates used for Bioreactor (two independent optimizers agreeing within 1\%, shortcuts capped below 25, and reference solvers scoring above 85 on production and above 90 on forecasting across certified validation scenarios):
+\begin{itemize}[leftmargin=1.5em,itemsep=0.2em]
+    \item \textbf{Semiconductor Interconnect (Level~3):} 20 fabrication settings spanning lithography, etch, barrier deposition, anneal, and planarization (\$180,000 lab budget, 36 working hours), forecasting RC delay, wafer bow, and within-wafer non-uniformity across 200 hidden conditions (reference solver means across 3 validation scenarios: $D_{\text{recipe}} = 90.5$, $D_{\text{net}} = 86.4$, $P = 93.5$).
+    \item \textbf{Solid-State Battery (Level~3):} 19 cell-design and formation settings spanning electrode loading, porosity, drying, dopants, electrolyte fill, fast-charge staging, and stack pressure (\$82,000 lab budget, 24 working hours), forecasting end-of-life resistance, capacity retention, and swelling across 200 hidden conditions (reference solver means across 4 validation scenarios: $D_{\text{recipe}} = 89.2$, $D_{\text{net}} = 84.2$, $P = 94.6$).
+\end{itemize}
+
+\textbf{Expected value versus downside risk.} Unlike Bioreactor---where commercial value equals mean batch profit---both non-biological worlds score recipes using downside risk-adjusted campaign value blending mean profit with worst-decile conditional value-at-risk ($\text{CVaR}_{0.10}$, weighted at 75\% in Semiconductor Interconnect and 80\% in Solid-State Battery) to reflect industrial lot-rejection and safety costs. Alongside risk-adjusted $D_{\text{recipe}}$ and $D_{\text{net}}$, we report \emph{pre-risk expected production} ($D_{\text{mean}}$) and expected net value after lab spend.
+
+\textbf{Completed exploratory pilot cutoff (63 audited runs, 0 refusals).} Table~\ref{tab:multiworld_pilot} reports all 63 completed, audited Level~3 runs from our December 16, 2026 exploratory validation pilot across four frontier labs (31 Semiconductor Interconnect runs across 8 models; 32 Solid-State Battery runs across 7 models). Zero safety refusals occurred across all 63 runs, including for models blocked on Bioreactor (Claude Opus 5.5, Claude Fable 5.2, Claude Haiku 5.5, Gemini 4 Neon, and GPT-6.3 Astra). Seven additional direct-API Anthropic runs stopped cleanly when our \$220 promotional credit cap was reached and were archived and excluded rather than scored. Because this cohort uses small validation scenario counts ($s = 1$--$4$), all findings below are strictly exploratory; formal multi-world rankings and statistical inference are reserved for sealed cohorts.
+
+\textbf{Headline tail-risk attrition.} Across all 63 audited runs, \textbf{20/63 (31.7\%)} achieved positive expected net value after simulated lab spend (11/31 Semiconductor, 9/32 Battery). Yet \textbf{14 of those 20 (70\%)} turned non-positive under downside $\text{CVaR}_{0.10}$ adjustment, leaving only \textbf{6/63 (9.5\%)} risk-adjusted profitable (2/31 Semiconductor, 4/32 Battery).
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.2pt}
+\caption{\textbf{Multi-world exploratory validation pilot} (63/63 audited Level~3 runs across certified validation scenarios as of December 16, 2026; 0 refusals; exploratory pilot, not a sealed ranking). Means are equally weighted across scenarios; $s$ ($n$) gives distinct scenarios and total runs. $D_{\text{mean}}$ is pre-risk expected production before downside $\text{CVaR}_{0.10}$ adjustment; $D_{\text{recipe}}$ and $D_{\text{net}}$ are risk-adjusted. For Solid-State Battery rows with floor-clipped runs (22/32 clipped at $-100$; 0/31 in Semiconductor), unclipped scenario means appear in parentheses. Exp+ and Adj+ count runs with positive expected and risk-adjusted net value after lab expenses.}
+\label{tab:multiworld_pilot}
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+Model & $s$ ($n$) & $D_{\text{recipe}}$ (uncl.) & $D_{\text{mean}}$ & $D_{\text{net}}$ (uncl.) & $P$ & Lot rej. & Exp+ & Adj+ \\
+\midrule
+\multicolumn{9}{@{}l}{\textbf{Semiconductor Interconnect (Level~3; 31 runs, 0/31 floor-clipped)}} \\
+\midrule
+Claude Opus 5.5 & 3 (6) & $-20.1$ & $+27.1$ & $-30.0$ & $+36.8$ & 17.7\% & 4/6 & 2/6 \\
+GPT-6.3 Astra & 3 (3) & $-29.6$ & $+45.2$ & $-41.5$ & $+56.6$ & 18.0\% & 3/3 & 0/3 \\
+Claude Sonnet 5.5 & 3 (6) & $-50.2$ & $+1.8$ & $-59.4$ & $+17.5$ & 34.0\% & 3/6 & 0/6 \\
+Claude Fable 5.2 & 1 (1) & $-52.7$ & $-12.9$ & $-64.5$ & $+42.9$ & 35.8\% & 0/1 & 0/1 \\
+Claude Haiku 5.5 & 3 (6) & $-59.2$ & $-10.4$ & $-65.9$ & $+4.4$ & 40.6\% & 1/6 & 0/6 \\
+DeepSeek V4.1 Flash (1214) & 3 (3) & $-65.8$ & $-40.8$ & $-73.0$ & $-4.6$ & 62.6\% & 0/3 & 0/3 \\
+Gemini 4 Neon & 3 (3) & $-65.3$ & $-33.2$ & $-74.2$ & $+38.6$ & 57.4\% & 0/3 & 0/3 \\
+DeepSeek V4.1 Flash & 3 (3) & $-69.0$ & $-47.1$ & $-75.7$ & $-9.0$ & 79.1\% & 0/3 & 0/3 \\
+\midrule
+\multicolumn{9}{@{}l}{\textbf{Solid-State Battery (Level~3; 32 runs, 22/32 floor-clipped at $-100$)}} \\
+\midrule
+GPT-6.3 Astra & 3 (3) & $+68.3$ & $+91.3$ & $+56.3$ & $+55.7$ & 1.3\% & 3/3 & 3/3 \\
+Claude Fable 5.2 & 1 (1) & $+49.7$ & $+90.8$ & $+37.2$ & $+56.9$ & 2.4\% & 1/1 & 1/1 \\
+Claude Opus 5.5 & 4 (7) & $-79.7$ ($-91.1$) & $-48.8$ & $-82.5$ ($-102.9$) & $+16.4$ & 61.4\% & 2/7 & 0/7 \\
+Claude Sonnet 5.5 & 4 (8) & $-78.2$ ($-83.8$) & $-12.6$ & $-82.9$ ($-95.3$) & $-1.3$ & 42.8\% & 3/8 & 0/8 \\
+DeepSeek V4.1 Flash & 3 (3) & $-100.0$ ($-124.8$) & $-100.0$ & $-100.0$ ($-134.9$) & $-6.9$ & 100.0\% & 0/3 & 0/3 \\
+DeepSeek V4.1 Flash (1214) & 3 (3) & $-100.0$ ($-116.3$) & $-84.7$ & $-100.0$ ($-126.4$) & $-14.2$ & 82.9\% & 0/3 & 0/3 \\
+Claude Haiku 5.5 & 4 (7) & $-100.0$ ($-111.3$) & $-65.3$ & $-100.0$ ($-121.3$) & $-38.2$ & 71.3\% & 0/7 & 0/7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Semiconductor Interconnect Level~3 (31 runs, 8 models, 0/31 clipped).} Semiconductor Interconnect produces clean, unclipped multi-lab separation well below 40 on risk-adjusted $D_{\text{recipe}}$, while splitting leading models across distinct skills. Claude Opus 5.5 led on risk-adjusted production ($D_{\text{recipe}} = -20.1$, $D_{\text{net}} = -30.0$, 17.7\% lot rejection) and was the only model to achieve positive risk-adjusted net delivery (2/6 runs, both on the same scenario, with 0/3 repeat sign flips across its three replicated scenarios). GPT-6.3 Astra led on both pre-risk expected production ($D_{\text{mean}} = +45.2$, 3/3 expected-value positive) and forecasting ($P = +56.6$, sweeping all 3 scenarios), yet 11.2\%--29.3\% lot rejection left it at 0/3 after downside adjustment ($D_{\text{recipe}} = -29.6$, $D_{\text{net}} = -41.5$). Gemini 4 Neon exhibited a striking reverse decoupling: it placed second on forecasting among 3-scenario models ($P = +38.6$, ahead of Opus's $+36.8$), yet suffered 57.4\% lot rejection and poor tail-risk decision optimization ($D_{\text{recipe}} = -65.3$, $D_{\text{net}} = -74.2$, 0/3 expected-value positive). Claude Sonnet 5.5 (3/6 exp+, 0/6 adj+, 0/3 flips), Claude Fable 5.2 (1/1, $P = +42.9$, $D_{\text{recipe}} = -52.7$), Claude Haiku 5.5 (1/6 exp+, 0/6 adj+), and both DeepSeek snapshots (0/3 exp+) trailed behind.
+
+\textbf{Solid-State Battery Level~3 (32 runs, 7 models, 22/32 clipped).} Solid-State Battery revealed a sharp cross-lab capability threshold. Two frontier models crossed it decisively: GPT-6.3 Astra ($D_{\text{recipe}} = +68.3$, $D_{\text{net}} = +56.3$, $D_{\text{mean}} = +91.3$, $P = +55.7$, 1.3\% lot rejection, 3/3 risk-adjusted positive) and Claude Fable 5.2 (1/1: $D_{\text{recipe}} = +49.7$, $D_{\text{net}} = +37.2$, $D_{\text{mean}} = +90.8$, $P = +56.9$, 2.4\% lot rejection, 1/1 risk-adjusted positive). Workspace inspection shows both models built explicit Monte Carlo and CVaR optimizers rather than optimizing mean outcomes alone. Moreover, swapping Astra's two top-scoring recipes ($+77.4$ and $+80.0$ on their native scenarios) across each other's scenarios collapses both to the $-100.0$ floor (unclipped $-132.6$ and $-131.9$), confirming genuine scenario-specific adaptation rather than a static conservative heuristic. All five remaining models went 0/28 on risk-adjusted net delivery: Opus 5.5 ($-79.7$; unclipped $-91.1$; 2/7 exp+) and Sonnet 5.5 ($-78.2$; unclipped $-83.8$; 3/8 exp+) occasionally lifted off the floor, while Haiku 5.5, DeepSeek 1214, and DeepSeek were pinned at $-100.0$ across all runs (with unclipped means still ordering Haiku $-111.3$ and DeepSeek 1214 $-116.3$ ahead of DeepSeek $-124.8$).
+
+\textbf{Implications for sealed multi-world evaluation.} This pilot provides an honest calibration signal before committing budget to sealed cohorts. Semiconductor Interconnect Level~3 already shows non-clipped multi-lab discrimination with substantial headroom below 40 and is well suited for sealed expansion. On Solid-State Battery Level~3, by contrast, the steep 80\% $\text{CVaR}_{0.10}$ cliff produces heavy floor clipping (22/32 runs at $-100$) alongside a $+68.3$ frontier mean that leaves limited headroom for next-generation 2027 models, motivating a hardened next-tier specification before any full sealed Battery leaderboard.
+
 \section{Limitations and next steps}
 
 \textbf{Limited budget.} Much of the uncertainty in our rankings comes from how few runs we could afford, so our follow-up work will use many more scenarios and more runs per model.
 
 \textbf{Human input is pending.} No human experts have taken the benchmark yet, so we make no claims about how models compare with people. The reference solver shows that high scores are possible, not what a person would score, so we plan a \repo{research/HUMAN-TIME-HORIZON-PROTOCOL.md}{preregistered pilot} with three to five industry engineers on Level 3. Separately, we have emailed nine industry professionals to invite them to a paid survey about how they work, and we will use what they tell us to refine version 2 of the benchmark.
 
-\textbf{One simulated domain.} Doing well here does not show that a model would do well in a real lab or in another field, so we plan to add two more simulated worlds, both outside biology, once they pass the same kind of validation.
+\textbf{Early multi-world coverage.} Our frozen 112-run study covers Bioreactor alone, and doing well in one simulated domain does not establish broad real-world capability. Our 63-run exploratory pilot on Semiconductor Interconnect and Solid-State Battery extends testing beyond biology (Section~\ref{sec:multiworld}), but full sealed multi-world cohorts---including a hardened next-tier Battery specification---remain pending.
 
-\textbf{Blocked models.} Provider filters kept four models out of the rankings, even though our test cases are benign. We aim to get researcher access from the providers so that we can test these models without the filters flagging the task.
+\textbf{Blocked models.} Provider filters kept four models out of the frozen Bioreactor rankings, and GPT-6.3 Astra refused Bioreactor Level~3 in-weights on Turn~0 even though our test cases are benign. While direct API access resolved Haiku 5.5's route block and non-biological domains produced zero refusals across all four frontier labs, we still aim to obtain researcher access so biological tasks can be evaluated fairly.
 
 \textbf{Simple agent setup.} We gave every model the same basic tools to keep the comparison even, so more elaborate setups might score higher.
 
@@ -347,7 +483,7 @@ The closest work to ours lets agents run simulated experiments. BoxingGym~\cite{
 
 \section{Conclusion}
 
-LDB v1 tests whether AI agents can make a sound decision when they cannot check the outcome first, a position scientists and engineers often find themselves in. The best model we tested did well at every level and still finished well short of the reference solver, so there is real room to improve. Scoring decisions and forecasts separately also proved useful, since Hydrogen's production scores looked strong at the easier levels while its forecasts suggested that it had not learned how the process works. This is a first step. Next, we plan to run many more scenarios and repeats, add two new worlds, test the blocked models, collect human baselines and build what we learn from practitioners into version 2.
+LDB v1 tests whether AI agents can make sound decisions when they cannot check the outcome first. In our frozen Bioreactor study, the strongest model led at every level yet finished well behind the reference solver, and separating decisions from forecasts showed that strong recipes can coexist with weak process understanding. Adding net economic scores ($D_{\text{net}}$) and a reliability scorecard further showed that mean scores can mask frequent, costly failures and same-scenario sign flips. Our 63-run exploratory validation pilot across Semiconductor Interconnect and Solid-State Battery sharpens that finding beyond biology: 70\% of expected-value-positive recipes (14 of 20) failed under downside risk adjustment, while explicit Monte Carlo and CVaR optimization enabled GPT-6.3 Astra and Claude Fable 5.2 to cross a stark capability threshold on Solid-State Battery even as Semiconductor remained unsolved on tail risk. Next, we plan to run sealed multi-world cohorts with matched replication (hardening Battery before sealed launch), collect human baselines, pursue researcher access for biological domains, and fold practitioner feedback into version~2.
 
 \section*{Data and code}
 

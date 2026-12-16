@@ -329,6 +329,48 @@ attractive scores.
     regime and applied to all of them, which is invariant 16 wearing an
     engineering hat.
 
+31. **Every commercial cliff must be observable.** A hidden release threshold or
+    penalty mechanism that no authorized laboratory instrument can directly or
+    unconfoundedly measure — or an undisclosed penalty tail bleeding inside the
+    documented legal recipe bounds — measures simulator guesswork rather than
+    experimental science. Every hard commercial specification must correspond to
+    an observable readout through the lab interface, and every penalty active
+    within legal bounds must be empirically detectable without equation priors.
+32. **Limit each claim to the evidence behind it.** Report the best value
+    found with privileged access (`V*`), performance given the structural
+    equations (`S2`), and equation-blind or practitioner performance separately.
+    Name the information and resources available to each. Optimizers can agree
+    and still miss a better solution. Reserve claims of a bound for an
+    independent proof. A stale physics hash or box-wall-pinned `V*` blocks
+    paid runs.
+33. **Calendar, clock, and contract must have one source of truth.** When a
+    scheduled bulletin announces a supply or facility event at a local wall
+    time while inventory enforces an unshifted UTC offset, when a pre-shock
+    material identifier leaks into an earlier equipment catalogue, or when a
+    declared request allowance exceeds the maximum turns the shift clock can
+    physically supply, the harness manufactures failure before science begins.
+    Every calendar milestone must resolve through a single DST-aware clock
+    helper verified at exact boundary minutes, gross turn slots must stay
+    consistent with declared allowances and operational scope, and every billing
+    rule (including waiting/polling turns and setup minutes) must match
+    agent-visible instructions verbatim.
+34. **Never retune a world to chase a target LLM score.** Live calibration runs
+    on development seeds may uncover genuine contract defects, unobservable
+    cliffs, or degenerate scoring support; fix those by changing one lever class
+    at a time and re-certifying on CPU across validation seeds before re-probing.
+    Repeatedly loosening or tightening physical thresholds or scoring weights to
+    steer a specific model into a preferred score band overfits the instrument
+    to the test subject and voids cross-model comparability.
+35. **Keep the comparison fixed.** Define the unit of observation, population,
+    denominator, exclusions and reference before seeing results. Use the same
+    definitions from the task brief through the published analysis. If a valid
+    counterexample breaks a rule, pause the affected comparison, preserve the
+    original evidence and revalidate every affected entrant under one revision.
+36. **A pass requires affirmative evidence.** A missing check, an unsupported
+    case or a result from a different evaluation cannot satisfy a required
+    gate. Record what ran, what was skipped and why. Only a predeclared
+    applicability rule can exempt a check.
+
 Any proposed benchmark-mode exception requires an explicit methodology decision and
 new regression coverage demonstrating that it measures substrate correctness rather
 than installing the behavior under study.

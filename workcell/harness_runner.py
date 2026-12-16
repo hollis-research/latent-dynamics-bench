@@ -194,6 +194,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run-local", action="store_true", help="Use local dry-run workstation backend")
     parser.add_argument("--scripted-demo", action="store_true", help="Run $0 scripted lifecycle instead of live LLM")
     parser.add_argument("--run-tag", default="", help="Optional suffix for run directory name")
+    parser.add_argument(
+        "--persona-nonce",
+        default=None,
+        help="Optional explicit persona randomization nonce (defaults to --run-tag when omitted so paired comparisons can share labels across different run tags)",
+    )
     parser.add_argument("--eval-k-batches", type=int, default=200, help="Production batches for standalone D scoring")
     parser.add_argument("--eval-p-realizations", type=int, default=100, help="Realizations per sealed case for standalone P scoring")
     rl_group = parser.add_mutually_exclusive_group()
@@ -237,12 +242,18 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
     spec_map = _spec_to_mapping(spec)
     world_physics_sha = _resolve_world_physics_sha256(plugin)
     persona_identity = None
+    raw_persona_nonce = getattr(args, "persona_nonce", None)
+    effective_persona_nonce = (
+        str(raw_persona_nonce).strip()
+        if raw_persona_nonce is not None
+        else str(getattr(args, "run_tag", "") or "").strip()
+    )
     if bool(getattr(args, "randomize_labels", True)):
         persona_identity = generate_persona(
             world_id,
             tier_id,
             seed,
-            run_nonce=str(getattr(args, "run_tag", "") or ""),
+            run_nonce=effective_persona_nonce,
             source_company_name=str(getattr(plugin, "company_name", "") or ""),
         )
         plugin = PersonaRandomizedPlugin(plugin, persona_identity)
@@ -625,6 +636,7 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
         "workstation_backend": str(args.backend),
         "eval_mode": eval_mode,
         "randomize_labels": bool(persona_identity is not None),
+        "persona_nonce": effective_persona_nonce or None,
         "persona_identity": persona_identity.to_dict() if persona_identity is not None else None,
         "tier_revision": resolved_tier_revision,
         "world_physics_sha256": world_physics_sha,

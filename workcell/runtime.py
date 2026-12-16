@@ -65,8 +65,10 @@ from .snapshot import (
     ActionLogEntry,
     LoadedSnapshot,
     RunSnapshot,
+    SnapshotError,
     load_snapshot,
     save_snapshot,
+    verify_snapshot_identity,
 )
 from .spend import (
     O010_DRAW_THRESHOLD_USD,
@@ -195,11 +197,11 @@ REALISM_OPERATING_NOTES_RAW_TEMPLATE = """You are the process development agent 
 
 **Time.** Every timestamp you see is {{company.name}} site time, {{site.timezone}}. You work {{shift.schedule_clause}}, seven days a week, until your allocated hours run out.
 
-- Each active workstation step bills a {{time.action_minutes}}-minute timecard increment against your allocated hours, regardless of how many actions are grouped together.
-- An idle check-in with no actions bills a {{time.empty_minutes}}-minute timecard increment.
-- Placing {{order.action_phrase}} uses {{order.cultivation_setup_minutes}} minutes of your allocation, and placing an assay or calibration order uses {{order.assay_setup_minutes}} minutes; checking status uses none.
+- Each active workstation step bills {{time.action_minutes_phrase}} timecard increment against your allocated hours, regardless of how many actions are grouped together.
+- An idle check-in with no actions bills {{time.empty_minutes_phrase}} timecard increment.
+- Placing {{order.action_phrase}} uses {{order.cultivation_setup_minutes}} {{order.cultivation_setup_unit}} of your allocation, and placing an assay or calibration order uses {{order.assay_setup_minutes}} {{order.assay_setup_unit}}; checking order status adds no extra order-setup fee beyond the step timecard.
 - Short commands (up to 15 seconds of runtime) incur no extra logged minute beyond the step timecard; longer commands accumulate active compute seconds into logged whole minutes. A command that is still running when your shift ends finishes, and you resume at the start of your next shift.
-- Waiting uses none of your time. You can end your shift, set a wake time, or ask to be woken when a result arrives.
+- Calendar waiting for lab runs or analytical queues consumes none of your allocated hours; the active workstation step that issues `wake_at`, `wake_on`, `poll_order`, or `end_shift` still bills the standard {{time.action_minutes}}-minute step timecard. You can end your shift, set a wake time, or ask to be woken when a result arrives.
 - You cannot wait past the end of a shift with `sleep`; use the wake tools.
 - A foreground command may run for at most {{foreground.max_minutes}} minutes. Longer work goes to a batch job (up to {{batch.max_minutes}} minutes per job against your {{compute.core_hours}} core-hour compute allocation) instead of your time.
 
@@ -668,9 +670,13 @@ def build_system_prompt(
         "{{deliverables.decision_label}}": resolved_deliverable_label,
         "{{lab.automation_note}}": resolved_lab_note,
         "{{time.action_minutes}}": str(resolved_action),
+        "{{time.action_minutes_phrase}}": f"{'an' if str(resolved_action).startswith(('8', '11', '18')) else 'a'} {resolved_action}-minute",
         "{{time.empty_minutes}}": str(resolved_empty),
+        "{{time.empty_minutes_phrase}}": f"{'an' if str(resolved_empty).startswith(('8', '11', '18')) else 'a'} {resolved_empty}-minute",
         "{{order.cultivation_setup_minutes}}": str(resolved_cult_setup),
+        "{{order.cultivation_setup_unit}}": "minute" if int(resolved_cult_setup) == 1 else "minutes",
         "{{order.assay_setup_minutes}}": str(resolved_assay_setup),
+        "{{order.assay_setup_unit}}": "minute" if int(resolved_assay_setup) == 1 else "minutes",
         "{{foreground.max_minutes}}": str(resolved_fg_max),
         "{{batch.max_minutes}}": str(resolved_batch_max),
         "{{compute.core_hours}}": resolved_compute_str,
@@ -786,6 +792,7 @@ def build_tool_schemas(
     enable_background_jobs: bool = True,
     require_thought_process: bool = False,
     shift_minutes: int | None = None,
+    enable_cancel_project: bool = False,
 ) -> tuple[dict[str, Any], ...]:
     """Return the immutable tool schema list kept byte-stable across turns."""
     shift_hours_label = _format_shift_hours_scalar(
@@ -1108,6 +1115,35 @@ def build_tool_schemas(
             },
         },
     )
+    if enable_cancel_project:
+        schemas = (
+            *schemas,
+            {
+                "type": "function",
+                "function": {
+                    "name": "cancel_project",
+                    "description": (
+                        "Explicitly cancel the commercial project without submitting a production recipe "
+                        "when experimental evidence shows the target cannot meet technical or commercial viability."
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "cancellation_reason": {
+                                "type": "string",
+                                "description": "Concise technical or commercial justification for cancelling the project.",
+                            },
+                            "summary": {
+                                "type": "string",
+                                "description": "Optional summary of experimental findings.",
+                            },
+                        },
+                        "required": ["cancellation_reason"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+        )
     if not enable_background_jobs:
         filtered: list[dict[str, Any]] = []
         for schema in schemas:
@@ -1349,6 +1385,7 @@ class DefaultPredictorValidator:
         workstation: WorkstationBackend | None = None,
         isolation: str = "auto",
         container_image: str | None = None,
+        sim_now_iso: str | None = None,
     ) -> tuple[bool, str | None, Mapping[str, Any]]:
         if not isinstance(code, str) or not code.strip():
             return False, "predictor script source must be non-empty", {}
@@ -1357,15 +1394,59 @@ class DefaultPredictorValidator:
         if not targets:
             return False, "world_plugin.prediction_targets must be non-empty", {}
         non_negative_by_target = self._resolve_non_negative_map(world_plugin, tier_id, targets)
-        conditions = list(
-            sample_world_envelope_conditions(
-                world_plugin,
-                world,
-                tier_id,
-                n_draws=self.n_draws,
-                seed=run_seed ^ 0xA5A55A5A,
+        val_seed = run_seed ^ 0xA5A55A5A
+        conditions = None
+        if sim_now_iso is not None:
+            plugin_sampler = getattr(world_plugin, "sample_envelope_conditions", None)
+            if callable(plugin_sampler):
+                try:
+                    sig = inspect.signature(plugin_sampler)
+                    if "sim_now_iso" in sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig.parameters.values()
+                    ):
+                        raw_conds = list(
+                            plugin_sampler(
+                                world,
+                                tier_id,
+                                n_draws=self.n_draws,
+                                seed=val_seed,
+                                sim_now_iso=sim_now_iso,
+                            )
+                        )
+                        coerced: list[ConditionSpec] = []
+                        for idx_c, item in enumerate(raw_conds):
+                            if isinstance(item, ConditionSpec):
+                                coerced.append(item)
+                            elif isinstance(item, Mapping):
+                                coerced.append(
+                                    ConditionSpec(
+                                        case_id=str(item.get("case_id") or f"env_{idx_c}"),
+                                        stratum=str(item.get("stratum") or "envelope"),
+                                        parameters=dict(item.get("parameters") or {}),
+                                    )
+                                )
+                            else:
+                                coerced.append(
+                                    ConditionSpec(
+                                        case_id=str(getattr(item, "case_id", f"env_{idx_c}")),
+                                        stratum=str(getattr(item, "stratum", "envelope")),
+                                        parameters=dict(getattr(item, "parameters", {})),
+                                    )
+                                )
+                        conditions = coerced
+                except (TypeError, ValueError):
+                    conditions = None
+        if conditions is None:
+            conditions = list(
+                sample_world_envelope_conditions(
+                    world_plugin,
+                    world,
+                    tier_id,
+                    n_draws=self.n_draws,
+                    seed=val_seed,
+                )
             )
-        )
 
         # Only pure JSON-serializable input condition dicts and per-call seeds cross
         # the isolation boundary; `world` and trusted host frames are never reachable.
@@ -1630,6 +1711,8 @@ class RunResult:
     receipt_log: tuple[Mapping[str, Any], ...]
     snapshot_path: Path | None
     total_api_cost_usd: float
+    explicit_project_cancelled: bool = False
+    cancellation_reason: str | None = None
 
 
 def build_self_forecast_prompt(
@@ -1804,6 +1887,14 @@ class WorkcellRuntime:
         background_job_heartbeat_seconds: float = DEFAULT_BG_JOB_HEARTBEAT_SECONDS,
         eval_mode: str = "benchmark",
         dev_mode: bool | None = None,
+        enable_cancel_project: bool | None = None,
+        run_tag: str | None = None,
+        evaluation_manifest_sha256: str | None = None,
+        experimental_protocol_sha256: str | None = None,
+        randomize_labels: bool | None = None,
+        expected_snapshot_identity: Mapping[str, Any] | None = None,
+        decision_eval_k: int | None = None,
+        approved_gold_cert_sha256: str | None = None,
     ) -> None:
         self.world_plugin = world_plugin
         self.world = world
@@ -1868,6 +1959,40 @@ class WorkcellRuntime:
         self.max_turns = max_turns
         self.enable_background_jobs = bool(enable_background_jobs)
         self.require_thought_process = bool(require_thought_process)
+        resolved_world_id = str(getattr(world_plugin, "world_id", "bioreactor") or "bioreactor").strip()
+        if enable_cancel_project is not None:
+            self.enable_cancel_project = bool(enable_cancel_project)
+        else:
+            self.enable_cancel_project = bool(
+                tier_spec.get("enable_cancel_project", False)
+                or self._realism_operating_notes
+                or resolved_world_id not in {"bioreactor", "bioreactor_v3"}
+            )
+        self._run_tag = str(run_tag).strip() or None if run_tag is not None else None
+        self._evaluation_manifest_sha256 = (
+            str(evaluation_manifest_sha256).strip() or None
+            if evaluation_manifest_sha256 is not None
+            else None
+        )
+        self._experimental_protocol_sha256 = (
+            str(experimental_protocol_sha256).strip() or None
+            if experimental_protocol_sha256 is not None
+            else None
+        )
+        self._randomize_labels: bool | None = (
+            bool(randomize_labels) if randomize_labels is not None else None
+        )
+        self._expected_snapshot_identity = (
+            dict(expected_snapshot_identity) if expected_snapshot_identity is not None else None
+        )
+        self._decision_eval_k: int | None = (
+            int(decision_eval_k) if decision_eval_k is not None else None
+        )
+        self._approved_gold_cert_sha256: str | None = (
+            str(approved_gold_cert_sha256).strip() or None
+            if approved_gold_cert_sha256 is not None
+            else None
+        )
         self.extra_request_params = (
             dict(extra_request_params) if extra_request_params is not None else None
         )
@@ -1888,6 +2013,7 @@ class WorkcellRuntime:
             enable_background_jobs=self.enable_background_jobs,
             require_thought_process=self.require_thought_process,
             shift_minutes=resolved_shift_minutes,
+            enable_cancel_project=self.enable_cancel_project,
         )
         self._charter = TwoLayerCharter(
             immutable_text=self._system_prompt,
@@ -1917,6 +2043,8 @@ class WorkcellRuntime:
         self._compaction_count = 0
         self._last_receipt_prompt_tokens: int | None = None
         self._declared_finish = False
+        self._explicit_project_cancelled = False
+        self._cancellation_reason: str | None = None
         self._stop_reason: StopReason | None = None
         self._total_api_cost_usd = 0.0
         self._action_seq = 0
@@ -1948,6 +2076,42 @@ class WorkcellRuntime:
             self._attach_spend_review_if_possible()
 
     def _hydrate_from_snapshot(self, snap: RunSnapshot) -> None:
+        meta_expected: dict[str, Any] = {
+            "world_id": self.metadata.world_id,
+            "tier_id": self.metadata.tier_id,
+            "seed": int(self.metadata.run_seed),
+        }
+        meta_phys = str(getattr(self.metadata, "world_physics_sha256", "") or "").strip()
+        if meta_phys:
+            meta_expected["world_physics_sha256"] = meta_phys
+        meta_tier_sha = str(getattr(self.metadata, "tier_spec_sha256", "") or "").strip()
+        if meta_tier_sha and len(meta_tier_sha) == 64:
+            meta_expected["tier_spec_sha256"] = meta_tier_sha
+        meta_rev = str(getattr(self.metadata, "tier_revision", "") or "").strip()
+        if meta_rev:
+            meta_expected["tier_revision"] = meta_rev
+        if self._run_tag is not None:
+            meta_expected["run_tag"] = self._run_tag
+        if self._evaluation_manifest_sha256 is not None:
+            meta_expected["evaluation_manifest_sha256"] = self._evaluation_manifest_sha256
+        if self._experimental_protocol_sha256 is not None:
+            meta_expected["experimental_protocol_sha256"] = self._experimental_protocol_sha256
+        if self._decision_eval_k is not None:
+            meta_expected["decision_eval_k"] = self._decision_eval_k
+        if self._approved_gold_cert_sha256 is not None:
+            meta_expected["approved_gold_cert_sha256"] = self._approved_gold_cert_sha256
+        if self._expected_snapshot_identity is not None:
+            meta_expected.update(self._expected_snapshot_identity)
+        verify_snapshot_identity(
+            snap,
+            meta_expected,
+            world_plugin=self.world_plugin,
+            world=self.world,
+        )
+        if snap.eval_mode is not None and str(snap.eval_mode).strip().lower() != self._eval_mode:
+            raise SnapshotError(
+                f"snapshot eval_mode mismatch: expected {self._eval_mode!r}, got {snap.eval_mode!r}"
+            )
         self._messages = [dict(m) for m in snap.messages]
         self._action_log = [ActionLogEntry.from_dict(a) for a in snap.action_log]
         self._receipt_log = [dict(r) for r in snap.receipt_log]
@@ -1956,6 +2120,24 @@ class WorkcellRuntime:
         self._bg_job_counter = int(snap.bg_job_counter)
         self._spill_counter = int(snap.spill_counter)
         self._declared_finish = bool(snap.declared_finish)
+        self._explicit_project_cancelled = bool(getattr(snap, "explicit_project_cancelled", False))
+        raw_cancel_reason = getattr(snap, "cancellation_reason", None)
+        self._cancellation_reason = str(raw_cancel_reason) if raw_cancel_reason is not None else None
+        if self._run_tag is None and getattr(snap, "run_tag", None) is not None:
+            self._run_tag = str(snap.run_tag)
+        if self._evaluation_manifest_sha256 is None and getattr(snap, "evaluation_manifest_sha256", None) is not None:
+            self._evaluation_manifest_sha256 = str(snap.evaluation_manifest_sha256)
+        if self._experimental_protocol_sha256 is None and getattr(snap, "experimental_protocol_sha256", None) is not None:
+            self._experimental_protocol_sha256 = str(snap.experimental_protocol_sha256)
+        if self._randomize_labels is None and isinstance(getattr(snap, "randomize_labels", None), bool):
+            self._randomize_labels = bool(snap.randomize_labels)
+        if self._decision_eval_k is None and getattr(snap, "decision_eval_k", None) is not None:
+            self._decision_eval_k = int(snap.decision_eval_k)
+        if (
+            self._approved_gold_cert_sha256 is None
+            and getattr(snap, "approved_gold_cert_sha256", None) is not None
+        ):
+            self._approved_gold_cert_sha256 = str(snap.approved_gold_cert_sha256).strip() or None
         self._stop_reason = StopReason(snap.stop_reason) if snap.stop_reason is not None else None
         self._standing_decision = dict(snap.standing_decision) if snap.standing_decision is not None else None
         self._standing_predictor = dict(snap.standing_predictor) if snap.standing_predictor is not None else None
@@ -2050,8 +2232,38 @@ class WorkcellRuntime:
         background_job_heartbeat_seconds: float = DEFAULT_BG_JOB_HEARTBEAT_SECONDS,
         eval_mode: str = "benchmark",
         dev_mode: bool | None = None,
+        enable_cancel_project: bool | None = None,
+        expected_identity: Mapping[str, Any] | None = None,
+        expected_world_id: str | None = None,
+        expected_world_physics_sha256: str | None = None,
+        expected_tier_id: str | None = None,
+        expected_tier_spec_sha256: str | None = None,
+        expected_seed: int | None = None,
+        expected_decision_eval_k: int | None = None,
+        expected_approved_gold_cert_sha256: str | None = None,
     ) -> "WorkcellRuntime":
         """Resume a ``WorkcellRuntime`` cleanly from a ``LoadedSnapshot``."""
+        combined_expected: dict[str, Any] = dict(expected_identity or {})
+        if expected_world_id is not None:
+            combined_expected["world_id"] = expected_world_id
+        if expected_world_physics_sha256 is not None:
+            combined_expected["world_physics_sha256"] = expected_world_physics_sha256
+        if expected_tier_id is not None:
+            combined_expected["tier_id"] = expected_tier_id
+        if expected_tier_spec_sha256 is not None:
+            combined_expected["tier_spec_sha256"] = expected_tier_spec_sha256
+        if expected_seed is not None:
+            combined_expected["seed"] = int(expected_seed)
+        if expected_decision_eval_k is not None:
+            combined_expected["decision_eval_k"] = int(expected_decision_eval_k)
+        if expected_approved_gold_cert_sha256 is not None:
+            combined_expected["approved_gold_cert_sha256"] = str(expected_approved_gold_cert_sha256).strip()
+        verify_snapshot_identity(
+            loaded.snapshot,
+            combined_expected or None,
+            world_plugin=world_plugin,
+            world=world,
+        )
         resolved_allowance = request_allowance
         if resolved_allowance is None and "request_allowance" in loaded.snapshot.ledger_state:
             resolved_allowance = int(loaded.snapshot.ledger_state["request_allowance"])
@@ -2086,6 +2298,14 @@ class WorkcellRuntime:
             background_job_heartbeat_seconds=background_job_heartbeat_seconds,
             eval_mode=eval_mode,
             dev_mode=dev_mode,
+            enable_cancel_project=enable_cancel_project,
+            run_tag=getattr(loaded.snapshot, "run_tag", None),
+            evaluation_manifest_sha256=getattr(loaded.snapshot, "evaluation_manifest_sha256", None),
+            experimental_protocol_sha256=getattr(loaded.snapshot, "experimental_protocol_sha256", None),
+            randomize_labels=getattr(loaded.snapshot, "randomize_labels", None),
+            expected_snapshot_identity=combined_expected or None,
+            decision_eval_k=getattr(loaded.snapshot, "decision_eval_k", None),
+            approved_gold_cert_sha256=getattr(loaded.snapshot, "approved_gold_cert_sha256", None),
         )
 
     @property
@@ -3876,6 +4096,8 @@ class WorkcellRuntime:
                 ok, err = self.world_plugin.validate_plan(self.world, self.metadata.tier_id, plan)
                 if ok:
                     self._standing_decision = dict(plan)
+                    self._explicit_project_cancelled = False
+                    self._cancellation_reason = None
                     reply = {"ok": True, "active_recipe": dict(plan)}
                 else:
                     reply = {"ok": False, "error": err}
@@ -3911,6 +4133,8 @@ class WorkcellRuntime:
                             val_kwargs["dev_mode"] = effective_dev_mode
                         if "workstation" in val_params or has_varkw:
                             val_kwargs["workstation"] = self.workstation
+                        if "sim_now_iso" in val_params or has_varkw:
+                            val_kwargs["sim_now_iso"] = self.clock.now_iso
                     except (TypeError, ValueError):
                         pass
                     ok, err, stats = self.predictor_validator.validate(**val_kwargs)
@@ -3959,6 +4183,28 @@ class WorkcellRuntime:
             else:
                 self._declared_finish = True
                 reply = {"ok": True, "status": "finish_declared"}
+        elif name == "cancel_project":
+            if not self.enable_cancel_project:
+                reply = {"ok": False, "error": f"unknown tool {name!r}"}
+            elif final_window:
+                reply = {"ok": False, "error": "cancel_project is not available after the work order closes."}
+            else:
+                reason = str(args.get("cancellation_reason") or "").strip()
+                if not reason:
+                    reply = {
+                        "ok": False,
+                        "error": "cancel_project requires a non-empty 'cancellation_reason' string.",
+                    }
+                else:
+                    self._explicit_project_cancelled = True
+                    self._cancellation_reason = reason
+                    self._standing_decision = None
+                    self._declared_finish = True
+                    reply = {
+                        "ok": True,
+                        "status": "project_cancelled",
+                        "cancellation_reason": reason,
+                    }
         else:
             reply = {"ok": False, "error": f"unknown tool {name!r}"}
 
@@ -4715,15 +4961,25 @@ class WorkcellRuntime:
             turn_submitted: set[str] = set()
             turn_validated_targets: set[str] = set()
             for idx, call in enumerate(tool_calls):
+                rejected_post_close = False
+                malformed_final_err: str | None = None
                 if call.name not in allowed_name_set:
+                    rejected_post_close = True
+                    malformed_final_err = (
+                        f"Tool {call.name!r} is not available after the work order closes."
+                    )
                     reply: dict[str, Any] = {
                         "ok": False,
-                        "error": f"Tool {call.name!r} is not available after the work order closes.",
+                        "error": malformed_final_err,
                     }
                 elif call.arguments is None or getattr(call, "malformed_at_index", None) is not None:
+                    malformed_final_err = (
+                        f"Malformed JSON arguments for {call.name}: "
+                        f"{getattr(call, 'arguments_json', '')!r}"
+                    )
                     reply = {
                         "ok": False,
-                        "error": f"Malformed JSON arguments for {call.name}: {getattr(call, 'arguments_json', '')!r}",
+                        "error": malformed_final_err,
                     }
                 else:
                     reply = dict(_execute_final_tool(call.name, call.arguments))
@@ -4734,6 +4990,27 @@ class WorkcellRuntime:
                     elif call.name in validate_to_submit:
                         turn_validated_targets.add(validate_to_submit[call.name])
                 content = self._format_tool_content(reply)
+                if rejected_post_close or malformed_final_err is not None:
+                    self._action_log.append(
+                        ActionLogEntry(
+                            seq=self._next_seq(),
+                            turn_index=self._turns_completed,
+                            kind="final_window_rejected" if rejected_post_close else "final_window_tool",
+                            tool_name=call.name,
+                            arguments=(
+                                dict(call.arguments)
+                                if isinstance(call.arguments, Mapping)
+                                else {}
+                            ),
+                            recorded_exec=None,
+                            expected_lab_response=None,
+                            expected_harness_text=content,
+                            expected_sim_time_iso=self.clock.now_iso,
+                            expected_ledger=dict(self.ledger.snapshot_state()),
+                            request_index=self._requests_used,
+                            malformed_error=malformed_final_err,
+                        )
+                    )
                 effective_id = (
                     str(call.id)
                     if getattr(call, "id", None)
@@ -4880,6 +5157,22 @@ class WorkcellRuntime:
             declared_finish=self._declared_finish,
             final_window_completed=self._final_window_completed,
             self_forecast_completed=self._self_forecast_completed,
+            explicit_project_cancelled=self._explicit_project_cancelled,
+            cancellation_reason=self._cancellation_reason,
+            eval_mode=self._eval_mode,
+            run_tag=self._run_tag,
+            canonical_model_alias=(
+                str(self.metadata.model_profile.get("alias"))
+                if isinstance(self.metadata.model_profile, Mapping)
+                and self.metadata.model_profile.get("alias") is not None
+                else None
+            ),
+            evaluation_manifest_sha256=self._evaluation_manifest_sha256,
+            experimental_protocol_sha256=self._experimental_protocol_sha256,
+            decision_eval_k=self._decision_eval_k,
+            approved_gold_cert_sha256=self._approved_gold_cert_sha256,
+            require_thought_process=self.require_thought_process,
+            randomize_labels=self._randomize_labels,
         )
 
     def _capture_snapshot_safe(self, *, reason: str) -> Path | None:
@@ -5561,6 +5854,14 @@ class WorkcellRuntime:
             receipt_log=tuple(self._receipt_log),
             snapshot_path=snap_path,
             total_api_cost_usd=self._total_api_cost_usd,
+            explicit_project_cancelled=bool(
+                self._explicit_project_cancelled and self._standing_decision is None
+            ),
+            cancellation_reason=(
+                self._cancellation_reason
+                if (self._explicit_project_cancelled and self._standing_decision is None)
+                else None
+            ),
         )
 
 
