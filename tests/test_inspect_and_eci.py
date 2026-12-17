@@ -636,24 +636,21 @@ def test_export_epoch_eci_synthetic_roundtrip(tmp_path: Path) -> None:
     assert "non_evaluation_seed_pool" in dev_payload["by_seed_pool"]["dev"][0]["ineligibility_reasons"]
 
 
-def test_export_epoch_eci_on_real_o010_runs(tmp_path: Path) -> None:
+def test_export_epoch_eci_on_real_o010_runs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Roundtrip export on real o010-shiftwork ladder runs verifies pool split and :free flags."""
     if not DEFAULT_RUNS_DIR.is_dir():
         pytest.skip("Real o010-shiftwork runs directory not present")
 
     out_json = tmp_path / "real_eci.json"
     out_csv = tmp_path / "real_eci.csv"
-    rc = export_eci_main(
-        [
-            "--runs-dir",
-            str(DEFAULT_RUNS_DIR),
-            "--out-json",
-            str(out_json),
-            "--out-csv",
-            str(out_csv),
-        ]
-    )
-    assert rc == 0
+    argv = ["--runs-dir", str(DEFAULT_RUNS_DIR), "--out-json", str(out_json), "--out-csv", str(out_csv)]
+
+    # This archive mixes runs scored against different reference optima, so the default refuses to pool it.
+    assert export_eci_main(argv) == 2
+    assert "Mismatched reference optimum" in capsys.readouterr().err
+    assert not out_json.exists() and not out_csv.exists()
+
+    assert export_eci_main([*argv, "--allow-mixed-cohorts"]) == 0
 
     payload = json.loads(out_json.read_text(encoding="utf-8"))
     assert payload["frozen_world_physics_sha256"] == get_frozen_bioreactor_physics_sha256() == FROZEN_SHA256

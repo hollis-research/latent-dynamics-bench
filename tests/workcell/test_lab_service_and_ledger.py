@@ -350,6 +350,7 @@ def test_lab_service_midrun_cultivation_abort_delivers_at_failure_time_with_aliq
     )
     svc = LabService(world_plugin=plugin, run_seed=1003, tier_id="L1", world=world, clock=clock)
     sop = dict(plugin.standard_recipe(world, "L1").payload)
+    harvest_h = float(sop["harvest_time_h"])
 
     # Find a run_seed that triggers the 5% mid-run loud failure deterministically.
     failing_rec = None
@@ -366,7 +367,7 @@ def test_lab_service_midrun_cultivation_abort_delivers_at_failure_time_with_aliq
         rec = s_try.place_order(
             OrderRequest(
                 order_type="bench_bioreactor",
-                payload={"recipe": sop, "sample_times_h": [0.0, 2.0, 6.0, 12.0, 18.0, 24.0, 33.5]},
+                payload={"recipe": sop, "sample_times_h": [0.0, 2.0, 6.0, 12.0, 18.0, 24.0, harvest_h]},
             )
         )
         if rec.order_id in s_try._order_actual_ready:
@@ -392,7 +393,7 @@ def test_lab_service_midrun_cultivation_abort_delivers_at_failure_time_with_aliq
     assert failed["ready_at_iso"] == actual_fail_iso
     assert failed["error"]
     data = failed["data"]
-    assert 2.0 <= float(data["failure_time_h"]) < 33.5
+    assert 2.0 <= float(data["failure_time_h"]) < harvest_h
     assert data["failed_at_iso"] == actual_fail_iso
     assert len(data["online_timeseries"]) >= 1
     assert all(row["time_h"] <= data["failure_time_h"] + 1e-6 for row in data["online_timeseries"])

@@ -873,13 +873,17 @@ def test_generic_certifier_cache_validation_and_s2_framing(tmp_path: Path) -> No
     if not cert_path.is_file():
         pytest.skip("scripts/certify_world_generic.py not present in stripped export")
     import scripts.certify_world_generic as cert
+    from workcell.snapshot import build_s1_protocol_metadata
 
     plugin = _NestedSchemaWorldPlugin()
     tier_spec = dict(plugin.tier_spec("T1"))
     t_sha = canonical_sha256(tier_spec)
     p_sha = cert._compute_plugin_physics_sha256(plugin)
 
+    # Current provenance on both caches, so the first is rejected only for its missing gate fields.
     incomplete_run_o010_cache = {
+        "fast": False,
+        "s1_protocol": build_s1_protocol_metadata(fast=False, k_batches=16),
         "world_id": plugin.world_id,
         "tier_id": "T1",
         "tier_revision": str(tier_spec["tier_revision"]),
@@ -925,6 +929,20 @@ def test_generic_certifier_cache_validation_and_s2_framing(tmp_path: Path) -> No
             tier_revision=str(tier_spec["tier_revision"]),
         )
         is True
+    )
+    no_provenance = {k: v for k, v in complete_cache.items() if k != "s1_protocol"}
+    assert (
+        cert._is_valid_s1_cache(
+            no_provenance,
+            world_id=plugin.world_id,
+            tier_id="T1",
+            seed=3001,
+            k_batches=16,
+            tier_spec_sha256=t_sha,
+            world_physics_sha256=p_sha,
+            tier_revision=str(tier_spec["tier_revision"]),
+        )
+        is False
     )
 
     parser = cert._build_parser()
