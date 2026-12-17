@@ -34,6 +34,17 @@ FROZEN_CONTRACT_DIGESTS: dict[str, str] = {
     "uv.lock": "88b0c6ee08ddd374d25f81fc3499978e4e498a4e68a1e7d4530159c1fc6d6ffc",
 }
 
+# Pinned files that only the private monorepo carries. The public release omits them.
+PRIVATE_ONLY_DIGESTS: frozenset[str] = frozenset(
+    {
+        "organon/gyms/mechanics.py",
+        "organon/gyms/thermal_v2.py",
+        "organon/gyms/gene_regulation_v2.py",
+        "organon/gyms/kinetics_v3.py",
+        "uv.lock",
+    }
+)
+
 
 def _cmd_info(_args: argparse.Namespace) -> int:
     worlds = list_registered_worlds()
@@ -53,7 +64,8 @@ def _expected_frozen_digests() -> dict[str, str]:
         is not None
     )
     if not is_monorepo_pkg:
-        digests.pop("uv.lock", None)
+        for rel in PRIVATE_ONLY_DIGESTS:
+            digests.pop(rel, None)
     return digests
 
 

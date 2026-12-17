@@ -16,7 +16,7 @@
 
 A seed is a number that identifies a simulated scenario. The public results list seed numbers so readers can match observations across reports. Those numbers alone do not reveal the underlying test cases. The simulator implementation, hidden scenario data and unreleased prototypes remain restricted to limit training on the evaluation.
 
-The published run histories use seed `7001`. Hollis Research retired it from future hidden evaluations once the histories became public. See the [seed policy](../README.md#why-seed-7001-was-retired).
+The published run histories use seed `7001`. Hollis Research retired it from future hidden evaluations once the histories became public. See the [seed policy](../results/RERUN_DISCLOSURE.md#6-seed-lifecycle--contamination-policy).
 
 Independent reviewers can [contact Hollis Research](https://hollisresearch.org/contact/) to request read-only access under a nondisclosure agreement. The availability of review access does not imply that an external organization has audited or endorsed the results.
 

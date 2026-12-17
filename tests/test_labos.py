@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -11,25 +9,17 @@ from typing import Any, Mapping
 import pytest
 
 from organon.labos import (
-    Board,
-    BudgetScheduler,
-    CampaignSandbox,
     CheckpointEndpoint,
     CheckpointError,
     CompactionManager,
     CompactionPolicy,
     CreditMeter,
     CreditPrices,
-    DirectorSpawner,
     InsufficientCredits,
     LMStudioClient,
     LMStudioHTTPError,
-    LedgerIntegrityError,
     PredictorDSLError,
-    ProvenanceLedger,
     RestrictedPredictor,
-    SandboxPathError,
-    SpawnLimitExceeded,
     TwoLayerCharter,
 )
 from organon.labos.credits import CreditError
@@ -130,95 +120,6 @@ def test_credit_reservations_settle_api_usage_without_concurrent_overshoot() -> 
     assert meter.release(too_small) == Decimal("0.5")
 
 
-def test_provenance_ledger_verifies_and_detects_tampering(tmp_path: Path) -> None:
-    path = tmp_path / "ledger.jsonl"
-    ledger = ProvenanceLedger(path, "harness-secret")
-    first = ledger.append_experiment(
-        experiment_id="exp-1",
-        config={"channel": 2},
-        instrument=None,
-        readout_digest="abc123",
-        credits=Decimal("20"),
-        requesting_agent="director",
-    )
-    ledger.append({"kind": "verification", "experiment_id": "exp-1"})
-
-    verified = ledger.verify(expected_head_signature=ledger.verify().head_signature)
-    assert verified.valid
-    assert verified.records == 2
-    assert first["sequence"] == 0
-    assert ledger.records()[0]["credits"] == "20"
-
-    lines = path.read_text(encoding="utf-8").splitlines()
-    envelope = json.loads(lines[0])
-    envelope["record"]["readout_digest"] = "tampered"
-    lines[0] = json.dumps(envelope, sort_keys=True, separators=(",", ":"))
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    result = ledger.verify()
-    assert not result
-    assert result.line == 1
-    assert "HMAC" in (result.error or "")
-    with pytest.raises(LedgerIntegrityError):
-        ledger.append({"kind": "must-not-append"})
-
-
-def test_board_creates_immutable_numbered_markdown_posts(tmp_path: Path) -> None:
-    timestamp = datetime(2026, 8, 14, 12, 0, tzinfo=timezone.utc)
-    board = Board(tmp_path / "board", clock=lambda: timestamp)
-    first = board.append(
-        author="director",
-        body="# Result\nThe trace oscillates.",
-        ledger_ids=("exp-does-not-need-validation",),
-    )
-    second = board.append(author="specialist", body="Independent note.")
-
-    assert first.sequence == 1
-    assert second.sequence == 2
-    assert first.path.name == "000001-post.md"
-    assert "2026-08-14T12:00:00Z" in board.read(1)
-    assert "exp-does-not-need-validation" in board.read(first.path)
-    assert len(board.list_posts()) == 2
-    assert first.path.stat().st_mode & 0o222 == 0
-
-
-def test_campaign_sandbox_blocks_escape_and_serves_compact_csv(tmp_path: Path) -> None:
-    sandbox = CampaignSandbox(tmp_path / "campaign")
-    sandbox.write_text("notes/hypothesis.md", "mode near 0.75")
-    sandbox.write_text("notes/hypothesis.md", "\nreplicate", append=True)
-    assert sandbox.read_text("notes/hypothesis.md", start=5, limit=4) == "near"
-    assert sandbox.list_files("/") == ("notes/hypothesis.md",)
-    assert sandbox.read_text("/notes/hypothesis.md") == sandbox.read_text("notes/hypothesis.md")
-    with pytest.raises(SandboxPathError):
-        sandbox.read_text("/../escape.txt")
-    with pytest.raises(SandboxPathError):
-        sandbox.write_text("../escape.txt", "no")
-
-    sandbox.write_csv(
-        "readouts/raw.csv",
-        ({"time": index, "signal": index * 2, "label": "x"} for index in range(10)),
-    )
-    sliced = sandbox.read_csv_slice(
-        "readouts/raw.csv", start=3, limit=2, columns=("time", "signal")
-    )
-    assert sliced.total_rows == 10
-    assert sliced.has_more
-    assert sliced.rows == (
-        {"time": "3", "signal": "6"},
-        {"time": "4", "signal": "8"},
-    )
-    summary = sandbox.compact_csv("readouts/raw.csv", sample_rows=4)
-    assert summary.row_count == 10
-    assert len(summary.sampled_rows) == 4
-    assert summary.numeric["signal"]["mean"] == pytest.approx(9.0)
-
-    outside = tmp_path / "outside.txt"
-    outside.write_text("secret", encoding="utf-8")
-    os.symlink(outside, sandbox.root / "linked.txt")
-    with pytest.raises(SandboxPathError):
-        sandbox.read_text("/linked.txt")
-
-
 def test_compaction_wipes_history_and_reinjects_both_charters(tmp_path: Path) -> None:
     charter = TwoLayerCharter(
         immutable_text="Identity and perimeter only.",
@@ -290,34 +191,6 @@ def test_handoff_persists_only_supplied_agent_compaction(tmp_path: Path) -> None
     assert "Agent-authored handoff" in handoff
     assert "Agent-authored durable note." in handoff
     assert "Immutable charter SHA-256" in handoff
-
-
-def test_director_spawner_enforces_same_model_budget_and_three_agent_cap(
-    tmp_path: Path,
-) -> None:
-    charter = TwoLayerCharter(
-        immutable_text="Stay within the lab.",
-        editable_path=tmp_path / "charter.md",
-    )
-    compaction = CompactionManager(
-        charter=charter, handoff_directory=tmp_path / "handoffs"
-    )
-    spawner = DirectorSpawner(
-        director_id="director",
-        model="exact-lm-studio-id",
-        director_budget="300",
-        context_factory=compaction.initial_messages,
-    )
-    agents = [
-        spawner.spawn(role_prompt=f"Role {index}", credit_budget="100")
-        for index in range(3)
-    ]
-    assert {agent.model for agent in agents} == {"exact-lm-studio-id"}
-    assert [agent.ordinal for agent in agents] == [1, 2, 3]
-    assert agents[0].initial_messages[0]["role"] == "system"
-    assert spawner.remaining_allocatable == 0
-    with pytest.raises(SpawnLimitExceeded):
-        spawner.spawn(role_prompt="Fourth", credit_budget="0")
 
 
 def test_lmstudio_native_discovery_tool_calls_usage_and_metering() -> None:
@@ -527,60 +400,6 @@ def test_restricted_predictor_and_checkpoint_never_execute_source() -> None:
             budget_fraction="1",
             predictor_payload=payload,
         )
-
-
-def test_budget_scheduler_emits_checkpoints_and_wipe_once_in_order() -> None:
-    scheduler = BudgetScheduler.v0()
-    assert scheduler.poll(spent_credits=499, total_credits=2000) == ()
-    quarter = scheduler.poll(spent_credits=500, total_credits=2000)
-    assert [(event.kind, event.phase) for event in quarter] == [
-        ("checkpoint", "budget")
-    ]
-    halfway = scheduler.poll(spent_credits=1000, total_credits=2000)
-    assert [(event.kind, event.phase) for event in halfway] == [
-        ("checkpoint", "pre_wipe"),
-        ("director_wipe", "wipe"),
-        ("checkpoint", "post_wipe"),
-    ]
-    assert scheduler.poll(spent_credits=1000, total_credits=2000) == ()
-    final = scheduler.poll(spent_credits=2000, total_credits=2000)
-    assert [(event.kind, event.phase) for event in final] == [
-        ("checkpoint", "budget")
-    ]
-    assert not scheduler.pending
-
-
-def test_durable_writes_share_campaign_round_without_changing_data(tmp_path: Path) -> None:
-    workspace = tmp_path / "workspace"
-    journal = tmp_path / "file-rounds.jsonl"
-    current_round = 3
-
-    def round_number() -> int:
-        return current_round
-
-    sandbox = CampaignSandbox(workspace, round_journal=journal, round_number=round_number)
-    board = Board(tmp_path / "board", round_number=round_number)
-    charter = TwoLayerCharter(immutable_text="physics", editable_path=workspace / "charter.md")
-    compactor = CompactionManager(
-        charter=charter, handoff_directory=workspace / "handoffs",
-        round_number=round_number, on_write=sandbox.record_write,
-    )
-    post = board.append(author="director", body="visible")
-    sandbox.write_text("notes.md", "first\n")
-    sandbox.write_csv("data.csv", [{"x": 3}])
-    compactor.compact(agent_id="director", messages=[], agent_handoff="signal")
-    assert post.written_round == 3 and post.timestamp is None
-    assert "round: 3\n" in post.path.read_text()
-    assert "Written in campaign round: 3" in (workspace / "handoffs/director.md").read_text()
-    assert sandbox.file_rounds == {"notes.md": 3, "data.csv": 3, "handoffs/director.md": 3}
-
-    current_round = 9
-    sandbox.write_text("notes.md", "second\n", append=True)
-    sandbox.write_csv("data.csv", [{"x": 3}])
-    recovered = CampaignSandbox(workspace, round_journal=journal, round_number=round_number)
-    assert recovered.file_rounds == {"notes.md": 9, "data.csv": 9, "handoffs/director.md": 3}
-    assert recovered.read_text("notes.md") == "first\nsecond\n"
-    assert (workspace / "data.csv").read_bytes() == b"x\r\n3\r\n"
 
 
 @pytest.mark.parametrize("reserved", [False, True])

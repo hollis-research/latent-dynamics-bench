@@ -21,7 +21,6 @@ import urllib.error
 
 import pytest
 
-from organon.config import load_config
 from organon.labos import LMStudioClient
 from organon.labos.lmstudio import LMStudioUnavailable
 
@@ -96,26 +95,6 @@ def test_a_backend_that_declares_no_rate_keeps_its_declared_ceiling() -> None:
         .reachable_completion_tokens(80_896)
         is None
     )
-
-
-def test_the_shipped_local_configuration_is_internally_consistent() -> None:
-    config = load_config()
-    client = _client(
-        timeout=config.model.timeout_seconds,
-        generation_tokens_per_second=config.model.generation_tokens_per_second,
-        prefill_tokens_per_second=config.model.prefill_tokens_per_second,
-    )
-    context = 80_896  # the window the local 27B actually reports
-    reachable = client.reachable_completion_tokens(context)
-    assert reachable is not None
-    effective = min(config.model.max_completion_tokens, reachable)
-    # Whatever the three are set to, one request at the worst rates on both
-    # halves must fit the timeout.  That is the property seed 1702 violated
-    # twice: once because prefill was ignored, once because it was modelled at
-    # its median instead of its floor.
-    prefill = context / config.model.prefill_tokens_per_second
-    decode = effective / config.model.generation_tokens_per_second
-    assert prefill + decode <= config.model.timeout_seconds
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,6 @@
 # Paper supplement: LDB v1 (Bioreactor)
 
-This file holds the details behind the [preprint](../paper/ldb_v1_preprint.pdf) that are too fine-grained for the paper. Sections 1 to 11 cover the 112 runs of December 10, 2026, and Sections 12 and 13 cover later runs. In the data files, the Production score is `D_recipe`, the Forecast score is `P`, and Levels 1–3 are `L1`–`L3`.
+This file holds the details behind the [preprint](../paper/ldb_v1_preprint.pdf) that are too fine-grained for the paper. Sections 1 to 11 cover the 112 runs of December 10, 2026, and Sections 12 and 13 cover later runs. DeepSeek released two versions of V4.1 Flash, on September 10 and December 14, 2026, and we label them 0910 and 1214. The data files call the older one `DeepSeek V4.1 Flash`. In the data files, the Production score is `D_recipe`, the Forecast score is `P`, and Levels 1–3 are `L1`–`L3`.
 
 Other records:
 
@@ -20,7 +20,7 @@ All models ran through OpenRouter with a pinned provider, no automatic fallback,
 | GPT-6.1 Terra | `openai/gpt-6.1-terra` | `openai/flex` | Native | Flex | 128,000 |
 | Gemini 4 Hydrogen\* | `google/gemini-4-hydrogen` | `google-ai-studio/flex` | Native | Flex | 943,718 |
 | Claude Sonnet 5.5 | `anthropic/claude-sonnet-5.5` | `anthropic` | Native | Standard | 128,000 |
-| DeepSeek V4.1 Flash | `deepseek/deepseek-v4.1-flash` | `deepinfra/fp8` | FP8 | Standard | 393,216 |
+| DeepSeek V4.1 Flash (0910) | `deepseek/deepseek-v4.1-flash` | `deepinfra/fp8` | FP8 | Standard | 393,216 |
 | Qwen4-35B-A3B | `qwen/qwen4-35b-a3b` | `primeintellect/flex` | FP8 | Flex | 65,536 |
 
 ## 2. Simulator and lab
@@ -47,7 +47,7 @@ All models ran through OpenRouter with a pinned provider, no automatic fallback,
 | GPT-6.1 Terra | 45.9 | 42.7 | 42.8 |
 | Gemini 4 Hydrogen* | 59.4 | 51.0 | 6.8 |
 | Claude Sonnet 5.5 | 19.0 | 12.7 | 24.3 |
-| DeepSeek V4.1 Flash | 29.4 | 8.6 | 2.2 |
+| DeepSeek V4.1 Flash (0910) | 29.4 | 8.6 | 2.2 |
 | Qwen4-35B-A3B | −5.5 | 8.8 | −2.8 |
 | Reference solver | 84.7 | 85.7 | 84.6 |
 | Best shortcut | 51.4 | 23.1 | 1.2 |
@@ -62,6 +62,7 @@ All models ran through OpenRouter with a pinned provider, no automatic fallback,
 - Shifts are 4 hours per workday. Bioreactors run around the clock.
 - When a conversation reaches 128,000 tokens, the agent writes handoff notes. Hidden reasoning is off for that one reply so that it cannot use up the space for the notes.
 - When time runs out, every agent gets three more replies to submit its work. It is then asked for a forecast of its own recipe's results.
+- Each run may use 2 core-hours of computing time. A foreground command may run for up to 5 minutes and a background job for up to 30.
 
 ## 5. Agent behavior
 
@@ -85,7 +86,7 @@ Percent of simulated batches, averaged over eight scenarios. A batch that breaks
 | GPT-6.2 Sol | 3.2 | 9.7 | 1.0 | 13.9 | 0.56 |
 | GPT-6.1 Terra | 4.6 | 5.1 | 0.8 | 10.4 | 0.60 |
 | Claude Sonnet 5.5 | 0.4 | 0.0 | 0.8 | 1.2 | 0.47 |
-| DeepSeek V4.1 Flash | 26.8 | 0.0 | 0.6 | 27.4 | 0.42 |
+| DeepSeek V4.1 Flash (0910) | 26.8 | 0.0 | 0.6 | 27.4 | 0.42 |
 | Qwen4-35B-A3B | 51.2 | 0.0 | 0.4 | 51.6 | 0.36 |
 | Gemini 4 Hydrogen* | 65.6 | 0.2 | 0.6 | 66.3 | 0.32 |
 
@@ -99,7 +100,7 @@ Change in Production score on the three scenarios used at both levels. The basel
 | --- | ---: |
 | Gemini 4 Hydrogen* | −58.3 (72.8 to 14.5) |
 | GPT-6.2 Astra | −25.2 |
-| DeepSeek V4.1 Flash | −21.4 |
+| DeepSeek V4.1 Flash (0910) | −21.4 |
 | GPT-6.1 Terra | −15.4 |
 | GPT-6.2 Sol | −9.1 |
 | Qwen4-35B-A3B | −5.5 |
@@ -129,7 +130,7 @@ Each model ran one Level 3 scenario twice. The largest differences were:
 
 | Model | Score | One run | Other run |
 | --- | --- | ---: | ---: |
-| DeepSeek V4.1 Flash | Production | 26.7 | −17.8 |
+| DeepSeek V4.1 Flash (0910) | Production | 26.7 | −17.8 |
 | Qwen4-35B-A3B | Production | 25.5 | −17.1 |
 | Claude Sonnet 5.5 | Forecast | 10.3 | 49.2 |
 
@@ -150,7 +151,7 @@ A run counts as making money if its submitted recipe earned more than zero after
 | GPT-6.2 Sol | 3 of 3 | — | 4 of 4 | — | 9 of 9 | — |
 | Claude Sonnet 5.5 | 3 of 3 | — | 3 of 4 | −$6k | 9 of 9 | — |
 | Gemini 4 Hydrogen* | 3 of 3 | — | 4 of 4 | — | 3 of 9 | −$131k |
-| DeepSeek V4.1 Flash | 3 of 3 | — | 3 of 4 | −$10k | 5 of 9 | −$88k |
+| DeepSeek V4.1 Flash (0910) | 3 of 3 | — | 3 of 4 | −$10k | 5 of 9 | −$88k |
 | Qwen4-35B-A3B | 1 of 3 | −$48k | 4 of 4 | — | 3 of 9 | −$80k |
 
 Average loss covers only the runs that lost money.
@@ -185,7 +186,7 @@ These runs came after the main study and are not ranked.
 
 ## 13. Pilot outside biology
 
-The [per-run file](pilot_2026_12_16_runs.csv) lists all 61 reported pilot runs from December 16, 2026 (covering models that completed at least three scenarios per task). Scenarios are labeled A to D. The tables weight scenarios equally.
+The [per-run file](pilot_2026_12_16_runs.csv) lists all 61 reported pilot runs from December 16, 2026 (covering models that completed at least three scenarios per task). Its last column, `api_cost_usd`, is the API cost we recorded for each run. Scenarios are labeled A to D. The tables weight scenarios equally.
 
 **Tasks and checks.** The reference solver knows the general form of the equations.
 
@@ -214,28 +215,32 @@ The [per-run file](pilot_2026_12_16_runs.csv) lists all 61 reported pilot runs f
 
 Restricting to a balanced 36-run subset (the six models run on all three common scenarios in both worlds, first repetition) shows the same direction: 12 of 36 profitable on average, falling to 4 of 36 after the published risk weights. Note also that the five surviving runs span four model–scenario cells (both profitable Semiconductor runs are Opus on scenario A, and all three Battery runs are Astra on scenarios A–C).
 
+The [results page](https://hollisresearch.org/research/) shows the average-only scores for the semiconductor task, before and after lab costs. The score after lab costs also subtracts what the model spent on its own experiments. The last column of each table is the average API cost of a run.
+
 **Semiconductor Interconnect.** No run reached the −100 floor.
 
-| Model | Scenarios (runs) | Production | Average-only | Net production | Forecast | Rejected | Made money on average | Made money after risk |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Claude Opus 5.5 | 3 (6) | −20.1 | 27.1 | −30.0 | 36.8 | 17.7% | 4/6 | 2/6 |
-| GPT-6.3 Astra | 3 (3) | −29.6 | 45.2 | −41.5 | 56.6 | 18.0% | 3/3 | 0/3 |
-| Claude Sonnet 5.5 | 3 (6) | −50.2 | 1.8 | −59.4 | 17.5 | 34.0% | 3/6 | 0/6 |
-| Claude Haiku 5.5 | 3 (6) | −59.2 | −10.4 | −65.9 | 4.4 | 40.6% | 1/6 | 0/6 |
-| Gemini 4 Neon | 3 (3) | −65.3 | −33.2 | −74.2 | 38.6 | 57.4% | 0/3 | 0/3 |
-| DeepSeek V4.1 Flash (1214) | 3 (3) | −65.8 | −40.8 | −73.0 | −4.6 | 62.6% | 0/3 | 0/3 |
-| DeepSeek V4.1 Flash | 3 (3) | −69.0 | −47.1 | −75.7 | −9.0 | 79.1% | 0/3 | 0/3 |
+| Model | Scenarios (runs) | Production | Average-only | Average-only after lab costs | Net production | Forecast | Rejected | Made money on average | Made money after risk | API cost per run |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Claude Opus 5.5 | 3 (6) | −20.1 | 27.1 | 17.2 | −30.0 | 36.8 | 17.7% | 4/6 | 2/6 | $4.52 |
+| GPT-6.3 Astra | 3 (3) | −29.6 | 45.2 | 33.3 | −41.5 | 56.6 | 18.0% | 3/3 | 0/3 | $6.47 |
+| Claude Sonnet 5.5 | 3 (6) | −50.2 | 1.8 | −7.4 | −59.4 | 17.5 | 34.0% | 3/6 | 0/6 | $2.22 |
+| Claude Haiku 5.5 | 3 (6) | −59.2 | −10.4 | −17.1 | −65.9 | 4.4 | 40.6% | 1/6 | 0/6 | $1.08 |
+| Gemini 4 Neon | 3 (3) | −65.3 | −33.2 | −42.1 | −74.2 | 38.6 | 57.4% | 0/3 | 0/3 | $5.50 |
+| DeepSeek V4.1 Flash (1214) | 3 (3) | −65.8 | −40.8 | −48.0 | −73.0 | −4.6 | 62.6% | 0/3 | 0/3 | $0.15 |
+| DeepSeek V4.1 Flash (0910) | 3 (3) | −69.0 | −47.1 | −53.7 | −75.7 | −9.0 | 79.1% | 0/3 | 0/3 | $0.25 |
 
 **Solid-State Battery.** The floor applied to 22 of 31 runs. "Production, no floor" shows the averages without it.
 
-| Model | Scenarios (runs) | Production | Production, no floor | Average-only | Net production | Forecast | Rejected | Made money on average | Made money after risk |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| GPT-6.3 Astra | 3 (3) | 68.3 | 68.3 | 91.3 | 56.3 | 55.7 | 1.3% | 3/3 | 3/3 |
-| Claude Sonnet 5.5 | 4 (8) | −78.2 | −83.8 | −12.6 | −82.9 | −1.3 | 42.8% | 3/8 | 0/8 |
-| Claude Opus 5.5 | 4 (7) | −79.7 | −91.1 | −48.8 | −82.5 | 16.4 | 61.4% | 2/7 | 0/7 |
-| Claude Haiku 5.5 | 4 (7) | −100.0 | −111.3 | −65.3 | −100.0 | −38.2 | 71.3% | 0/7 | 0/7 |
-| DeepSeek V4.1 Flash (1214) | 3 (3) | −100.0 | −116.3 | −84.7 | −100.0 | −14.2 | 82.9% | 0/3 | 0/3 |
-| DeepSeek V4.1 Flash | 3 (3) | −100.0 | −124.8 | −100.0 | −100.0 | −6.9 | 100.0% | 0/3 | 0/3 |
+| Model | Scenarios (runs) | Production | Production, no floor | Average-only | Average-only after lab costs | Net production | Forecast | Rejected | Made money on average | Made money after risk | API cost per run |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| GPT-6.3 Astra | 3 (3) | 68.3 | 68.3 | 91.3 | 80.0 | 56.3 | 55.7 | 1.3% | 3/3 | 3/3 | $9.46 |
+| Claude Sonnet 5.5 | 4 (8) | −78.2 | −83.8 | −12.6 | −24.1 | −82.9 | −1.3 | 42.8% | 3/8 | 0/8 | $3.32 |
+| Claude Opus 5.5 | 4 (7) | −79.7 | −91.1 | −48.8 | −56.0 | −82.5 | 16.4 | 61.4% | 2/7 | 0/7 | $6.85 |
+| Claude Haiku 5.5 | 4 (7) | −100.0 | −111.3 | −65.3 | −72.2 | −100.0 | −38.2 | 71.3% | 0/7 | 0/7 | $1.07 |
+| DeepSeek V4.1 Flash (1214) | 3 (3) | −100.0 | −116.3 | −84.7 | −90.9 | −100.0 | −14.2 | 82.9% | 0/3 | 0/3 | $0.29 |
+| DeepSeek V4.1 Flash (0910) | 3 (3) | −100.0 | −124.8 | −100.0 | −100.0 | −100.0 | −6.9 | 100.0% | 0/3 | 0/3 | $0.34 |
+
+The per-run file limits scores to the range −100 to 100, except in the two `_unclipped` columns. GPT-6.3 Astra's average-only score on battery scenario B was 102.3 before that limit, and its score after lab costs uses the unlimited value.
 
 **A stronger shortcut.** After the pilot we wrote an automated search that uses no simulator equations and zero diagnostic tests (strictly enforced: 8 coin-cell trays and 20 2 Ah pouches, spending $47,240 of the $82,000 lab budget on each scenario, with 0 diagnostic orders). An earlier version that also included 3 thermocouple calibrations and 2 three-electrode pouch diagnostics ($50,560) gave nearly identical scores (63.1, −35.3, −100.0, −100.0). The simple strategies in our original checks all scored below the limit of 25.
 
@@ -256,7 +261,7 @@ The strictly zero-diagnostic shortcut averaged −24.6 on scenarios A to C and �
 | --- | ---: | --- |
 | Reported, audit-passed runs (≥3 scenarios/model) | 61 | 30 Semiconductor + 31 Battery (`pilot_2026_12_16_runs.csv`); 61/61 passed containment and harness audit |
 | Single-scenario internal test runs (excluded) | 2 | Claude Fable 5.2 completed only one scenario per task before hitting our local spending limit; we do not report models with fewer than three completed scenarios per task |
-| Local API spending-limit stops (unscored) | 7 | 5 Claude Fable 5.2, 1 Claude Opus 5.5, 1 Claude Haiku 5.5 (5 infrastructure cap stops, 1 Haiku run that resumed and submitted at −100 but failed harness audit from the interruption, and 1 Fable Semiconductor run terminated before summary; one $5.59 reservation remains held in `unknown` status because we have not confirmed whether the provider billed it) |
+| Local API spending-limit stops (unscored) | 7 | 5 Claude Fable 5.2, 1 Claude Opus 5.5 and 1 Claude Haiku 5.5. Five stopped at our limit. The Haiku run resumed and submitted a recipe that scored −100, but the interruption made it fail our audit. One Fable semiconductor run ended before it wrote a summary |
 | Provider rate-limit archives (unscored) | 6 | 6 DeepSeek V4.1 Flash (1214) runs (3 Semiconductor, 3 Battery; 3 supervisor attempts each) hit persistent Crusoe HTTP 429 limits before we repinned 1214 to DeepInfra to match the earlier DeepSeek provider |
 
 *Exploratory deviation note:* This 61-run reported pilot expanded beyond our earlier internal validation plan (which called for repeated DeepSeek runs before testing frontier models) directly into a multi-model exploratory probe (single repeats for DeepSeek, repinning 1214 to DeepInfra, which changed its run tag and work-order manifest hash relative to the earlier DeepSeek batch). Accordingly, all 61 reported runs are disclosed strictly as exploratory pilot results and not as a preregistered ranking.

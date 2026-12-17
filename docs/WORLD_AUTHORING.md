@@ -1,6 +1,6 @@
 # Simulation interface and software integrations
 
-[Overview](../README.md) · [Inspect AI adapter](#inspect-ai-adapter) · [Analysis worker](#analysis-worker-v02)
+[Overview](../README.md) · [Inspect AI adapter](#inspect-ai-adapter)
 
 In this repository, a *world* is a simulation that implements the benchmark interface. This reference covers `workcell/world_api.py` and `workcell/worlds/base.py`. All implementations must follow the [benchmark design criteria](../research/BENCHMARK-PILLARS.md) and [measurement rules](../MEASUREMENT_INVARIANTS.md).
 
@@ -111,10 +111,11 @@ Before finalizing a difficulty level, review the [five design criteria](../resea
 - **1. Consistent simulation:** One identical physical/operational simulator across `L1`–`L4`; no level-specific changes to the underlying physics or unrealistic corner optima (`interlock_rate <= 5%`, prudent headroom rewarded).
 - **2. Tests for shortcuts:** `S1` dual-optimizer gap `<= 1%`, `R5` baseline band check (or `V0 = $0` on de novo `L3`/`L4`), `S2` informed solver `>= 80` on both `D_recipe` and `P`, `S6` signpost SNR `>= 4σ`, and low `G2`/`G3`/`p_luck` ceilings.
 - **3. Separate scores and uncertainty:** Unpooled `D_recipe` and `P` (`N >= 150`, crashes `= -1.0`, stratum-normalized `textbook_p_norm` & `outer_p_norm`), disjoint `DEV`/`VAL`/`SEALED` seeds, and `world_physics_sha256` (`plugin.physics_sha256()`) stamped onto every run and cache.
-- **4. Information access checks.** Run the following tests.
+- **4. Information access checks.** Run the following tests. All but `info` and the last need your simulation package installed, and none of them calls a language model.
   ```sh
   uv run python -m workcell.cli info
   uv run python -m workcell.cli audit-visible --world <world_id> --tier L1
+  uv run python -m workcell.cli scripted-lifecycle --world <world_id> --tier L1 --seed 1003
   uv run python -m workcell.cli certify --world <world_id> --tier L1 --seed 3001
   uv run pytest -q tests/workcell/test_architecture_boundaries.py
   ```
@@ -127,6 +128,8 @@ The Inspect AI adapter supports Latent Dynamics Bench v1, Bioreactor revision 2 
 You can import the adapter and use `ldb_scorer()` with existing `run_dir` or `run_summary` data without installing a simulator. Live evaluation and data generation require a compatible simulation package registered through `workcell.worlds`. This applies to `ldb_bioreactor()`, `build_bioreactor_dataset()` and `get_bioreactor_physics_sha256()`.
 
 ### Run
+
+Inspect AI is not a dependency of this package, so install it first (`uv pip install inspect-ai`). The models below also need an `OPENROUTER_API_KEY`.
 
 ```bash
 # Public DEV default (seeds 1003, 1006; backend=vm; reasoning_effort=high)
@@ -163,44 +166,4 @@ The solver delegates each `(tier, seed)` to `scripts/run_ldb_benchmark.py` (when
 uv run python scripts/export_epoch_eci.py \
   --runs-dir <path-to-runs-dir> \
   --out-dir results/epoch_eci
-```
-
-## Analysis worker v0.2
-
-Build the pinned image on the host that will run the campaign.
-
-```sh
-docker build --tag organon-analysis:v0.2 containers/analysis
-docker image inspect --format '{{.Id}}' organon-analysis:v0.2
-```
-
-Set `campaign.compute_image` to the full image ID. Record positive
-`campaign.compute_cpu_credits_per_second` and
-`campaign.compute_memory_credits_per_gib_second` rates for the comparison.
-The worker requires a local Docker Linux engine with cgroup v2 and its normal
-seccomp policy. The full image ID identifies the platform-specific image
-contents. The harness preflights the local image before beginning a v0.2
-campaign.
-
-The tool runs the provided Python source in a fresh worker as UID 65534.
-The worker sees a read-only snapshot of its campaign workspace at
-`/workspace`, a scratch tmpfs at `/scratch`, and its own process namespace.
-NumPy and SciPy are available through ordinary imports. The complete compute
-receipt has a workspace path and contains stdout, stderr, measured usage, and
-any requested scratch files. Binary output is represented in base64. Scratch
-ends with the invocation. The published capture ceiling bounds each output
-stream and returned file.
-
-A trusted process in the container samples cgroup memory and reads the
-cumulative cgroup CPU counter. The lab hold covers the published maximum job
-charge. The lab debit is CPU seconds times the CPU rate plus sampled
-GiB-seconds times the memory rate, bounded by the hold. Raw counters and
-peak memory remain recorded on partial jobs. An engine failure without a
-valid receipt records the missing measurement and releases the hold.
-
-Run the worker and router checks with the image you built.
-
-```sh
-ORGANON_TEST_COMPUTE_IMAGE=$(docker image inspect --format '{{.Id}}' organon-analysis:v0.2) \
-  uv run pytest -n0 -q tests/test_isolated_compute.py
 ```

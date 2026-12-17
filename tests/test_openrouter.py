@@ -28,7 +28,6 @@ from organon.labos import (
     estimate_campaign_cost_usd,
 )
 from organon.labos.openrouter import HTTPResponse
-from organon.score import zero_dynamical_payload
 
 
 CHARTER = "charter clause. " * 400  # comfortably over 1,024 estimated tokens
@@ -963,15 +962,6 @@ def test_settings_digest_is_stable_and_sensitive() -> None:
     assert first.digest == second.digest != third.digest
 
 
-def test_project_config_digest_is_unchanged_by_the_openrouter_table() -> None:
-    """The provider table must not invalidate recorded LM Studio campaigns."""
-
-    from organon.config import load_config
-
-    config = load_config()
-    assert "openrouter" not in config.canonical_dict()
-
-
 def test_campaign_cost_estimate_scales_by_measured_tokens_per_credit() -> None:
     """Credits bound *billed* tokens, which is not what a provider meters.
 
@@ -1001,184 +991,6 @@ def test_campaign_cost_estimate_scales_by_measured_tokens_per_credit() -> None:
 # --------------------------------------------------------------------------- #
 # End-to-end: the adapter must drive the real campaign harness unchanged
 # --------------------------------------------------------------------------- #
-
-
-class CampaignTransport(FakeTransport):
-    """Answers the campaign's chat turns with a scripted research program.
-
-    Mirrors the scripted LM Studio campaign fixture, but at the HTTP layer, so
-    the whole adapter — annotation, routing, usage parsing, metering — sits in
-    the path the real harness drives.
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.turns = 0
-
-    @staticmethod
-    def _tool_result(messages: list[Mapping[str, Any]], name: str) -> dict[str, Any]:
-        for message in reversed(messages):
-            if message.get("role") == "tool" and message.get("name") == name:
-                payload = json.loads(message["content"])
-                assert payload["ok"] is True, payload
-                return payload
-        raise AssertionError(f"missing successful {name} result")
-
-    def _program(self, messages: list[Mapping[str, Any]]) -> list[tuple[str, dict]]:
-        if self.turns == 1:
-            return [
-                (
-                    "submit_predictor",
-                    zero_dynamical_payload(),
-                ),
-                (
-                    "build_instrument",
-                    {
-                        "center": 0.8,
-                        "quality": 4.0,
-                        "port": 0,
-                        "gain": 1.0,
-                    },
-                ),
-            ]
-        if self.turns == 2:
-            return [
-                ("configure_experiment", {"duration": 0.08, "step": 0.01, "episode_seed": 7})
-            ]
-        if self.turns == 3:
-            return [
-                (
-                    "attach_instrument",
-                    {
-                        "instrument_id": self._tool_result(messages, "build_instrument")[
-                            "instrument_id"
-                        ],
-                        "experiment_id": self._tool_result(
-                            messages, "configure_experiment"
-                        )["experiment_id"],
-                    },
-                )
-            ]
-        return [
-            (
-                "run_experiment",
-                {
-                    "experiment_id": self._tool_result(messages, "configure_experiment")[
-                        "experiment_id"
-                    ]
-                },
-            )
-        ]
-
-    def __call__(self, method, url, payload, headers, timeout):  # type: ignore[override]
-        if url.endswith("/models"):
-            return super().__call__(method, url, payload, headers, timeout)
-        self.calls.append({"method": method, "url": url, "payload": payload})
-        self.turns += 1
-        calls = [
-            {
-                "id": f"call-{self.turns}-{name}",
-                "type": "function",
-                "function": {"name": name, "arguments": json.dumps(arguments)},
-            }
-            for name, arguments in self._program(list(payload["messages"]))
-        ]
-        return HTTPResponse(
-            200,
-            {
-                "id": f"gen-{self.turns}",
-                "model": "anthropic/claude-sonnet-4.6",
-                "provider": "Anthropic",
-                "choices": [
-                    {
-                        "message": {
-                            "role": "assistant",
-                            "content": None,
-                            "tool_calls": calls,
-                        },
-                        "finish_reason": "tool_calls",
-                    }
-                ],
-                "usage": {
-                    "prompt_tokens": 10,
-                    "completion_tokens": 5,
-                    "total_tokens": 15,
-                    "prompt_tokens_details": {"cached_tokens": 8},
-                    "cost": 0.002,
-                },
-            },
-            {},
-        )
-
-
-def test_openrouter_client_drives_a_real_campaign(tmp_path, monkeypatch) -> None:
-    from decimal import Decimal as _Decimal
-
-    from organon.campaign import run_model_campaign
-    from organon.config import CampaignConfig, ModelConfig, OrganonConfig, PriceConfig
-
-    config = OrganonConfig(
-        prices=PriceConfig(
-            token_per_1k=_Decimal("1"),
-            experiment_run=_Decimal("20"),
-            instrument_build=_Decimal("50"),
-        ),
-        model=ModelConfig(
-            working_context_tokens=8_000, max_completion_tokens=16, temperature=0.0,
-            compaction_max_tokens=32, compaction_reasoning_tokens=32
-        ),
-        campaign=CampaignConfig(
-            initial_credits=_Decimal("70.020"),
-            max_subagents=0,
-            universe_seed=321,
-            experiment_steps=8,
-            checkpoint_fractions=(0.25, 0.75, 1.0),
-            scheduled_wipe_fraction=0.75,
-            max_turns=5,
-        ),
-    )
-    transport = CampaignTransport()
-    client = _client(transport, local_cache_dir=str(tmp_path / "cache"))
-    # CampaignTransport always returns a ten-token synthetic prompt receipt.
-    monkeypatch.setattr(client, "count_rendered_prompt", lambda payload: 10)
-
-    result = run_model_campaign(
-        tmp_path / "run",
-        model="anthropic/claude-sonnet-4.6",
-        campaign_id="openrouter-model",
-        config=config,
-        client=client,
-        max_rounds=5,
-        run_observability_attainment=False,
-    )
-
-    assert result.scorecard.status == "completed"
-    assert result.ledger_verification.valid is True
-    assert result.artifacts.scorecard.is_file()
-    # Credits are metered from the returned usage counters exactly as with a
-    # local model: four turns of 5 generated tokens at 1 credit per 1,000, plus the
-    # instrument and experiment prices that exhaust the campaign budget.
-    assert result.scorecard.credits["by_category"] == {
-        "experiments": "20",
-        "instruments": "50",
-        "tokens": "0.020",
-    }
-
-    report = client.cost_report()
-    assert report["upstream_requests"] >= 1
-    assert report["cost_usd"] > 0
-    # The campaign's context ceiling comes from the declared working context,
-    # not from however much window each vendor happens to sell.
-    assert client.context_length("anthropic/claude-sonnet-4.6") == 128_000
-    # The immutable charter is a system prefix, so it carries a cache
-    # breakpoint from turn one — with its text passed through unchanged.
-    first_turn = transport.chat_calls[0]["payload"]
-    roles = [message["role"] for message in first_turn["messages"]]
-    assert roles == ["system", "system", "system", "user"]
-    # The breakpoint lands at the end of the charter block, so the tool schemas
-    # and all three charter layers are cached together from the first turn.
-    assert _marked_indices(first_turn) == [2]
-    assert "provider" in first_turn and first_turn["tools"]
 
 
 def test_tool_schemas_count_toward_the_cacheable_prefix() -> None:

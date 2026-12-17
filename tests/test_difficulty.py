@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import json
 
-from organon.cli import main
 from organon.score import (
     COMPOSITION_STRATA,
     composition_information_bound,
@@ -92,12 +90,3 @@ def test_the_composition_is_in_the_record_and_localization_is_the_cost() -> None
     # One pass of an in-band design over-delivers by orders of magnitude.
     assert informed.records_required < 0.01
     assert blind.records_required > 1_000.0 * informed.records_required
-
-
-def test_strata_cli_writes_a_survey(tmp_path) -> None:
-    output = tmp_path / "survey"
-    assert main(["strata", "--seed", "1701", "--count", "3", "--output", str(output)]) == 0
-    report = json.loads((output / "difficulty-survey.json").read_text())
-    assert report["schema_version"] == "organon.difficulty-survey.v1"
-    assert [entry["seed"] for entry in report["universes"]] == [1701, 1702, 1703]
-    assert all(entry["stratum"] for entry in report["universes"])

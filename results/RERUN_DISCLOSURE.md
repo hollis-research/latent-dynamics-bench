@@ -16,7 +16,7 @@ Under `MEASUREMENT_INVARIANTS.md` and `research/BENCHMARK-PILLARS.md` (Pillar 4)
 
 ## 2. Official 112-Run Matrix Commit Provenance
 
-All **112 official runs** (`7` models × `3` tiers: `21` L1 over 3 sealed seeds, `28` L2 over 4 sealed seeds, `63` L3 over 8 sealed seeds with seed `7001` replicated twice per model) executed agent workstations inside isolated ARM64 QEMU/HVF microVMs under the **identical frozen simulator digest** (`world_physics_sha256 = 1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`) and passed frozen scoring-core and contract digest verification (`workcell verify-digests`). (During these Wave 1 runs across `1fdd95a9..4bf74ac`, in-run predictor validation ran in the host process and post-run sealed scoring ran in a separate host subprocess; subsequent post-Wave-1 commit `c5dd284` moved predictor validation inside the isolated guest VM boundary. All 112 Wave 1 containment sweeps passed, and independent restricted review of historical submissions/scoring records remains pending.) Four commits appear across the 112 runs with zero physics or scoring math changes between commits:
+All **112 official runs** (`7` models × `3` tiers: `21` L1 over 3 sealed seeds, `28` L2 over 4 sealed seeds, `63` L3 over 8 sealed seeds with seed `7001` replicated twice per model) executed agent workstations inside isolated ARM64 QEMU/HVF microVMs under the **identical frozen simulator digest** (`world_physics_sha256 = 1a548511426a26c49c3689121786bd0a20541c82e4177e412d7bd58aa01792b1`) and passed frozen scoring-core and contract digest verification (`workcell verify-digests`). (During these Wave 1 runs across `1fdd95a9..4bf74ac`, in-run predictor validation ran in the host process and post-run sealed scoring ran in a separate host subprocess; subsequent post-Wave-1 commit `c5dd284` moved predictor validation inside the isolated guest VM boundary. All 112 containment checks passed. No outside group has reviewed these submissions or scoring records yet.) Four commits appear across the 112 runs with zero physics or scoring math changes between commits:
 
 | Harness Commit | Official Runs | Scope & Changes Only (Physics & Scoring Unchanged) |
 |---|---:|---|
@@ -108,13 +108,27 @@ Distinct from `Gemini 4 Hydrogen*`'s mid-run intermittent HTTP 403 interrupts (S
 
 ## 5. Exploratory Wave 1 `2×` Shift-Budget Elicitation Ablation (`runs_rev2_ablation_2x_hours/`)
 
-Executed on `2026-12-12` (commits `1824656` for four completed runs and `b204bb6` for Hydrogen seed `7001` — agent-coordination/tooling diff only, identical scoring; separate `$28`-capped ledger, never mixed into `runs_rev2/`): `$19.47` ablation + `$0.77` uniform `rev 2` Haiku/Fable probes = `$20.24` total reconciled spend (`0` unresolved holds). Treated strictly as an exploratory diagnostic (`n = 2` completed Hydrogen seeds, `n = 3` Terra anchor seeds).
+Gemini 4 Hydrogen\* reached the time limit in all 16 official runs, so on December 12, 2026 we tested whether more time would change its results. GPT-6.1 Terra was the comparison model. Both models had 28 hours and 452 requests instead of the standard 14 hours and 226 requests. The simulated lab budget stayed at $75,000. These runs are exploratory, and we never combine them with the official results.
 
-- **`Gemini 4 Hydrogen*` (`28 h`, `452` reqs, exploratory `n = 2` completed):** Completed `7001` (`28.07 h`, `hours_exhausted`, `D_recipe = +62.97`, `P = 20.17`, `22.4%` rej) and `7009` (`28.03 h`, `hours_exhausted`, `D_recipe = -19.43`, `P = +24.38`, `100.0%` HCP rej — after holding `+49.42` [`0.8%` rej] at Turn 227 prior to an unverified expired-sample polish cut `0.35 -> 0.26` at Turn 266; preceded by 1 archived `8.08 h` Gemini HTTP 403 abort on `7009-aborted-403`). Both `7014` attempts aborted on Gemini compaction HTTP 403 (`OTHER`) at `12.03 h` and `22.68 h` before submitting.
-- **`GPT-6.1 Terra` (`28 h`, `452` reqs, anchor control):** Completed `3/3` via `declared_finish` (`7001`: `26.00 h`, `D_recipe = 65.43`, `P = 39.77`; `7009`: `18.83 h`, `D_recipe = 53.35`, `P = 30.38`; `7014`: `27.30 h`, `D_recipe = 71.56`, `P = 41.94`; 3-seed mean `D_recipe` `45.68 -> 63.45`, rejection `25.97% -> 2.40%`, `P` `36.33 -> 37.36`). All `5/5` completed ablation runs passed containment and blind audit with `0/26` compaction amnesia.
+We used seeds `7001`, `7009` and `7014`. Where a model ran seed `7001` twice in the official study, the standard-time column is the average of the two runs.
+
+| Model | Seed | Production, 14 h | Production, 28 h | Forecast, 14 h | Forecast, 28 h | Rejected, 14 h | Rejected, 28 h | Hours used |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemini 4 Hydrogen\* | `7001` | −7.3 | 63.0 | 39.2 | 20.2 | 88.3% | 22.4% | 28.1 |
+| Gemini 4 Hydrogen\* | `7009` | −20.0 | −19.4 | −16.1 | 24.4 | 100.0% | 100.0% | 28.0 |
+| GPT-6.1 Terra | `7001` | 46.3 | 65.4 | 45.5 | 39.8 | 15.9% | 1.3% | 26.0 |
+| GPT-6.1 Terra | `7009` | 34.5 | 53.3 | 33.6 | 30.4 | 41.5% | 3.4% | 18.8 |
+| GPT-6.1 Terra | `7014` | 56.2 | 71.6 | 29.9 | 41.9 | 20.6% | 2.6% | 27.3 |
+
+- **Gemini 4 Hydrogen\*** still ran out of time on both seeds it completed. On seed `7009` it held a recipe worth 49.4 (0.8% of batches rejected) at turn 227. It then cut the purification setting from 0.35 to 0.26 at turn 266 after an assay sample expired, did not check the change, and finished with every batch rejected. Three more attempts never submitted: an earlier one on seed `7009` stopped at 8.1 hours on a provider block (HTTP 403), and both attempts on seed `7014` stopped on the same kind of block, at 12.0 and 22.7 hours, while the model was writing handoff notes.
+- **GPT-6.1 Terra** finished early by its own choice on all three seeds. Its average Production score rose from 45.7 to 63.4, and its rejection rate fell from 26.0% to 2.4%. Its Forecast score barely moved (36.3 to 37.4). Within that, forecasts for standard conditions improved (38.3 to 44.3) while those outside the standard range got worse (32.0 to 27.4). It spent nearly all of the fixed lab budget.
+
+All five completed runs passed the containment and blind reviews, and none of their 26 handoffs lost the model's notes. The extra-time runs cost $19.47 and the eligibility checks for Haiku and Fable (Section 4) cost another $0.77, for $20.24 in total. Four of the completed runs used commit `1824656` and Hydrogen's seed `7001` run used `b204bb6`. The two commits differ only in internal tooling, and the scoring is identical.
 
 ---
 
 ## 6. Seed Lifecycle & Contamination Policy
 
-Because the 6 sanitized public trajectories in `traces/` disclose execution histories on Wave 1 seed **`7001`** (which also served as the `L3` within-seed replicate seed), **seed `7001` is formally retired from all future sealed evaluation pools** (`RETIRED_PUBLIC_TRACE_SEEDS = {7001}` in `workcell/seeds.py`). Going forward, sanitized trajectories are published strictly for formally retired or `DEV` seeds — never for active sealed leaderboard seeds — and every future evaluation wave is pre-registered with hash-committed seed sets drawn exclusively from unexposed pools prior to model execution.
+The six public [run histories](../traces/) show what models did on seed **`7001`**, which is also the Level 3 seed that every model ran twice. Anyone can now read those histories, so **we retired seed `7001` from all future hidden test sets** (`RETIRED_PUBLIC_TRACE_SEEDS = {7001}` in [`workcell/seeds.py`](../workcell/seeds.py)).
+
+The histories cover GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Terra and Claude Sonnet 5.5 at Level 3, plus Gemini 4 Hydrogen and DeepSeek V4.1 Flash at Level 2. We publish run histories only for retired or development seeds, never for seeds still in use. Before each future evaluation we will register a cryptographic commitment to its seeds, all drawn from scenarios that have not been exposed.

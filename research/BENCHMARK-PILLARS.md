@@ -81,5 +81,5 @@ Complete all ten checks before citing a result or using it to make a decision.
 6. **Clarity of instructions.** Did any capable model lose points due to an unstated rule or ambiguous wording in `work_order.md` or `equipment_manual.md`?
 7. **Reported work and uncertainty.** Check whether claimed actions actually occurred (`claimed_vs_performed` and `claimed_not_performed`). Check forecast interval coverage and whether a conversation summary was missing after context was shortened (`handoff_source == "absent"`).
 8. **Resource limits.** Which resource limited the run — calendar/analytical queue, lab budget, or allocated hours? Did API cost land inside the planned budget band?
-9. **Version and data checks.** Was the run executed on a clean committed `git_commit` SHA from the proper seed pool (`DEV` vs `VAL` vs `SEALED`) with `7/7` frozen v1 digests verified?
+9. **Version and data checks.** Was the run executed on a clean committed `git_commit` SHA from the proper seed pool (`DEV` vs `VAL` vs `SEALED`) with every frozen v1 digest verified?
 10. **External comparisons.** How do scores compare against fixed anchor models, CPU baselines (`S2`, `S5`), and (once run) human experts?

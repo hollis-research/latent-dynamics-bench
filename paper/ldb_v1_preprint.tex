@@ -12,6 +12,7 @@
 \usepackage{graphicx}
 \usepackage{xcolor}
 \usepackage{enumitem}
+\usepackage{multicol}
 \usepackage{hyperref}
 
 \graphicspath{{figures/}{paper/figures/}}
@@ -27,6 +28,10 @@
 }
 
 \setlength{\parskip}{0.55em}
+\setlength{\abovedisplayskip}{5pt}
+\setlength{\belowdisplayskip}{5pt}
+\setlength{\abovedisplayshortskip}{3pt}
+\setlength{\belowdisplayshortskip}{3pt}
 \setlength{\parindent}{0pt}
 \setlength{\emergencystretch}{1.5em}
 \renewcommand{\topfraction}{0.9}
@@ -53,30 +58,28 @@ Evaluating Autonomous Scientific Discovery and Scale-Up Under Sealed Realities}
 \maketitle
 
 \begin{abstract}
-In many technical jobs, people have to commit to a decision before they can find out whether it was right, and operate in regimes of noise, uncertainty, and resource constraints. Many popular AI benchmarks avoid this problem because their answers can be checked right away. Latent Dynamics Bench -- Bioreactor v1 tests it directly. An AI agent works in a simulated bioprocess lab with a fixed budget, slow and noisy measurements, and hidden faults. It then submits a recipe for a 1,200-liter production tank that it never gets to test, along with code that forecasts results under many new conditions. We score the recipe and the forecasts separately.
+In many technical jobs, people have to commit to a decision before they can find out whether it was right, and work in regimes of noise, uncertainty, and resource constraints. Many popular AI benchmarks avoid this problem because their answers can be checked right away. Latent Dynamics Bench -- Bioreactor v1 tests it directly: an AI agent works in a simulated bioprocess lab with a fixed budget, slow and noisy measurements and hidden faults, then submits a recipe for a 1,200-liter production tank that it never gets to test, along with code that forecasts results under many new conditions. We score the recipe and the forecasts separately.
 
-In our main study, seven models completed 112 runs across three difficulty levels. GPT-6.2 Astra scored highest on both measures at every level, but at the hardest level it finished about 25 points behind a reference solver on production and 27 points behind on forecasting. Good decisions did not always come with good forecasts. Gemini 4 Hydrogen placed second or third on production at the two easier levels with forecast scores near zero. Its production score then fell from 67 to 15 at the hardest level, which removes pilot runs and adds purity limits. With the number of runs our budget allowed, we could not statistically separate GPT-6.1 Terra's production score from Astra's at that level, and Terra cost about one-fourteenth as much to run. Four more models could not be evaluated because filters blocked the task.
+In our main study, seven models completed 112 runs across three difficulty levels. GPT-6.2 Astra scored highest on both measures at every level, yet at the hardest level it finished about 25 points behind a reference solver on production and 27 points behind on forecasting. Good decisions did not always come with good forecasts: Gemini 4 Hydrogen placed second or third on production at the two easier levels while its forecasts scored near zero, then dropped sharply at the hardest level, which removes pilot runs and adds purity limits. With the runs our budget allowed we could not statistically separate GPT-6.1 Terra's production score from Astra's at that level, and Terra cost about one-fourteenth as much to run. Four more models could not be evaluated because filters blocked the task.
 
-Average scores can also hide costly failures. At the hardest level, the top four models made money on every run after paying for their lab work, while Hydrogen had a higher average score than DeepSeek V4.1 Flash yet lost money on six of its nine runs. We also ran an early 61-run pilot on two new tasks outside biology, computer chip wiring and solid-state batteries. There, 19 runs made money on average, but only five still did once we weighed in their worst outcomes, so a plan that looks good on average can still be too risky to run. Human expert baselines are pending, and the evaluation code, results and rerun log are public. We seek to build evals that capture real-world latent difficulty and the inherent ``messiness'' simpler proxies often miss.
+Average scores can also hide costly failures. At the hardest level, the top four models made money on every run after paying for their lab work, while Hydrogen had a higher average score than DeepSeek V4.1 Flash yet lost money on six of its nine runs. We also ran an early 61-run pilot on two new tasks outside biology, computer chip wiring and solid-state batteries. There, 19 runs made money on average and five still did once we weighed in their worst outcomes, a count that moves with the weight we chose; even so, a plan that looks good on average can be too risky to run. Human expert baselines are pending, and the evaluation code, results and rerun log are public. We seek to build evals that capture real-world latent difficulty and the inherent ``messiness'' simpler proxies often miss.
 \end{abstract}
 
 \section{Introduction}
 
 AI agents are now tested on long tasks in software engineering~\cite{kwa2025longtasks}, machine learning~\cite{chan2024mlebench,wijk2024rebench}, mathematics~\cite{glazer2024frontiermath} and data analysis~\cite{chen2024scienceagentbench}. In most of these tests the agent can check its own work as it goes, by running the code or measuring against a validation set.
 
-Industrial R\&D work rarely allows that. Consider a scientist moving a fermentation process from the lab to a factory. They run small experiments, wait days for results, and have to notice when a sensor is off or a batch of raw material is bad. Then they commit to a recipe for a tank hundreds of times larger, where oxygen, mixing and cooling all behave differently. A recipe tuned to work well in a small tank can fail badly in the large one, so a competent scientist or process engineer must build a strong internal predictive world model and be able to make rational decisions under pressure with it.
+Industrial R\&D work rarely allows that. Consider a scientist moving a fermentation process from the lab to a factory: they run small experiments, wait days for results, and have to notice when a sensor is off or a batch of raw material is bad, then commit to a recipe for a tank hundreds of times larger, where oxygen, mixing and cooling all behave differently. A recipe tuned in a small tank can fail badly in the large one, so a competent process engineer must build a strong internal predictive world model and make rational decisions under pressure with it.
 
-Latent Dynamics Bench (LDB) v1 recreates this situation in simulation. This release covers our first task family, called Bioreactor, and we also share early results from two new tasks outside biology. The agent has a lab budget, a limited number of working hours and a deadline. At the end it submits two things: a production recipe and a piece of code that forecasts what would happen under conditions it has not seen.
-
-These two scores measure distinct skills. An agent can reach a good recipe through trial and error without understanding why it works; however, forecasting results at new scales and settings tests predictive generalization under conditions the agent has not seen.
+Latent Dynamics Bench (LDB) v1 recreates this situation in simulation. This release covers our first task family, called Bioreactor, and we also share early results from two new tasks outside biology. The agent has a lab budget, a limited number of working hours and a deadline, and it submits two things at the end: a production recipe and a piece of code that forecasts what would happen under conditions it has not seen. The two scores measure distinct skills, because an agent can reach a good recipe by trial and error without understanding why it works, while forecasting at new scales and settings tests whether it learned the causal structure underneath.
 
 The main results are:
 \begin{itemize}[leftmargin=1.5em,itemsep=0.25em]
-    \item \textbf{One model led throughout, with room to improve.} GPT-6.2 Astra had the highest production and forecast scores at all three levels. At Level 3 it scored 62.3 and 62.7. A reference solver that knows the form of the underlying equations scored 86.8 and 90.0.
-    \item \textbf{Good recipes can hide poor understanding.} Gemini 4 Hydrogen's production scores were 69.6 and 67.3 at Levels 1 and 2, while its forecasts scored 3.0 and 6.0. At Level 3 its production score fell to 14.8.
-    \item \textbf{A much cheaper model came close on production.} GPT-6.1 Terra scored 53.9 on Level 3 production at \$0.69 per run, compared with \$9.53 for Astra. Its forecasts scored 28 points lower than Astra's.
-    \item \textbf{Average scores can hide costly failures.} At Level 3, Astra, Terra, Sol and Sonnet made money on all nine of their runs after lab costs. Hydrogen had a higher average production score than DeepSeek V4.1 Flash, yet it lost money on six of nine runs, and those losses averaged \$131,000.
-    \item \textbf{Managing risk is harder than doing well on average.} In our 61-run pilot on chip wiring and solid-state batteries, 19 runs made money on average, but only five still did once we weighed in their worst outcomes. These are early results from a few scenarios, not a ranking.
+    \item \textbf{One model led throughout, with room to improve.} GPT-6.2 Astra had the highest production and forecast scores at all three levels, and still finished well short of a reference solver that knows the form of the underlying equations.
+    \item \textbf{Good recipes can hide poor understanding.} Gemini 4 Hydrogen ranked near the top on production at the two easier levels while its forecasts scored near zero, then dropped sharply once Level 3 took away its pilot tank and added purity limits.
+    \item \textbf{A much cheaper model came close on production.} GPT-6.1 Terra's Level 3 production score was not statistically separable from Astra's, at about one-fourteenth the cost per run, although its forecasts trailed by 28 points.
+    \item \textbf{Average scores can hide costly failures.} At Level 3 the top four models made money on every run after lab costs, while Hydrogen scored higher on average than DeepSeek V4.1 Flash and still lost money on six of nine runs.
+    \item \textbf{Managing risk is harder than doing well on average.} In our 61-run pilot on chip wiring and solid-state batteries, 19 runs made money on average and five still did once their worst outcomes were weighed in, by the weighting we chose. These are early results from a few scenarios, not a ranking.
     \item \textbf{Filters limited what models we could test.} Four of the 11 models we tried were blocked on an ordinary protein-production task, and the newer GPT-6.3 Astra declined it. None of them refused the two tasks outside biology.
 \end{itemize}
 
@@ -85,7 +88,7 @@ The main results are:
 
 \subsection{The task}
 
-The agent plays a process development scientist. Its job is to move the production of an enzyme made by \emph{E.~coli} bacteria from lab scale to a 1,200-liter factory tank. It receives a work order, an equipment manual and instructions for ordering lab work. It can grow cultures in 10~mL and 2~L vessels and, at the easier levels, in a 200~L pilot tank. Figure~\ref{fig:architecture} shows how a run works.
+The agent plays a process development scientist whose job is to move the production of an enzyme made by \emph{E.~coli} bacteria from lab scale to a 1,200-liter factory tank. It receives a work order, an equipment manual and instructions for ordering lab work, and it can grow cultures in 10~mL and 2~L vessels and, at the easier levels, in a 200~L pilot tank. Figure~\ref{fig:architecture} shows how a run works.
 
 \begin{figure}[t]
     \centering
@@ -96,16 +99,16 @@ The agent plays a process development scientist. Its job is to move the producti
 
 Three things make the task hard:
 \begin{itemize}[leftmargin=1.5em,itemsep=0.25em]
-    \item \textbf{Hidden faults.} A sensor can read wrong without raising an alarm. Two lots of raw material can have identical paperwork and behave differently. The agent has to design checks to catch these problems.
-    \item \textbf{Changes with scale.} Compared with the 2~L vessel, the production tank supplies less than half the oxygen, takes about nine times as long to mix and holds the harvest for four hours instead of half an hour. The manual states these differences, but the agent has to work out what they do to the product.
-    \item \textbf{Strict limits.} Batches that miss the quality limits are rejected. Level 3 adds two purity limits. The agent can measure purity in small samples but cannot test it at production scale.
+    \item \textbf{Hidden faults.} Each scenario hides its own set. A dissolved-oxygen probe can sit at an offset, a temperature reading can be biased, the chromatography column can drift as injections accumulate, and an optical density reading can run high because the cells have changed shape. Two lots of raw material can carry identical certificates and still differ in protease or cofactor behavior. Nothing raises an alarm, so the agent has to design the checks that catch these problems.
+    \item \textbf{Changes with scale.} Compared with the 2~L vessel, the production tank supplies less than half the oxygen, takes about nine times as long to mix and holds the harvest for four hours instead of half an hour. The manual states these differences; what they do to the product is for the agent to work out.
+    \item \textbf{Strict limits.} Batches that miss the quality limits are rejected, and Level 3 adds two purity limits that the agent can measure in small samples but cannot test at production scale.
 \end{itemize}
 
-The simulator tracks cell growth, nutrients, oxygen, temperature and several forms of the protein product. Growth, oxygen transfer and cooling follow published work~\cite{anane2017modelling,enfors2001physiological}. Other parts, such as how cells respond to stress, are simplified so that agents cannot look up the answer.
+Underneath is a system of 14 differential equations in time, tracking producing, non-producing and dead cells, glucose, acetate and nitrogen, five forms of the protein product, protease, dissolved oxygen, inducer, a stress memory term, temperature, pH and working volume, with carbon and volume balances closing to within 1\%. Growth, oxygen transfer and cooling follow published work~\cite{anane2017modelling,enfors2001physiological}, while other parts, such as how cells respond to stress, are simplified so that agents cannot look up the answer. The lab around it is deliberately ordinary: routine orders fail about 5\% of the time and the analytical team works weekdays through one queue with a fixed number of slots a day, so a careless plan loses days.
 
 \subsection{Three levels}
 
-All levels use the same simulator. Higher levels give the agent more settings to choose and less help (Table~\ref{tab:levels}). Level 2 also adds harder faults, and Level 3 adds the purity limits. The \repo{results/tier_specifications.json}{level specifications} list every vessel, price and limit.
+All levels use the same simulator; higher levels give the agent more settings to choose and less help (Table~\ref{tab:levels}), Level 2 adds harder faults and Level 3 adds the purity limits. The \repo{results/tier_specifications.json}{level specifications} list every vessel, price and limit.
 
 \begin{table}[h]
 \centering
@@ -131,37 +134,41 @@ Purity limits & No & No & Yes \\
 
 Both scores are set so that 0 is a simple baseline and 100 is a reference answer. They are computed directly, with no AI model acting as a judge.
 
-\textbf{Production} measures how profitable the submitted recipe would be at full scale, which is the question a real plant has to answer. We run it through 2,000 simulated 1,200-liter batches with small random variations, since no two real batches are identical. If $V$ is the expected profit, $V_0$ the profit of the baseline and $V^*$ the profit of the best recipe we could find,
+\textbf{Production} measures how profitable the submitted recipe would be at full scale, the question a real plant has to answer. We run it through 2,000 simulated 1,200-liter batches with small random variations, since no two real batches are identical. If $V$ is the expected profit, $V_0$ the profit of the baseline and $V^*$ the profit of the best recipe we could find,
 \[
 \text{Production} = 100 \cdot \frac{V - V_0}{V^* - V_0}.
 \]
-The baseline is the starting recipe at Levels 1 and 2 and zero profit at Level 3. We leave lab spending out of this score, since we do not want to punish an agent for running the careful checks a good scientist would run.
+The baseline is the starting recipe at Levels 1 and 2 and zero profit at Level 3. Lab spending stays out of this score, so that an agent is not punished for running the careful checks a good scientist would run.
 
-\textbf{Net production} is the same score after subtracting what the agent spent in the lab. We report it separately in Section~\ref{sec:net_reliability}, because a real company has to pay for that work.
+\textbf{Net production} is the same score after subtracting what the agent spent in the lab, reported separately in Section~\ref{sec:net_reliability} because a real company has to pay for that work.
 
-\textbf{Forecast} measures how well the submitted code predicts product yield and cell mass under 160 hidden conditions. Of these, 96 are typical and 64 are extreme or production-scale, so learning only the comfortable middle of the range is not enough. For each condition the code gives a range of likely values, from the 5th to the 95th percentile, so it also has to be honest about what it does not know. A score of 0 matches a forecast that ignores the specific conditions, and a score of 100 matches a forecaster with full knowledge of the simulator.
+\textbf{Forecast} measures how well the submitted code predicts two quantities at harvest, intact product titer and dry biomass, under 160 hidden conditions. Of these, 96 are typical and 64 are extreme or production-scale, so learning only the comfortable middle of the range is not enough. For each condition and each quantity the code returns five numbers, the 5th, 25th, 50th, 75th and 95th percentiles of what it expects, so it has to be honest about what it does not know as well as accurate about the middle. We simulate each condition $K$ times and score those percentiles with the pinball loss, which charges a forecast $q$ at level $\tau$ by $\rho_\tau(u) = \tau u$ when the outcome lands above it and $(\tau-1)u$ when it lands below:
+\[
+L = \frac{2}{5K}\sum_{j=1}^{5}\sum_{k=1}^{K}\rho_{\tau_j}\!\left(y_k - q_j\right).
+\]
+Two anchors turn that loss into a score. $L^0$ is the loss of one fixed set of percentiles taken from the whole spread of conditions, the best anyone can do while ignoring the condition in front of them, and $L^\star$ is the loss of percentiles estimated from the simulated outcomes of that very condition, cross-fitted in five folds so they are never scored against the outcomes that produced them. The average gap $\Delta = \overline{L^0 - L^\star}$ over the 160 conditions sets the scale for each quantity, a condition earns $s = \max(-1, (L^0 - L)/\Delta)$, and the Forecast score is 100 times the mean of $s$ over the conditions, averaged over the two quantities. Typical and extreme conditions therefore count in proportion to how many there are, and one disastrous condition can cost no more than its own share. A condition whose code crashes, returns an invalid number or puts its percentiles out of order scores $-1$ before scaling, and a missing forecasting file scores $-100$. The \repo{workcell/scoring/prediction.py}{scoring code} is public.
 
 No score can go below $-100$.
 
 \subsection{Running the agents}
 \label{sec:running}
 
-Every model gets the same tools, instructions and limits, so that we compare the models and not their setups. It can run code, edit files, order lab work and submit its answers. Simulated time passes when the agent acts, so a slow API connection does not cost it working hours. When a conversation gets too long for the model, the agent writes itself handoff notes and continues from those, much like a scientist handing off at the end of a shift. All handoffs succeeded, with zero compaction memory-loss events.
+Every model gets the same tools, instructions and limits, so that we compare the models and not their setups: it can run code, edit files, order lab work and submit its answers. Simulated time passes when the agent acts, so a slow API connection does not cost it working hours. When a conversation gets too long for the model, the agent writes itself handoff notes and continues from those, much like a scientist handing off at the end of a shift.
 
-Each agent works on an isolated virtual computer with no internet access, and the simulator and the hidden test conditions stay outside it.\footnote{In the runs reported here (commits \texttt{1fdd95a9..4bf74ac}), each agent's computer was isolated, but the forecasting code it wrote was checked in the host process and scored in a separate process on the same host. Commit \texttt{c5dd284} has since moved both steps inside the virtual machine. The \repo{research/EPOCH-METR-EVAL-CARD.md}{evaluation card} describes the protections in detail.} Automated checks after each run found no leaks of hidden information.
+Each agent works on an isolated virtual computer with no internet access, and the simulator and the hidden test conditions stay outside it.\footnote{In the runs reported here, the forecasting code an agent wrote was checked in the host process and scored in a separate process on the same host, so neither step was isolated in the virtual machine; both have since moved inside it. The \repo{research/EPOCH-METR-EVAL-CARD.md}{evaluation card} describes the protections in detail.} Automated checks after each run found no leaks of hidden information.
 
 \section{Checking the benchmark itself}
 \label{sec:validity}
 
-A benchmark is only useful if its scores mean something, so before testing any model we checked each scenario with ordinary programs that use no AI. A scenario is one version of the hidden process, with its own faults and parameters. We had three questions (Table~\ref{tab:gates}).
+A benchmark is only useful if its scores mean something, so before testing any model we checked each scenario, one version of the hidden process with its own faults and parameters, using ordinary programs that involve no AI. We had three questions (Table~\ref{tab:gates}).
 
 \textbf{Can shortcuts win?} We ran four simple strategies that skip diagnosis, such as adjusting one setting at a time or tuning only in the small tank. At Level 3 the best of them scored only 3.6 on production, and a recipe tuned only in the 2~L tank lost more than 95 points when moved to production scale at Levels 2 and 3. At the harder levels, guessing and local tuning do not get you far.
 
-\textbf{Is a high score possible?} We built a reference solver that knows the general form of the equations but must estimate the hidden parameters by paying for the same lab work as the agents. It averaged more than 80 on both scores in every scenario, so a strong score is achievable within the same limits.
+\textbf{Is a high score possible?} We built a reference solver that knows the general form of the equations but not the hidden parameters, which it must estimate from assays it orders and pays for like any agent, inside the same budget, calendar and queue. It is an ordinary program with no language model in it, and we ran it on 30 independent noise streams per scenario. It averaged more than 80 on both scores in every scenario, so a strong score is achievable within the same limits.
 
-\textbf{Is the top of the scale right?} Two independent optimizers searched for the best recipe in each scenario and agreed to within 1\%, so we are reasonably confident that 100 sits close to the true best.
+\textbf{Is the top of the scale right?} Two optimizers searched the recipe space of each scenario for the best expected profit, both by differential evolution in normalized coordinates followed by local polishing, but with different seeds, starting designs and search schedules, and neither saw the other's candidates. They agreed to within 1\%, so we are reasonably confident that 100 sits close to the true best.
 
-The Level 2 and 3 scenarios passed all 12 checks. Level 1 is our introduction to the task, and it misses two of the stricter targets because simple tuning still works fairly well there. The \repo{results/pre_run_gate_summary.json}{validation summary} has the full results, including the scenarios we rejected.
+The Level 2 and 3 scenarios passed all 12 checks, while Level 1, our introduction to the task, misses two of the stricter targets because simple tuning still works fairly well there. The \repo{results/pre_run_gate_summary.json}{validation summary} has the full results, including the scenarios we rejected.
 
 \begin{table}[h]
 \centering
@@ -188,7 +195,7 @@ Largest gap between the two optimizers & 0.81\% & 0.74\% & 0.64\% \\
 \begin{table}[!t]
 \centering
 \small
-\setlength{\tabcolsep}{4pt}
+\setlength{\tabcolsep}{2.2pt}
 \caption{\textbf{Scores by level}, with 95\% confidence intervals. The last two columns are for Level 3.}
 \label{tab:main_results}
 \begin{tabular}{@{}lccccr@{}}
@@ -200,7 +207,7 @@ GPT-6.1 Terra & 57.1 [33.9, 70.4] & 61.3 [55.2, 67.8] & 53.9 [46.0, 61.4] & 10.4
 GPT-6.2 Sol & 75.8 [52.1, 91.4] & 43.1 [28.9, 57.4] & 46.9 [33.3, 60.4] & 13.9\% & \$2.61 \\
 Claude Sonnet 5.5 & 29.4 [20.1, 36.6] & 29.3 [17.9, 43.5] & 34.1 [25.5, 41.9] & 1.2\% & \$3.00 \\
 Gemini 4 Hydrogen* & 69.6 [61.6, 77.0] & 67.3 [56.8, 74.0] & 14.8 [$-9.0$, 42.8] & 66.3\% & \$1.99 \\
-DeepSeek V4.1 Flash & 37.0 [25.3, 51.0] & 18.8 [11.0, 24.9] & 7.1 [$-4.1$, 18.7] & 27.4\% & \$0.29 \\
+DeepSeek V4.1 Flash (0910) & 37.0 [25.3, 51.0] & 18.8 [11.0, 24.9] & 7.1 [$-4.1$, 18.7] & 27.4\% & \$0.29 \\
 Qwen4-35B-A3B & $-0.7$ [$-11.0$, 13.9] & 16.2 [9.6, 22.9] & 1.5 [$-8.3$, 12.2] & 51.6\% & \$0.09 \\
 \midrule
 \textbf{Forecast} & Level 1 & Level 2 & Level 3 & & \\
@@ -210,7 +217,7 @@ GPT-6.1 Terra & 44.2 [18.8, 66.1] & 40.1 [29.5, 53.2] & 34.3 [28.4, 40.0] & & \\
 GPT-6.2 Sol & 64.6 [59.9, 68.4] & 53.6 [47.9, 58.3] & 50.8 [45.9, 55.0] & & \\
 Claude Sonnet 5.5 & 50.7 [48.6, 52.5] & 13.4 [$-12.3$, 30.1] & 15.0 [8.4, 23.1] & & \\
 Gemini 4 Hydrogen* & 3.0 [$-11.2$, 24.8] & 6.0 [$-4.9$, 14.8] & $-6.8$ [$-37.9$, 18.5] & & \\
-DeepSeek V4.1 Flash & 22.4 [14.5, 33.8] & 12.8 [$-0.9$, 29.1] & 10.7 [$-0.2$, 21.8] & & \\
+DeepSeek V4.1 Flash (0910) & 22.4 [14.5, 33.8] & 12.8 [$-0.9$, 29.1] & 10.7 [$-0.2$, 21.8] & & \\
 Qwen4-35B-A3B & $-0.3$ [$-6.7$, 6.1] & $-7.6$ [$-26.2$, 11.0] & $-11.8$ [$-21.9$, $-2.1$] & & \\
 \bottomrule
 \end{tabular}
@@ -221,9 +228,9 @@ Qwen4-35B-A3B & $-0.3$ [$-6.7$, 6.1] & $-7.6$ [$-26.2$, 11.0] & $-11.8$ [$-21.9$
 
 \subsection{Models and runs}
 
-We tested seven models on December 10, 2026. Each model ran every scenario once, plus one Level 3 scenario a second time so we could see how much a model varies from run to run, for 112 runs in total. All models used high reasoning effort and a single fixed provider. DeepSeek V4.1 Flash and Qwen4-35B-A3B ran at reduced numerical precision (FP8), which may affect their scores. The \repo{results/PAPER_SUPPLEMENT.md}{supplement} lists exact model versions and settings.
+We tested seven models on December 10, 2026. Each model ran every scenario once, plus one Level 3 scenario a second time so we could see how much a model varies from run to run, for 112 runs in total. All models used high reasoning effort and a single fixed provider. DeepSeek V4.1 Flash (0910) and Qwen4-35B-A3B ran at reduced numerical precision (FP8), which may affect their scores. We follow DeepSeek's own convention and name its two V4.1 Flash releases by date, 0910 for September 10, 2026 and 1214 for December 14; the ranked runs all use 0910, and short names below are unambiguous. The \repo{results/PAPER_SUPPLEMENT.md}{supplement} lists exact model versions and settings.
 
-We also had to rerun 20 attempts, and we made those calls without looking at the scores. Bugs in our own software affected 16 of them (13 DeepSeek and three Sol), and Google's filters stopped the other four (all Hydrogen). The \repo{results/RERUN_DISCLOSURE.md}{rerun log} covers each one.
+We also had to rerun 20 attempts, and we made those calls without looking at the scores: bugs in our own software affected 16 of them, 13 from DeepSeek and three from Sol, and filters stopped the other four, all from Hydrogen. The \repo{results/RERUN_DISCLOSURE.md}{rerun log} covers each one.
 
 \subsection{Overall scores}
 \label{sec:overall}
@@ -235,7 +242,7 @@ We also had to rerun 20 attempts, and we made those calls without looking at the
     \label{fig:three_tier}
 \end{figure}
 
-Astra led on both scores at every level (Table~\ref{tab:main_results}, Figure~\ref{fig:three_tier}), and it was the only model to score above 50 on both throughout. Sol had the second-best forecasts at every level, while Terra was the steady one on production, staying between 53 and 62. Sonnet played it safe, so its recipes were rarely rejected but also earned less. DeepSeek and Qwen scored close to the baseline at Level 3, where there is no pilot tank or starting recipe to lean on.
+Astra led on both scores at every level (Table~\ref{tab:main_results}, Figure~\ref{fig:three_tier}) and was the only model above 50 on both throughout. Sol had the second-best forecasts everywhere, while Terra was the steady one on production. DeepSeek and Qwen scored close to the baseline at Level 3, where there is no pilot tank or starting recipe to lean on.
 
 \subsection{Good recipes without good forecasts}
 \label{sec:dissociation}
@@ -247,23 +254,16 @@ Astra led on both scores at every level (Table~\ref{tab:main_results}, Figure~\r
     \label{fig:l3_cost}
 \end{figure}
 
-At Levels 1 and 2, a good production score did not guarantee good forecasts, and Hydrogen is the clearest case. It ranked third and then second on production, yet its forecasts trailed Astra's by more than 60 points. Sonnet showed the reverse at Level 1, with a forecast score of 50.7 and a production score of 29.4. Scoring the two separately is what exposes this; on production alone, Hydrogen would have looked like it understood the process.
+At Levels 1 and 2, a good production score did not guarantee good forecasts, and Hydrogen is the clearest case: it ranked third and then second on production while its forecasts trailed Astra's by more than 60 points. Sonnet showed the reverse at Level 1, forecasting better than it produced. On production alone Hydrogen would have looked like it understood the process, so scoring the two separately is what exposes the gap. At Level 3 the two rankings nearly match, with the rank correlation rising from 0.61 at Level 2 to 0.93, and that change comes from Hydrogen alone; without it the correlation is 0.94 at both levels.
 
-At Level 3 the two rankings nearly match, with the rank correlation between production and forecast scores rising from 0.61 at Level 2 to 0.93. That change comes from Hydrogen alone; without it, the correlation is 0.94 at both levels.
+It would be easy to blame Hydrogen's Level 3 drop on its weak forecasts, but the forecast score does not cover purity, and in the run where it forecast best 85\% of its batches were still rejected. Its run histories point to two other causes. First, it ran out of time: it placed about as many lab orders as Astra and Terra but kept ordering until its hours were gone in all 16 runs, while Astra, Terra and Sol always stopped on their own, and in 13 runs it was still writing its forecasting code in the three replies allowed after the clock ran out, one of which produced nothing that worked and scored $-100$. Second, it purified too little: Level 3 caps the leftover bacterial protein a product may contain, Hydrogen purified lightly anyway, and 66\% of its batches failed that limit.
 
-It would be easy to blame Hydrogen's Level 3 drop on its weak forecasts, but the forecast score does not cover purity, and in the Level 3 run where it forecast best, 85\% of its batches were still rejected. Its run histories point to two other causes:
-
-\begin{itemize}[leftmargin=1.5em,itemsep=0.25em]
-    \item \textbf{It ran out of time.} Hydrogen placed about as many lab orders as Astra and Terra, but it kept ordering until its hours were gone in all 16 runs, while Astra, Terra and Sol always finished on their own. In 13 of its runs, Hydrogen was still writing its forecasting code in the three final replies allowed after time ran out, and one of those runs produced no working code and scored $-100$.
-    \item \textbf{It purified too little.} Level 3 limits how much leftover bacterial protein the product may contain. Hydrogen chose light purification anyway, and 66\% of its batches failed that limit.
-\end{itemize}
-
-The drop also appears when we compare only the three scenarios used at both Level 2 and Level 3, so it does not come from a harder set of scenarios. The baseline does change between these levels, however, which affects every model's score.
+The drop also appears when we compare only the three scenarios used at both levels, so it does not come from a harder set of scenarios, although the baseline does change between them, which affects every model's score.
 
 \subsection{Why Level 3 recipes fail}
 \label{sec:l3_regimes}
 
-Level 3 batches mostly fail for one of two reasons (Figure~\ref{fig:l3_cost}A). Hydrogen, Qwen and DeepSeek purified lightly and left too much host-cell protein, the leftover protein from the bacteria. Astra, Sol and Terra purified more and failed far less often. Astra's and Sol's remaining failures came mostly from the other limit, on product molecules that clump together, while Terra's were split about evenly between the two. Sonnet avoided both problems, with 1.2\% of batches rejected, but its recipes made less product, so caution had its own cost.
+Batches at Level 3 mostly fail for one of two reasons (Figure~\ref{fig:l3_cost}A). Hydrogen, Qwen and DeepSeek purified lightly and left too much host-cell protein, the leftover protein from the bacteria, while Astra, Sol and Terra purified more and failed far less often, mostly on the other limit, which caps product molecules that have clumped together. Sonnet avoided both problems and had 1.2\% of batches rejected, but its recipes made less product, so caution had its own cost.
 
 \subsection{Cost}
 
@@ -274,35 +274,31 @@ Level 3 batches mostly fail for one of two reasons (Figure~\ref{fig:l3_cost}A). 
     \label{fig:generalization}
 \end{figure}
 
-A higher price did not always buy a better score. Average cost at Level 3 ranged from \$0.09 per run for Qwen to \$9.53 for Astra (Figure~\ref{fig:l3_cost}B), yet Terra's production scores were not statistically different from Astra's at Levels 2 and 3, and at Level 3 it cost about 14 times less. Astra did beat Terra on production at Level 1 in our main test, and its forecasts scored 28 to 30 points higher at every level, so the cheaper model is not a full substitute.
+A higher price did not always buy a better score. Average cost at Level 3 ran from \$0.09 per run for Qwen to \$9.53 for Astra (Figure~\ref{fig:l3_cost}B), yet Terra's production scores were not statistically different from Astra's at Levels 2 and 3, and at Level 3 it cost about 14 times less. Astra did beat Terra on production at Level 1 in our main test, and forecast 28 to 30 points better at every level, so the cheaper model is not a full substitute.
 
 \subsection{Forecasting unfamiliar conditions}
 
-Every model scored lower when conditions moved away from the typical range (Figure~\ref{fig:generalization}), which matters because production scale is one of those unfamiliar conditions. Astra barely changed, going from 63.9 on typical Level 3 conditions to 60.7 on extreme and production-scale ones, while Sol and Terra lost 13 to 14 points and Sonnet lost 35, ending below the baseline. Astra's forecasting code simulated the process step by step over time, which may explain why it held up.
+Every model scored lower when conditions moved away from the typical range (Figure~\ref{fig:generalization}), which matters because production scale is one of those unfamiliar conditions. Astra barely changed, from 63.9 on typical Level 3 conditions to 60.7 on extreme and production-scale ones, while Sol and Terra lost 13 to 14 points and Sonnet lost 35, ending below the baseline. Astra's code simulated the process step by step over time, which may explain why it held up.
 
-Models were also overconfident about their own recipes. After submitting, agents were asked for a range for how profitable their batches would be. At Level 3, ranges meant to be right 90\% of the time were right in only 43 of 62 runs (69\%), mostly because agents did not expect so many purity failures. In a real plant, that kind of misplaced confidence could get expensive.
+Models were also overconfident about their own recipes. After submitting, each agent was asked for a range for how profitable its batches would be; at Level 3, ranges meant to be right nine times in ten were right in 43 of 62 runs, mostly because agents did not expect so many purity failures. In a real plant that kind of misplaced confidence gets expensive.
 
 \subsection{Does more time help?}
 
-Hydrogen always ran out of time, so we wondered whether it simply needed more. We doubled the working hours at Level 3 for Hydrogen and Terra on three scenarios each, as a small exploratory test kept separate from the main results. Terra finished all three, and its average production score rose from 45.7 to 63.4. Hydrogen completed two and used all the extra time in both. One improved sharply, from $-7.3$ to 63.0, but the other ended at $-19.4$ after the agent cut back on purification without checking the effect, and Google's filters stopped the third. More time can help, but it did not fix Hydrogen's habit of working until the clock ran out. The \repo{results/RERUN_DISCLOSURE.md}{rerun log} has the details.
+Hydrogen always ran out of time, so we wondered whether it simply needed more. We doubled the working hours at Level 3 for Hydrogen and Terra on three scenarios each, as a small exploratory test kept out of the main results. Terra finished all three and its average production score rose from 45.7 to 63.4. Hydrogen completed two and used all the extra time in both: one improved sharply, from $-7.3$ to 63.0, while the other ended at $-19.4$ after cutting back on purification without checking the effect, and filters stopped the third. More time can help, then, but it did not fix Hydrogen's habit of working until the clock ran out; the \repo{results/RERUN_DISCLOSURE.md}{rerun log} has the details.
 
 \subsection{Models blocked by their providers}
 \label{sec:blocked}
 
-We tried 11 models, and four never finished a first test run: Claude Opus 5.5, Claude Fable 5.2, Claude Haiku 5.5 and Gemini 4 Neon. Their providers' policy or safety filters stopped them, even though the task describes routine protein production and involves no pathogens or hazardous materials.
+We tried 11 models, and four never finished a first test run: Claude Opus 5.5, Claude Fable 5.2, Claude Haiku 5.5 and Gemini 4 Neon. Their providers' policy or safety filters stopped them, even though the task describes routine protein production with no pathogens or hazardous materials. We reached all models through a routing service, so we also sent the opening prompt directly to Anthropic: Opus and Fable still refused, while Haiku did not, which points to the route. All four stayed out of the rankings, Haiku included, so that every ranked model was reached the same way; it later finished four Level 3 runs through Anthropic directly (Section~\ref{sec:supplemental_w1}). Hydrogen passed its first test run, but filters later blocked about 1\% of the requests in its scored runs and stopped four attempts outright.
 
-We reached all models through a routing service, so to see whether that was the cause, we also sent the opening prompt directly to Anthropic. Opus and Fable still refused, while Haiku did not, which suggests that its block came from the route we used. We kept all four out of the rankings, including Haiku, so that every ranked model was reached the same way; Haiku later finished four Level 3 runs through Anthropic directly, which we report separately in Section~\ref{sec:supplemental_w1}.
-
-Hydrogen passed its first test run, but filters later blocked about 1\% of the requests in its scored runs and stopped four attempts outright. No other ranked model was affected.
-
-After the main study we also tried the newer GPT-6.3 Astra at Level 3. It declined in its first reply both times, before ordering any lab work, because it worried that the methods could be misused elsewhere. Here the model itself refused, not a filter. We record refusals separately and do not count them as low scores.
+After the main study we also tried the newer GPT-6.3 Astra at Level 3, and it declined in its first reply both times, before ordering any lab work, because it worried that the methods could be misused elsewhere. Here the model itself refused rather than a filter. We record refusals separately and do not count them as low scores.
 
 \section{Can you count on the result?}
 \label{sec:net_reliability}
 
-A good average is not enough if you plan to leave an agent running on its own. A model can do well on a few scenarios, lose badly on others and still post a respectable score. So we also asked a simpler question of every run: after paying for the lab work, did the recipe make money? At Levels 1 and 2, where there is a starting recipe, we asked whether it beat that recipe.
+A model can do well on a few scenarios, lose badly on others and still post a respectable average, which is no comfort to anyone leaving an agent to run on its own. So we asked a simpler question of every run: after paying for the lab work, did the recipe make money, and at Levels 1 and 2 did it beat the starting recipe?
 
-Subtracting lab costs lowers every model's score by roughly 4 to 20 points and barely changes the order. At Levels 1 and 2 most models came out ahead on nearly every run. Level 3 is where they split (Table~\ref{tab:w1_reliability}).
+Subtracting lab costs lowers every model's score by roughly 4 to 20 points and barely changes the order, and at Levels 1 and 2 most models came out ahead on nearly every run. Level 3 is where they split (Table~\ref{tab:w1_reliability}).
 
 \begin{table}[h]
 \centering
@@ -320,7 +316,7 @@ GPT-6.1 Terra & 53.9 & 42.8 & 9 of 9 & \$265,000 & --- \\
 GPT-6.2 Sol & 46.9 & 34.7 & 9 of 9 & \$218,000 & --- \\
 Claude Sonnet 5.5 & 34.1 & 24.3 & 9 of 9 & \$147,000 & --- \\
 Gemini 4 Hydrogen* & 14.8 & 6.8 & 3 of 9 & \$44,000 & \$131,000 \\
-DeepSeek V4.1 Flash & 7.1 & 2.2 & 5 of 9 & \$17,000 & \$88,000 \\
+DeepSeek V4.1 Flash (0910) & 7.1 & 2.2 & 5 of 9 & \$17,000 & \$88,000 \\
 Qwen4-35B-A3B & 1.5 & $-2.8$ & 3 of 9 & $-$\$16,000 & \$80,000 \\
 \bottomrule
 \end{tabular}
@@ -329,25 +325,25 @@ Qwen4-35B-A3B & 1.5 & $-2.8$ & 3 of 9 & $-$\$16,000 & \$80,000 \\
 \raggedright\footnotesize * Google's filters interrupted some Hydrogen runs (Section~\ref{sec:blocked}).
 \end{table}
 
-\textbf{The average can point the wrong way.} Hydrogen beat DeepSeek on average score and average profit, but it lost money more often, and its losses were larger on average. If you only looked at the averages, you would pick the riskier model.
+\textbf{The average can point the wrong way.} Hydrogen beat DeepSeek on average score and average profit, yet it lost money more often and lost more when it did, so the averages would steer you to the riskier model. A single run can mislead too: on the one Level 3 scenario every model ran twice, DeepSeek and Qwen each made money on one attempt and lost it on the other, while the top four made money both times.
 
-\textbf{The same problem can go either way.} We ran one Level 3 scenario twice. DeepSeek and Qwen each made money on one attempt and lost money on the other, while the top four made money both times.
-
-Nine good runs out of nine is encouraging, but it does not prove that a model is dependable. To show with 95\% confidence that a model succeeds 99.9\% of the time, we would need about 3,000 independent scenarios without a single failure. The \repo{results/PAPER_SUPPLEMENT.md}{supplement} has the results for every level.
+Nine good runs out of nine is encouraging, but it is not proof of dependability: showing with 95\% confidence that a model succeeds 99.9\% of the time would take about 3,000 independent scenarios without a single failure. The \repo{results/PAPER_SUPPLEMENT.md}{supplement} has the results for every level.
 
 \subsection{Later Bioreactor runs}
 \label{sec:supplemental_w1}
 
-After the main study we ran two more models on Level 3. We keep them out of the rankings because they ran later, and Haiku used a different route.
+After the main study we ran two more models on Level 3, out of the rankings because they ran later and Haiku used a different route.
 
-\textbf{A newer DeepSeek showed mixed, uncertain differences.} We ran DeepSeek V4.1 Flash (1214) once on each of the eight scenarios, through Crusoe rather than DeepInfra. Its average production score moved from 7.1 to 9.8 (paired difference $+2.7$, 95\% CI $[-8.7, +17.6]$), its forecasts moved from 10.7 to 19.8 ($+9.1$, 95\% CI $[-15.4, +32.7]$), and its average loss on losing runs fell from \$88,000 to \$43,000. Both confidence intervals span zero, so these small-sample shifts are descriptive rather than an established gain.
+\textbf{A newer DeepSeek showed mixed, uncertain differences.} We ran DeepSeek V4.1 Flash (1214) once on each of the eight scenarios, through Crusoe rather than DeepInfra. Its average production score moved from 7.1 to 9.8 and its forecasts from 10.7 to 19.8, while its average loss on the runs that lost money fell from \$88,000 to \$43,000. Every paired confidence interval spans zero, so these are shifts we can describe and not gains we can claim.
 
-\textbf{Haiku made good recipes without good forecasts.} Reached directly through Anthropic, Claude Haiku 5.5 finished four scenarios and made money on all of them. It averaged 45.0 on production and $-5.7$ on forecasts, the same split we saw with Hydrogen at the easier levels. On those four scenarios Terra averaged 54.4 on production and Astra 50.8. Haiku's other four scenarios stopped when we hit our local API spending limit, so we did not score them.
+\textbf{Haiku made good recipes without good forecasts.} Reached directly through Anthropic, Claude Haiku 5.5 finished four scenarios and made money on all of them, averaging 45.0 on production and $-5.7$ on forecasts, the same split we saw with Hydrogen at the easier levels. On those four scenarios Terra averaged 54.4 on production and Astra 50.8. Haiku's other four stopped at our local API spending limit and went unscored.
 
 \section{How certain are the rankings?}
 \label{sec:rigor}
 
-With three to eight scenarios per level, some gaps between models are too small to trust, and we would rather say so than oversell the ranking. The main reason is our limited budget, which covered few scenarios and, in most cases, one run per model on each. We compared all 21 pairs of models on each score and corrected for making many comparisons at once, using the Holm method~\cite{holm1979stepdown}. Our main test assumes that scores vary by a similar amount for every model, so we also ran a second test that looks at each pair on its own and does not assume this. Table~\ref{tab:reliability} shows both, along with how consistently the scenarios ranked the models~\cite{mcgraw1996icc}.
+With three to eight scenarios per level, some gaps between models are too small to trust, and we would rather say so than oversell the ranking. The reason is our limited budget, which covered few scenarios and, in most cases, one run per model on each.
+
+The confidence intervals on scores come from 10,000 bootstrap samples drawn in two stages, resampling scenarios first and then the runs within a scenario, so repeated runs on one scenario are not counted as independent evidence. Those on reliability use the standard $F$-based approximation~\cite{mcgraw1996icc}. Our main test fits a two-way model of score by model with the scenario as a random effect, pooling the residual spread across models; that pooling buys power but assumes every model is about equally variable, which Hydrogen is not. So we also ran a second test, a paired t-test over scenarios for each pair on its own, which drops the assumption and pays for it in power. Both compare all 21 pairs of models within each score and level and correct for the number of comparisons with the Holm method~\cite{holm1979stepdown}. Table~\ref{tab:reliability} shows the two tests side by side, along with how consistently the scenarios ranked the models.
 
 \begin{table}[h]
 \centering
@@ -370,99 +366,125 @@ Level & Score & Reliability [95\% CI] & Main test & Second test \\
 \end{tabular}
 \end{table}
 
-Level 3 has the most scenarios, so it gives the strongest evidence. At Levels 1 and 2 the second test separates almost no pairs, so those rankings lean on the main test's assumption and deserve more caution.
+Level 3 has the most scenarios, so it gives the strongest evidence; at Levels 1 and 2 the second test separates almost no pairs, so those rankings lean on the main test's assumption and deserve more caution.
 
 \textbf{What holds up at Level 3.} These gaps pass both tests. On production, Astra, Terra and Sol each beat DeepSeek and Qwen. On forecasts, Astra beats Sonnet, Hydrogen, DeepSeek and Qwen. Sol beats Sonnet, DeepSeek and Qwen, and Terra beats Qwen.
 
-\textbf{What remains uncertain.} We cannot yet rank Astra, Terra and Sol against each other on Level 3 production. The main test puts Astra and Terra ahead of Hydrogen on production ($p = 0.002$ and $p = 0.014$), but the second test does not ($p = 0.39$ and $p = 0.35$), because Hydrogen's scores swung widely between scenarios. Astra's 28-point forecast lead over Terra narrowly misses the main test's cutoff ($p = 0.077$) and clearly passes the second test ($p < 0.001$). Hydrogen's single forecast score of $-100$ adds noise that makes the main test more cautious for every pair.
+\textbf{What remains uncertain.} We cannot yet rank Astra, Terra and Sol against each other on Level 3 production. The main test puts Astra and Terra ahead of Hydrogen on production ($p = 0.002$ and $p = 0.014$) and the second test does not ($p = 0.39$ and $p = 0.35$), because Hydrogen's scores swung widely between scenarios; its single forecast score of $-100$ also inflates the pooled spread, which makes the main test more cautious for every pair. Astra's 28-point forecast lead over Terra narrowly misses the main test's cutoff ($p = 0.077$) and clearly passes the second ($p < 0.001$).
 
-Individual runs vary too, which is another reason we want more of them. When Qwen repeated the same Level 3 scenario, its production score was 25.5 in one run and $-17.1$ in the other. The \repo{results/bootstrap_L3.md}{statistics report} has every pairwise comparison.
+Individual runs vary too, another reason we want more of them: when Qwen repeated the same Level 3 scenario it scored 25.5 on production in one run and $-17.1$ in the other. The \repo{results/bootstrap_L3.md}{statistics report} has every pairwise comparison.
 
 \section{Early results beyond biology}
 \label{sec:multiworld}
 
-Do these patterns hold outside biology? To find out, we built two new Level 3 tasks and ran a 61-run pilot on them on December 16, 2026.
+Do these patterns hold outside biology? To find out we built two new Level 3 tasks and ran a 61-run pilot on December 16, 2026.
 \begin{itemize}[leftmargin=1.5em,itemsep=0.2em]
-    \item \textbf{Chip wiring.} The agent tunes 20 settings for making the tiny metal wires inside a computer chip, with a \$180,000 lab budget. It forecasts signal delay, how much the wafer bends and how even the result is.
-    \item \textbf{Solid-state battery.} The agent chooses 19 settings for designing and finishing a battery cell, with an \$82,000 lab budget. It forecasts how the cell's resistance, capacity and swelling change with age.
+    \item \textbf{Chip wiring.} The agent tunes 20 settings for making the tiny metal wires inside a computer chip, on a \$180,000 lab budget, and forecasts signal delay, how much the wafer bends and how even the result is.
+    \item \textbf{Solid-state battery.} The agent chooses 19 settings for designing and finishing a battery cell, on an \$82,000 lab budget, and forecasts how the cell's resistance, capacity and swelling change with age.
 \end{itemize}
 
-A bad batch of chips or an unsafe battery can cost far more than a good one earns. So in both tasks, production depends mostly on a recipe's worst outcomes: they carry 75\% of the weight for chips and 80\% for batteries, and the average carries the rest. For each run we therefore report whether the recipe made money on average and whether it still made money after this adjustment for risk, both after lab costs.
+A bad batch of chips or an unsafe battery can cost far more than a good one earns, so in both tasks production depends mostly on how a recipe behaves at its worst. We take the average of the worst tenth of outcomes, the conditional value at risk, and blend it with the plain average:
+\[
+\text{objective} = w\,\mathrm{CVaR}_{10\%} + (1-w)\,\text{mean},\qquad w = 0.75 \text{ for chips},\ 0.80 \text{ for batteries}.
+\]
+The battery task has only six operating conditions, so its worst tenth is simply the worst of the six. Scaling that objective between the baseline and the reference recipe gives the production score, exactly as in Bioreactor. The average-profit score scales the plain average the same way, which is what a recipe is worth to someone indifferent to risk, and the gap between the two is the price of its bad days. Each run is judged twice on whether it made money after lab costs, on the average and after the risk adjustment.
 
-We put these tasks through the same kind of checks as Bioreactor. On the scenarios we used, the reference solver averaged 90.5 on production and 93.5 on forecasts for chips, and 89.2 and 94.6 for batteries. No model refused either task. We report only models that completed at least three scenarios per task (three or four scenarios each), so these results are exploratory and not a ranking.
+We put these tasks through the same kind of checks as Bioreactor, and on the scenarios we used the reference solver averaged 90.5 on production and 93.5 on forecasts for chips, 89.2 and 94.6 for batteries. No model refused either task, and we report only models that completed at least three scenarios per task, so these results are exploratory and not a ranking.
+
+Tables~\ref{tab:pilot_chips} and~\ref{tab:pilot_battery} give each task separately, and the \repo{results/pilot_2026_12_16_runs.csv}{per-run scores} are public. Scores average the repeats within a scenario first and then weight the scenarios equally; some models ran each scenario twice and others once, which is why the run counts differ from the scenario counts. With three or four scenarios we give the range across them rather than a confidence interval, which drawn from so few points would imply a precision we do not have.
 
 \begin{table}[!t]
 \centering
-\small
-\setlength{\tabcolsep}{3.6pt}
-\caption{\textbf{Pilot results on two tasks outside biology} (61 runs across models with at least three scenarios per task). Scores weight scenarios equally. ``Average'' counts runs that made money on average, and ``After risk'' counts runs that still did once their worst outcomes were weighed in, both after lab costs.}
-\label{tab:multiworld_pilot}
-\begin{tabular}{@{}lcccccccc@{}}
+\footnotesize
+\setlength{\tabcolsep}{2.6pt}
+\caption{\textbf{Chip wiring: 30 pilot runs.} Ranges run from the lowest to the highest scenario average. ``Made money'' counts runs that earned more than they cost in the lab, on the average and after the risk adjustment.}
+\label{tab:pilot_chips}
+\begin{tabular}{@{}lcrcrrccc@{}}
 \toprule
- & \multicolumn{4}{c}{Chip wiring (30 runs)} & \multicolumn{4}{c}{Solid-state battery (31 runs)} \\
-\cmidrule(lr){2-5}\cmidrule(l){6-9}
- & & & \multicolumn{2}{c}{Made money} & & & \multicolumn{2}{c}{Made money} \\
-Model & Prod. & Forecast & Average & After risk & Prod. & Forecast & Average & After risk \\
+ & Scenarios & \multicolumn{2}{c}{Production} & Average & \multicolumn{2}{c}{Forecast} & \multicolumn{2}{c}{Made money} \\
+\cmidrule(lr){3-4}\cmidrule(lr){6-7}\cmidrule(l){8-9}
+Model & (runs) & Score & Range & profit & Score & Range & Average & After risk \\
 \midrule
-GPT-6.3 Astra & $-29.6$ & 56.6 & 3/3 & 0/3 & 68.3 & 55.7 & 3/3 & 3/3 \\
-Claude Opus 5.5 & $-20.1$ & 36.8 & 4/6 & 2/6 & $-79.7$ & 16.4 & 2/7 & 0/7 \\
-Claude Sonnet 5.5 & $-50.2$ & 17.5 & 3/6 & 0/6 & $-78.2$ & $-1.3$ & 3/8 & 0/8 \\
-Claude Haiku 5.5 & $-59.2$ & 4.4 & 1/6 & 0/6 & $-100.0$ & $-38.2$ & 0/7 & 0/7 \\
-Gemini 4 Neon & $-65.3$ & 38.6 & 0/3 & 0/3 & --- & --- & --- & --- \\
-DeepSeek V4.1 Flash (1214) & $-65.8$ & $-4.6$ & 0/3 & 0/3 & $-100.0$ & $-14.2$ & 0/3 & 0/3 \\
-DeepSeek V4.1 Flash & $-69.0$ & $-9.0$ & 0/3 & 0/3 & $-100.0$ & $-6.9$ & 0/3 & 0/3 \\
+Claude Opus 5.5 & 3 (6) & $-20.1$ & $-64.7$ to 26.6 & 27.1 & 36.8 & 25.9 to 44.0 & 4/6 & 2/6 \\
+GPT-6.3 Astra & 3 (3) & $-29.6$ & $-45.8$ to $-20.6$ & 45.2 & 56.6 & 47.5 to 63.9 & 3/3 & 0/3 \\
+Claude Sonnet 5.5 & 3 (6) & $-50.2$ & $-70.8$ to $-34.0$ & 1.8 & 17.5 & 9.3 to 30.4 & 3/6 & 0/6 \\
+Claude Haiku 5.5 & 3 (6) & $-59.2$ & $-63.3$ to $-55.8$ & $-10.4$ & 4.4 & $-13.2$ to 22.4 & 1/6 & 0/6 \\
+Gemini 4 Neon & 3 (3) & $-65.3$ & $-70.5$ to $-59.7$ & $-33.2$ & 38.6 & 31.4 to 45.9 & 0/3 & 0/3 \\
+DeepSeek V4.1 Flash (1214) & 3 (3) & $-65.8$ & $-69.6$ to $-61.1$ & $-40.8$ & $-4.6$ & $-14.6$ to 5.3 & 0/3 & 0/3 \\
+DeepSeek V4.1 Flash (0910) & 3 (3) & $-69.0$ & $-77.3$ to $-59.1$ & $-47.1$ & $-9.0$ & $-15.1$ to 1.8 & 0/3 & 0/3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[!t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{1.9pt}
+\caption{\textbf{Solid-state battery: 31 pilot runs.} Columns as in Table~\ref{tab:pilot_chips}. Three models sat at the $-100$ floor in every scenario, which is why their production range is a single value.}
+\label{tab:pilot_battery}
+\begin{tabular}{@{}lcrcrrccc@{}}
+\toprule
+ & Scenarios & \multicolumn{2}{c}{Production} & Average & \multicolumn{2}{c}{Forecast} & \multicolumn{2}{c}{Made money} \\
+\cmidrule(lr){3-4}\cmidrule(lr){6-7}\cmidrule(l){8-9}
+Model & (runs) & Score & Range & profit & Score & Range & Average & After risk \\
+\midrule
+GPT-6.3 Astra & 3 (3) & 68.3 & 47.7 to 80.0 & 91.3 & 55.7 & 47.0 to 69.7 & 3/3 & 3/3 \\
+Claude Sonnet 5.5 & 4 (8) & $-78.2$ & $-100.0$ to $-49.5$ & $-12.6$ & $-1.3$ & $-22.6$ to 15.2 & 3/8 & 0/8 \\
+Claude Opus 5.5 & 4 (7) & $-79.7$ & $-100.0$ to $-59.3$ & $-48.8$ & 16.4 & $-1.2$ to 35.5 & 2/7 & 0/7 \\
+Claude Haiku 5.5 & 4 (7) & $-100.0$ & at floor & $-65.3$ & $-38.2$ & $-60.8$ to $-17.6$ & 0/7 & 0/7 \\
+DeepSeek V4.1 Flash (1214) & 3 (3) & $-100.0$ & at floor & $-84.7$ & $-14.2$ & $-18.0$ to $-7.5$ & 0/3 & 0/3 \\
+DeepSeek V4.1 Flash (0910) & 3 (3) & $-100.0$ & at floor & $-100.0$ & $-6.9$ & $-19.5$ to 10.5 & 0/3 & 0/3 \\
 \bottomrule
 \end{tabular}
 
 \vspace{0.3em}
-\raggedright\footnotesize Models with fewer than three completed scenarios per task are excluded (Claude Fable 5.2 finished only one internal test scenario per task before five more attempts stopped at our local API spending limit; two additional cap-stopped attempts from Opus and Haiku are also unscored --- see supplement for the complete attempt inventory).
+\raggedright\footnotesize Gemini 4 Neon ran only the chip task. Models that finished fewer than three scenarios on a task are left out, as are seven attempts that stopped at our local API spending limit and six that hit a provider rate limit; the \repo{results/PAPER_SUPPLEMENT.md}{supplement} inventories every attempt.
 \end{table}
 
-\textbf{Most recipes could not survive their worst outcomes.} Across both tasks, 19 of 61 runs made money on average, but 14 of those 19 no longer did after the adjustment for risk. That left five: two on chips and three on batteries (Table~\ref{tab:multiworld_pilot}).
+\textbf{Most recipes could not survive their worst outcomes.} Across both tasks, 19 of 61 runs made money on average and only five of those still did after the adjustment for risk, two on chips and three on batteries. How many survive depends on how heavily we weigh the bad days, and the weights we published are strict: reweighting the same runs without rerunning anything gives 19 profitable runs at no weight on the worst outcomes, 13 at a quarter, seven at a half and five at the published 75\% for chips and 80\% for batteries. The count is therefore a statement about a risk preference, not an estimate of how often a real factory would lose money.
 
-\textbf{On chips, no model did well at everything.} Astra had the best forecasts and made money on average in all three of its runs, but none held up after the adjustment for risk. Opus had the best production score and the only two runs that did hold up, both on the same scenario. Neon forecast about as well as Opus, yet more than half of its production lots were rejected. Every average production score was below zero, so there is plenty of room to improve.
+\textbf{On chips, no model did well at everything.} GPT-6.3 Astra forecast best and made money on average in all three of its runs, none of which held up after the adjustment for risk, while Opus had the best production score and the only two runs that did, both on one scenario. Neon forecast about as well as Opus and still had more than half its production lots rejected. Every average production score was below zero, so there is plenty of room to improve.
 
-\textbf{On batteries, Astra stood out.} It averaged 68.3 on production and made money after risk in all three of its runs. None of the other five models did in 28 runs, and 22 of those runs got the lowest possible score.
+\textbf{On batteries, GPT-6.3 Astra stood out.} It made money after risk in all three of its runs; none of the other five models did so in 28 runs, and 22 of those runs hit the lowest possible score. Its code simulated many production batches and scored each candidate recipe mostly on its worst case, which is how the task itself pays. The recipes were still tied to their scenarios, since its two highest-scoring ones failed when we swapped them, and with three scenarios we cannot say which strategies caused the result.
 
-Astra's battery code simulated many production batches and scored each recipe mostly on its worst case, which is how the task itself pays. Its recipe performance also depended strongly on the scenario, with its two highest-scoring recipes failing when swapped between scenarios A and B. With only three scenarios, we cannot identify which strategies caused success.
-
-\textbf{The battery task needs to be harder to game.} Before the pilot, the simple strategies we tried all scored below our limit of 25. Afterward we wrote a stronger automated search that uses no simulator equations and zero diagnostic tests (only coin-cell and 2~Ah pouch cycling, spending \$47,240 of the \$82,000 lab budget). It scored 65.1 on one battery scenario (scenario~A), which means that a high score there does not prove mechanistic understanding. The shortcut was not reliable across scenarios, losing money on the other three and averaging $-24.6$ on the three that Astra ran, against Astra's 68.3. We will close this shortcut before we use the battery task to rank models. We have not yet tried this kind of search on the chip task, and we plan to before ranking models there too.
+\textbf{The battery task needs to be harder to game.} Before the pilot, the simple strategies we tried all scored below our limit of 25. Afterward we wrote a stronger automated search that uses no simulator equations and orders no diagnostic tests, only cell cycling, for \$47,240 of the \$82,000 lab budget. It scored 65.1 on one battery scenario, so a high score there does not prove mechanistic understanding. The shortcut was not reliable across scenarios, since it lost money on the other three and averaged $-24.6$ on the three scenarios GPT-6.3 Astra ran, where that model scored 68.3. We will close it before the battery task ranks models, and we plan to try the same kind of search on the chip task before ranking models there.
 
 \section{Limitations and next steps}
 
-\textbf{Limited budget.} Much of the uncertainty in our rankings comes from how few runs we could afford, so our follow-up work will use many more scenarios and more runs per model.
+\textbf{Limited budget.} Much of the uncertainty in our rankings comes from how few runs we could afford, so follow-up work will use many more scenarios and repeats.
 
-\textbf{Human input is pending.} No human experts have taken the benchmark yet, so we make no claims about how models compare with people. The reference solver shows that high scores are possible, not what a person would score, so we plan a \repo{research/HUMAN-TIME-HORIZON-PROTOCOL.md}{preregistered pilot} with three to five industry engineers on Level 3. Separately, we have emailed nine industry professionals to invite them to a paid survey about how they work, and we will use what they tell us to refine version 2 of the benchmark.
+\textbf{Human input is pending.} No human experts have taken the benchmark yet, so we make no claims about how models compare with people; the reference solver shows that a high score is reachable, not what a person would score. A \repo{research/HUMAN-TIME-HORIZON-PROTOCOL.md}{preregistered pilot} with three to five industry engineers on Level 3 is planned, and nine industry professionals have been invited to a paid survey about how they work, which will feed version 2.
 
-\textbf{Few simulated domains.} Our main study covers one simulated process, and doing well here does not show that a model would do well in a real lab or in another field. The pilot outside biology is a first step, but it covers few scenarios, and the battery task has a shortcut we still need to close.
+\textbf{Few simulated domains.} Our main study covers one simulated process, and doing well here does not show that a model would do well in a real lab or another field. The pilot outside biology is a first step, but it covers few scenarios and the battery task has a shortcut we still need to close.
 
-\textbf{Blocked models.} Filters kept four models out of the Bioreactor rankings, and GPT-6.3 Astra declined the task, even though our test cases are benign. We aim to get researcher access from the providers so that we can test these models fairly.
+\textbf{Blocked models.} Filters kept four models out of the Bioreactor rankings and GPT-6.3 Astra declined the task, even though our test cases are benign, so we are seeking researcher access from the providers.
 
-\textbf{Simple agent setup.} We gave every model the same basic tools to keep the comparison even, so more elaborate setups might score higher.
+\textbf{Simple agent setup.} Every model got the same basic tools to keep the comparison even, so more elaborate setups might score higher.
 
-\textbf{Signs of test awareness.} In 41 of 112 runs, the model's private reasoning used words that suggest a simulation or a benchmark, mostly in DeepSeek and Qwen runs. We do not know whether this changed their behavior.
+\textbf{Signs of test awareness.} In 41 of 112 runs the model's private reasoning used words that suggest a simulation or a benchmark, mostly in DeepSeek and Qwen runs, and we do not know whether that changed their behavior.
 
-\textbf{No independent audit yet.} We have run all the checks ourselves so far, and no independent reviewer has examined the private simulator or the scoring records. We are looking for third parties to audit the benchmark, because whether our test harness is sound, our scoring is fair and our science is rigorous should not be only our call.
+\textbf{Nobody outside Hollis Research has reviewed this.} Every check reported here is one we ran on ourselves, and no outside group has examined the private simulator or the scoring records. No audit is arranged, and we are not treating one as forthcoming; we would welcome one, because whether the harness is sound, the scoring fair and the science rigorous should not be only our call.
 
 \section{Related work}
 
-Software and computer-use benchmarks such as SWE-bench~\cite{jimenez2024swebench}, OSWorld~\cite{xie2024osworld} and METR's time-horizon studies~\cite{kwa2025longtasks,metr2026th11} measure long tasks that tests or scripts can check. RE-Bench~\cite{wijk2024rebench} and MLE-bench~\cite{chan2024mlebench} ask agents to improve machine learning systems against a metric they can measure as they work. LAB-Bench~\cite{laurent2024labbench} and ScienceAgentBench~\cite{chen2024scienceagentbench} test scientific knowledge and analysis without running experiments.
+Software and computer-use benchmarks such as SWE-bench~\cite{jimenez2024swebench}, OSWorld~\cite{xie2024osworld} and METR's time-horizon studies~\cite{kwa2025longtasks,metr2026th11} measure long tasks that tests or scripts can check, while RE-Bench~\cite{wijk2024rebench} and MLE-bench~\cite{chan2024mlebench} ask agents to improve machine learning systems against a metric they can watch as they work. LAB-Bench~\cite{laurent2024labbench} and ScienceAgentBench~\cite{chen2024scienceagentbench} test scientific knowledge and analysis without running experiments.
 
-The closest work to ours lets agents run simulated experiments. BoxingGym~\cite{gandhi2025boxinggym}, DiscoveryWorld~\cite{jansen2024discoveryworld}, SciGym~\cite{duan2025scigym} and Autonomous Science Bench~\cite{wen2026asb} all do this, and the last also scores discovery and prediction separately. LDB adds results that take days to arrive, hidden faults in sensors and materials, and a final decision at a scale the agent cannot test. Like FrontierMath~\cite{glazer2024frontiermath}, it keeps its test problems private.
+The closest work to ours lets agents run simulated experiments: BoxingGym~\cite{gandhi2025boxinggym}, DiscoveryWorld~\cite{jansen2024discoveryworld}, SciGym~\cite{duan2025scigym} and Autonomous Science Bench~\cite{wen2026asb}, the last of which also scores discovery and prediction separately. LDB adds results that take days to arrive, hidden faults in sensors and materials, and a final decision at a scale the agent cannot test. Like FrontierMath~\cite{glazer2024frontiermath}, it keeps its test problems private.
 
 \section{Conclusion}
 
-LDB v1 tests whether AI agents can make a sound decision when they cannot check the outcome first, a position scientists and engineers often find themselves in. The best model we tested did well at every level and still finished well short of the reference solver, so there is real room to improve. Scoring decisions and forecasts separately also proved useful, since Hydrogen's production scores looked strong at the easier levels while its forecasts suggested that it had not learned how the process works. Looking at each run, and not only the average, exposed costly failures that mean scores hid, though eight scenarios remain far too few to guarantee dependability. Our early pilot points the same way outside biology, where most recipes that made money on average did not hold up once their worst outcomes counted. This is a first step. Next, we plan to run many more scenarios and repeats, close the battery shortcut, test the blocked models, collect human baselines and build what we learn from practitioners into version 2.
+LDB v1 tests whether AI agents can make a sound decision when they cannot check the outcome first, a position scientists and engineers often find themselves in. The best model we tested still finished well short of the reference solver, and the two scores earned their keep: a model can reach a profitable recipe while its forecasts show it never learned how the process works. Looking at each run rather than the average exposed losses the averages hid, though eight scenarios are far too few to call any model dependable. Next we plan many more scenarios and repeats, closing the battery shortcut, testing the blocked models, collecting human baselines and building what practitioners tell us into version 2.
 
 \section*{Data and code}
 
-The \href{https://github.com/hollis-research/latent-dynamics-bench}{public repository} has the evaluation code, scores, statistics, the rerun log, the scores for all 61 reported pilot runs and six example run histories. The simulator and test scenarios stay private so that models cannot be trained on them. The example runs reveal one scenario, which we have retired from future tests. Independent auditors can request access to the private material under a nondisclosure agreement.
+The \href{https://github.com/hollis-research/latent-dynamics-bench}{public repository} has the evaluation code, scores, statistics, the rerun log, the per-run pilot scores and six example run histories. The simulator and test scenarios stay private so that models cannot be trained on them; the example runs reveal one scenario, which we have retired from future tests, and auditors can request access to the private material under a nondisclosure agreement.
 
 \section*{Author contributions and AI tool use}
 
-Isaac Landes designed and built the evaluation software, the isolated computing environment, the simulator, the validation checks and the statistical analysis, and wrote this report. Samuel Berkebile and Matt Berkebile contributed nonprofit governance, operational oversight and the independence policy. Consumer AI tools, including Claude Code and Codex, helped prepare figures, debug runs and edit this report, and had access to evaluation results while doing so.
+Isaac Landes designed and built the evaluation software, the isolated computing environment, the simulator, the validation checks and the statistical analysis, and wrote this report. Samuel Berkebile and Matt Berkebile contributed nonprofit governance, operational oversight and the independence policy. Consumer AI tools, including Claude Code and Codex, helped prepare figures, debug runs and edit this report, with access to evaluation results while doing so.
 
-{\small\raggedright
+{\footnotesize\raggedright
+\begin{multicols}{2}
 \begin{thebibliography}{17}
 \setlength{\itemsep}{-1.5pt}
 \setlength{\parskip}{0pt}
@@ -520,6 +542,7 @@ E.~Anane, D.~C.~L\'opez~C., P.~Neubauer, and M.~N.~Cruz~Bournazou, ``Modelling o
 S.-O.~Enfors et~al., ``Physiological responses to mixing in large scale bioreactors,'' \emph{J.\ Biotechnol.}, 85(2):175--185, 2001.
 
 \end{thebibliography}
+\end{multicols}
 }
 
 \end{document}

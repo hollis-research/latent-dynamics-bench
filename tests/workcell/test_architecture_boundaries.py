@@ -68,6 +68,17 @@ ALLOWED_WORLD_WORKCELL_IMPORTS: frozenset[str] = frozenset(
     }
 )
 
+# Pinned files that the public release omits
+PRIVATE_ONLY_DIGESTS: frozenset[str] = frozenset(
+    {
+        "organon/gyms/mechanics.py",
+        "organon/gyms/thermal_v2.py",
+        "organon/gyms/gene_regulation_v2.py",
+        "organon/gyms/kinetics_v3.py",
+        "uv.lock",
+    }
+)
+
 # Full A2 pinned contract set matching tests/test_o009_frozen_contract.py + 3 gyms + uv.lock
 FROZEN_V1_DIGESTS_20F3F6F7: dict[str, str] = {
     "organon/gyms/mechanics.py": "3bfc1bab6f3ab618a2084093976466e61dc760864a65f0d077cb401f9f242d6f",
@@ -175,7 +186,7 @@ def test_frozen_v1_gyms_and_contract_digests_unchanged() -> None:
         is not None
     )
     for rel_path, expected_sha in FROZEN_V1_DIGESTS_20F3F6F7.items():
-        if rel_path == "uv.lock" and not is_monorepo_pkg:
+        if rel_path in PRIVATE_ONLY_DIGESTS and not is_monorepo_pkg:
             continue
         actual_sha = hashlib.sha256((REPO_ROOT / rel_path).read_bytes()).hexdigest()
         assert actual_sha == expected_sha, f"frozen v1 digest changed for {rel_path}"

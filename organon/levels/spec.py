@@ -4,6 +4,10 @@ All promoted L1 entries preserve the frozen 20f3f6f7 participant contract and
 pricing rules. Prototype/development gym modules are quarantined here with
 explicit ``PROMOTED = False`` metadata so they cannot masquerade as promoted
 benchmark levels while remaining importable for legacy regression tests.
+
+The public Latent Dynamics Bench release includes this registry because the
+containment check imports ``LevelSpec``. It omits most of the gym modules, so
+only the ``thermal_ladder`` entries load there.
 """
 
 from __future__ import annotations
