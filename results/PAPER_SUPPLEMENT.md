@@ -185,7 +185,7 @@ These runs came after the main study and are not ranked.
 
 ## 13. Pilot outside biology
 
-The [per-run file](pilot_2026_12_16_runs.csv) lists all 63 pilot runs from December 16, 2026. Scenarios are labeled A to D. The tables weight scenarios equally.
+The [per-run file](pilot_2026_12_16_runs.csv) lists all 61 reported pilot runs from December 16, 2026 (covering models that completed at least three scenarios per task). Scenarios are labeled A to D. The tables weight scenarios equally.
 
 **Tasks and checks.** The reference solver knows the general form of the equations.
 
@@ -203,16 +203,16 @@ The [per-run file](pilot_2026_12_16_runs.csv) lists all 63 pilot runs from Decem
 
 **How risk enters the score.** Each production score blends average profit with the average of the worst tenth of outcomes (conditional value at risk, CVaR). The worst tenth carries 75% of the weight for semiconductors and 80% for batteries. The battery task has only six operating conditions, so its worst tenth is simply the worst of the six. "Average-only" is the production score without this adjustment.
 
-**Sensitivity to the risk weight.** The drop from 20 to 6 profitable runs depends on the chosen downside risk preference rather than establishing how often a real factory would lose money. Re-weighting the saved expected and downside commercial values for all 63 runs without rerunning any simulation gives:
+**Sensitivity to the risk weight.** The drop from 19 to 5 profitable runs depends on the chosen downside risk preference rather than establishing how often a real factory would lose money. Re-weighting the saved expected and downside commercial values for all 61 reported runs without rerunning any simulation gives:
 
-| Downside risk weight | Profitable runs (of 63) | Semiconductor (of 31) | Battery (of 32) |
+| Downside risk weight | Profitable runs (of 61) | Semiconductor (of 30) | Battery (of 31) |
 | --- | ---: | ---: | ---: |
-| 0% (average-only) | 20 | 11 | 9 |
-| 25% | 14 | 6 | 8 |
-| 50% | 8 | 3 | 5 |
-| Published (75% semi / 80% battery) | 6 | 2 | 4 |
+| 0% (average-only) | 19 | 11 | 8 |
+| 25% | 13 | 6 | 7 |
+| 50% | 7 | 3 | 4 |
+| Published (75% semi / 80% battery) | 5 | 2 | 3 |
 
-Restricting to a balanced 36-run subset (the six models run on all three common scenarios in both worlds, first repetition) shows the same direction: 12 of 36 profitable on average, falling to 4 of 36 after the published risk weights. Note also that the six surviving runs come from five model–scenario cells (both profitable Semiconductor runs are Opus on scenario A).
+Restricting to a balanced 36-run subset (the six models run on all three common scenarios in both worlds, first repetition) shows the same direction: 12 of 36 profitable on average, falling to 4 of 36 after the published risk weights. Note also that the five surviving runs span four model–scenario cells (both profitable Semiconductor runs are Opus on scenario A, and all three Battery runs are Astra on scenarios A–C).
 
 **Semiconductor Interconnect.** No run reached the −100 floor.
 
@@ -221,18 +221,16 @@ Restricting to a balanced 36-run subset (the six models run on all three common 
 | Claude Opus 5.5 | 3 (6) | −20.1 | 27.1 | −30.0 | 36.8 | 17.7% | 4/6 | 2/6 |
 | GPT-6.3 Astra | 3 (3) | −29.6 | 45.2 | −41.5 | 56.6 | 18.0% | 3/3 | 0/3 |
 | Claude Sonnet 5.5 | 3 (6) | −50.2 | 1.8 | −59.4 | 17.5 | 34.0% | 3/6 | 0/6 |
-| Claude Fable 5.2 | 1 (1) | −52.7 | −12.9 | −64.5 | 42.9 | 35.8% | 0/1 | 0/1 |
 | Claude Haiku 5.5 | 3 (6) | −59.2 | −10.4 | −65.9 | 4.4 | 40.6% | 1/6 | 0/6 |
 | Gemini 4 Neon | 3 (3) | −65.3 | −33.2 | −74.2 | 38.6 | 57.4% | 0/3 | 0/3 |
 | DeepSeek V4.1 Flash (1214) | 3 (3) | −65.8 | −40.8 | −73.0 | −4.6 | 62.6% | 0/3 | 0/3 |
 | DeepSeek V4.1 Flash | 3 (3) | −69.0 | −47.1 | −75.7 | −9.0 | 79.1% | 0/3 | 0/3 |
 
-**Solid-State Battery.** The floor applied to 22 of 32 runs. "Production, no floor" shows the averages without it.
+**Solid-State Battery.** The floor applied to 22 of 31 runs. "Production, no floor" shows the averages without it.
 
 | Model | Scenarios (runs) | Production | Production, no floor | Average-only | Net production | Forecast | Rejected | Made money on average | Made money after risk |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | GPT-6.3 Astra | 3 (3) | 68.3 | 68.3 | 91.3 | 56.3 | 55.7 | 1.3% | 3/3 | 3/3 |
-| Claude Fable 5.2 | 1 (1) | 49.7 | 49.7 | 90.8 | 37.2 | 56.9 | 2.4% | 1/1 | 1/1 |
 | Claude Sonnet 5.5 | 4 (8) | −78.2 | −83.8 | −12.6 | −82.9 | −1.3 | 42.8% | 3/8 | 0/8 |
 | Claude Opus 5.5 | 4 (7) | −79.7 | −91.1 | −48.8 | −82.5 | 16.4 | 61.4% | 2/7 | 0/7 |
 | Claude Haiku 5.5 | 4 (7) | −100.0 | −111.3 | −65.3 | −100.0 | −38.2 | 71.3% | 0/7 | 0/7 |
@@ -241,12 +239,12 @@ Restricting to a balanced 36-run subset (the six models run on all three common 
 
 **A stronger shortcut.** After the pilot we wrote an automated search that uses no simulator equations and zero diagnostic tests (strictly enforced: 8 coin-cell trays and 20 2 Ah pouches, spending $47,240 of the $82,000 lab budget on each scenario, with 0 diagnostic orders). An earlier version that also included 3 thermocouple calibrations and 2 three-electrode pouch diagnostics ($50,560) gave nearly identical scores (63.1, −35.3, −100.0, −100.0). The simple strategies in our original checks all scored below the limit of 25.
 
-| Battery scenario | Zero-diagnostic shortcut, production | GPT-6.3 Astra | Claude Fable 5.2 |
-| --- | ---: | ---: | ---: |
-| A | 65.1 | 77.4 | 49.7 |
-| B | −39.1 | 80.0 | Not run |
-| C | −100.0 | 47.7 | Not run |
-| D | −100.0 | Not run | Not run |
+| Battery scenario | Zero-diagnostic shortcut, production | GPT-6.3 Astra |
+| --- | ---: | ---: |
+| A | 65.1 | 77.4 |
+| B | −39.1 | 80.0 |
+| C | −100.0 | 47.7 |
+| D | −100.0 | Not run |
 
 The strictly zero-diagnostic shortcut averaged −24.6 on scenarios A to C and −43.5 on all four (and −24.0 / −43.0 with the five diagnostic orders included). We have not run it on the semiconductor task.
 
@@ -256,8 +254,9 @@ The strictly zero-diagnostic shortcut averaged −24.6 on scenarios A to C and �
 
 | Category | Runs | Details |
 | --- | ---: | --- |
-| Scored, audit-passed runs | 63 | 31 Semiconductor + 32 Battery (`pilot_2026_12_16_runs.csv`); 63/63 passed containment and harness audit |
+| Reported, audit-passed runs (≥3 scenarios/model) | 61 | 30 Semiconductor + 31 Battery (`pilot_2026_12_16_runs.csv`); 61/61 passed containment and harness audit |
+| Single-scenario internal test runs (excluded) | 2 | Claude Fable 5.2 completed only one scenario per task before hitting our local spending limit; we do not report models with fewer than three completed scenarios per task |
 | Local API spending-limit stops (unscored) | 7 | 5 Claude Fable 5.2, 1 Claude Opus 5.5, 1 Claude Haiku 5.5 (5 infrastructure cap stops, 1 Haiku run that resumed and submitted at −100 but failed harness audit from the interruption, and 1 Fable Semiconductor run terminated before summary; one $5.59 reservation remains held in `unknown` status because we have not confirmed whether the provider billed it) |
 | Provider rate-limit archives (unscored) | 6 | 6 DeepSeek V4.1 Flash (1214) runs (3 Semiconductor, 3 Battery; 3 supervisor attempts each) hit persistent Crusoe HTTP 429 limits before we repinned 1214 to DeepInfra to match the earlier DeepSeek provider |
 
-*Exploratory deviation note:* This 63-run pilot expanded beyond our earlier internal validation plan (which called for repeated DeepSeek runs before testing frontier models) directly into a multi-model exploratory probe (single repeats for DeepSeek, repinning 1214 to DeepInfra, which changed its run tag and work-order manifest hash relative to the earlier DeepSeek batch). Accordingly, all 63 runs are reported strictly as exploratory pilot results and not as a preregistered ranking.
+*Exploratory deviation note:* This 61-run reported pilot expanded beyond our earlier internal validation plan (which called for repeated DeepSeek runs before testing frontier models) directly into a multi-model exploratory probe (single repeats for DeepSeek, repinning 1214 to DeepInfra, which changed its run tag and work-order manifest hash relative to the earlier DeepSeek batch). Accordingly, all 61 reported runs are disclosed strictly as exploratory pilot results and not as a preregistered ranking.

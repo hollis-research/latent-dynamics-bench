@@ -123,11 +123,11 @@ A good average can hide costly losses. At Level 3, GPT-6.2 Astra, GPT-6.1 Terra,
 
 ### Pilot outside biology
 
-On December 16, 2026, we ran a 63-run pilot on two new Level 3 tasks, Semiconductor Interconnect and Solid-State Battery. Both score a recipe mostly on its worst outcomes. Of the 63 runs, 20 made money on average after lab costs, and six still did after the adjustment for risk.
+On December 16, 2026, we ran a 61-run pilot on two new Level 3 tasks, Semiconductor Interconnect and Solid-State Battery (covering models that completed at least three scenarios per task). Both score a recipe mostly on its worst outcomes. Of the 61 runs, 19 made money on average after lab costs, and five still did after the adjustment for risk.
 
-These results are exploratory and not a ranking. Each model ran one to four scenarios. A shortcut we wrote after the pilot also scored 65.1 on one battery scenario with zero diagnostic tests (only coin-cell and pouch cycling), so the battery task needs fixing before we rank models on it.
+These results are exploratory and not a ranking. Each reported model ran three or four scenarios (we exclude models with fewer than three scenarios per task). A shortcut we wrote after the pilot also scored 65.1 on one battery scenario with zero diagnostic tests (only coin-cell and pouch cycling), so the battery task needs fixing before we rank models on it.
 
-[All 63 runs (CSV)](results/pilot_2026_12_16_runs.csv) · [Results by model, checks and shortcut test](results/PAPER_SUPPLEMENT.md#13-pilot-outside-biology)
+[All 61 runs (CSV)](results/pilot_2026_12_16_runs.csv) · [Results by model, checks and shortcut test](results/PAPER_SUPPLEMENT.md#13-pilot-outside-biology)
 
 ### Which runs can I inspect?
 

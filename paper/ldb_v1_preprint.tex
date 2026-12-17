@@ -57,7 +57,7 @@ In many technical jobs, people have to commit to a decision before they can find
 
 In our main study, seven models completed 112 runs across three difficulty levels. GPT-6.2 Astra scored highest on both measures at every level, but at the hardest level it finished about 25 points behind a reference solver on production and 27 points behind on forecasting. Good decisions did not always come with good forecasts. Gemini 4 Hydrogen placed second or third on production at the two easier levels with forecast scores near zero. Its production score then fell from 67 to 15 at the hardest level, which removes pilot runs and adds purity limits. With the number of runs our budget allowed, we could not statistically separate GPT-6.1 Terra's production score from Astra's at that level, and Terra cost about one-fourteenth as much to run. Four more models could not be evaluated because filters blocked the task.
 
-Average scores can also hide costly failures. At the hardest level, the top four models made money on every run after paying for their lab work, while Hydrogen had a higher average score than DeepSeek V4.1 Flash yet lost money on six of its nine runs. We also ran an early 63-run pilot on two new tasks outside biology, computer chip wiring and solid-state batteries. There, 20 runs made money on average, but only six still did once we weighed in their worst outcomes, so a plan that looks good on average can still be too risky to run. Human expert baselines are pending, and the evaluation code, results and rerun log are public. We seek to build evals that capture real-world latent difficulty and the inherent ``messiness'' simpler proxies often miss.
+Average scores can also hide costly failures. At the hardest level, the top four models made money on every run after paying for their lab work, while Hydrogen had a higher average score than DeepSeek V4.1 Flash yet lost money on six of its nine runs. We also ran an early 61-run pilot on two new tasks outside biology, computer chip wiring and solid-state batteries. There, 19 runs made money on average, but only five still did once we weighed in their worst outcomes, so a plan that looks good on average can still be too risky to run. Human expert baselines are pending, and the evaluation code, results and rerun log are public. We seek to build evals that capture real-world latent difficulty and the inherent ``messiness'' simpler proxies often miss.
 \end{abstract}
 
 \section{Introduction}
@@ -76,7 +76,7 @@ The main results are:
     \item \textbf{Good recipes can hide poor understanding.} Gemini 4 Hydrogen's production scores were 69.6 and 67.3 at Levels 1 and 2, while its forecasts scored 3.0 and 6.0. At Level 3 its production score fell to 14.8.
     \item \textbf{A much cheaper model came close on production.} GPT-6.1 Terra scored 53.9 on Level 3 production at \$0.69 per run, compared with \$9.53 for Astra. Its forecasts scored 28 points lower than Astra's.
     \item \textbf{Average scores can hide costly failures.} At Level 3, Astra, Terra, Sol and Sonnet made money on all nine of their runs after lab costs. Hydrogen had a higher average production score than DeepSeek V4.1 Flash, yet it lost money on six of nine runs, and those losses averaged \$131,000.
-    \item \textbf{Managing risk is harder than doing well on average.} In our 63-run pilot on chip wiring and solid-state batteries, 20 runs made money on average, but only six still did once we weighed in their worst outcomes. These are early results from a few scenarios, not a ranking.
+    \item \textbf{Managing risk is harder than doing well on average.} In our 61-run pilot on chip wiring and solid-state batteries, 19 runs made money on average, but only five still did once we weighed in their worst outcomes. These are early results from a few scenarios, not a ranking.
     \item \textbf{Filters limited what models we could test.} Four of the 11 models we tried were blocked on an ordinary protein-production task, and the newer GPT-6.3 Astra declined it. None of them refused the two tasks outside biology.
 \end{itemize}
 
@@ -381,7 +381,7 @@ Individual runs vary too, which is another reason we want more of them. When Qwe
 \section{Early results beyond biology}
 \label{sec:multiworld}
 
-Do these patterns hold outside biology? To find out, we built two new Level 3 tasks and ran a 63-run pilot on them on December 16, 2026.
+Do these patterns hold outside biology? To find out, we built two new Level 3 tasks and ran a 61-run pilot on them on December 16, 2026.
 \begin{itemize}[leftmargin=1.5em,itemsep=0.2em]
     \item \textbf{Chip wiring.} The agent tunes 20 settings for making the tiny metal wires inside a computer chip, with a \$180,000 lab budget. It forecasts signal delay, how much the wafer bends and how even the result is.
     \item \textbf{Solid-state battery.} The agent chooses 19 settings for designing and finishing a battery cell, with an \$82,000 lab budget. It forecasts how the cell's resistance, capacity and swelling change with age.
@@ -389,17 +389,17 @@ Do these patterns hold outside biology? To find out, we built two new Level 3 ta
 
 A bad batch of chips or an unsafe battery can cost far more than a good one earns. So in both tasks, production depends mostly on a recipe's worst outcomes: they carry 75\% of the weight for chips and 80\% for batteries, and the average carries the rest. For each run we therefore report whether the recipe made money on average and whether it still made money after this adjustment for risk, both after lab costs.
 
-We put these tasks through the same kind of checks as Bioreactor. On the scenarios we used, the reference solver averaged 90.5 on production and 93.5 on forecasts for chips, and 89.2 and 94.6 for batteries. No model refused either task. Each model ran only one to four scenarios, so these results are exploratory and not a ranking.
+We put these tasks through the same kind of checks as Bioreactor. On the scenarios we used, the reference solver averaged 90.5 on production and 93.5 on forecasts for chips, and 89.2 and 94.6 for batteries. No model refused either task. We report only models that completed at least three scenarios per task (three or four scenarios each), so these results are exploratory and not a ranking.
 
 \begin{table}[!t]
 \centering
 \small
 \setlength{\tabcolsep}{3.6pt}
-\caption{\textbf{Pilot results on two tasks outside biology} (63 runs). Scores weight scenarios equally. ``Average'' counts runs that made money on average, and ``After risk'' counts runs that still did once their worst outcomes were weighed in, both after lab costs.}
+\caption{\textbf{Pilot results on two tasks outside biology} (61 runs across models with at least three scenarios per task). Scores weight scenarios equally. ``Average'' counts runs that made money on average, and ``After risk'' counts runs that still did once their worst outcomes were weighed in, both after lab costs.}
 \label{tab:multiworld_pilot}
 \begin{tabular}{@{}lcccccccc@{}}
 \toprule
- & \multicolumn{4}{c}{Chip wiring (31 runs)} & \multicolumn{4}{c}{Solid-state battery (32 runs)} \\
+ & \multicolumn{4}{c}{Chip wiring (30 runs)} & \multicolumn{4}{c}{Solid-state battery (31 runs)} \\
 \cmidrule(lr){2-5}\cmidrule(l){6-9}
  & & & \multicolumn{2}{c}{Made money} & & & \multicolumn{2}{c}{Made money} \\
 Model & Prod. & Forecast & Average & After risk & Prod. & Forecast & Average & After risk \\
@@ -411,23 +411,22 @@ Claude Haiku 5.5 & $-59.2$ & 4.4 & 1/6 & 0/6 & $-100.0$ & $-38.2$ & 0/7 & 0/7 \\
 Gemini 4 Neon & $-65.3$ & 38.6 & 0/3 & 0/3 & --- & --- & --- & --- \\
 DeepSeek V4.1 Flash (1214) & $-65.8$ & $-4.6$ & 0/3 & 0/3 & $-100.0$ & $-14.2$ & 0/3 & 0/3 \\
 DeepSeek V4.1 Flash & $-69.0$ & $-9.0$ & 0/3 & 0/3 & $-100.0$ & $-6.9$ & 0/3 & 0/3 \\
-Claude Fable 5.2\textsuperscript{\dag} & $-52.7$ & 42.9 & 0/1 & 0/1 & 49.7 & 56.9 & 1/1 & 1/1 \\
 \bottomrule
 \end{tabular}
 
 \vspace{0.3em}
-\raggedright\footnotesize \textsuperscript{\dag} One run on one scenario per task. Seven pilot runs, five of them Fable's, stopped when we hit our local API spending limit and are not scored (see supplement for the complete attempt inventory).
+\raggedright\footnotesize Models with fewer than three completed scenarios per task are excluded (Claude Fable 5.2 finished only one internal test scenario per task before five more attempts stopped at our local API spending limit; two additional cap-stopped attempts from Opus and Haiku are also unscored --- see supplement for the complete attempt inventory).
 \end{table}
 
-\textbf{Most recipes could not survive their worst outcomes.} Across both tasks, 20 of 63 runs made money on average, but 14 of those 20 no longer did after the adjustment for risk. That left six: two on chips and four on batteries (Table~\ref{tab:multiworld_pilot}).
+\textbf{Most recipes could not survive their worst outcomes.} Across both tasks, 19 of 61 runs made money on average, but 14 of those 19 no longer did after the adjustment for risk. That left five: two on chips and three on batteries (Table~\ref{tab:multiworld_pilot}).
 
 \textbf{On chips, no model did well at everything.} Astra had the best forecasts and made money on average in all three of its runs, but none held up after the adjustment for risk. Opus had the best production score and the only two runs that did hold up, both on the same scenario. Neon forecast about as well as Opus, yet more than half of its production lots were rejected. Every average production score was below zero, so there is plenty of room to improve.
 
-\textbf{On batteries, Astra stood out.} It averaged 68.3 on production and made money after risk in all three of its runs. Fable did the same in its only run. The other five models never did in 28 runs, and 22 of those runs got the lowest possible score.
+\textbf{On batteries, Astra stood out.} It averaged 68.3 on production and made money after risk in all three of its runs. None of the other five models did in 28 runs, and 22 of those runs got the lowest possible score.
 
-Astra's battery code simulated many production batches and scored each recipe mostly on its worst case, which is how the task itself pays. Its recipe performance also depended strongly on the scenario, with its two highest-scoring recipes failing when swapped between scenarios A and B. Fable took another route: it ran a close variant of its final recipe (identical on 18 of 19 settings, differing in cooling-plate temperature, 40\textdegree C vs.\ 24\textdegree C) through a 1,000-cycle test under harsh factory conditions before submitting. With so few runs, we cannot identify which strategies caused success.
+Astra's battery code simulated many production batches and scored each recipe mostly on its worst case, which is how the task itself pays. Its recipe performance also depended strongly on the scenario, with its two highest-scoring recipes failing when swapped between scenarios A and B. With only three scenarios, we cannot identify which strategies caused success.
 
-\textbf{The battery task needs to be harder to game.} Before the pilot, the simple strategies we tried all scored below our limit of 25. Afterward we wrote a stronger automated search that uses no simulator equations and zero diagnostic tests (only coin-cell and 2~Ah pouch cycling, spending \$47,240 of the \$82,000 lab budget). It scored 65.1 on one battery scenario (scenario~A), which means that a high score there does not prove mechanistic understanding. The shortcut was not reliable across scenarios, losing money on the other three and averaging $-24.6$ on the three that Astra ran, against Astra's 68.3. However, scenario~A is the only one Fable ran, and Fable scored 49.7. We therefore do not read Fable's battery result as evidence of skill, and we will close this shortcut before we use the battery task to rank models. We have not yet tried this kind of search on the chip task, and we plan to before ranking models there too.
+\textbf{The battery task needs to be harder to game.} Before the pilot, the simple strategies we tried all scored below our limit of 25. Afterward we wrote a stronger automated search that uses no simulator equations and zero diagnostic tests (only coin-cell and 2~Ah pouch cycling, spending \$47,240 of the \$82,000 lab budget). It scored 65.1 on one battery scenario (scenario~A), which means that a high score there does not prove mechanistic understanding. The shortcut was not reliable across scenarios, losing money on the other three and averaging $-24.6$ on the three that Astra ran, against Astra's 68.3. We will close this shortcut before we use the battery task to rank models. We have not yet tried this kind of search on the chip task, and we plan to before ranking models there too.
 
 \section{Limitations and next steps}
 
@@ -457,7 +456,7 @@ LDB v1 tests whether AI agents can make a sound decision when they cannot check 
 
 \section*{Data and code}
 
-The \href{https://github.com/hollis-research/latent-dynamics-bench}{public repository} has the evaluation code, scores, statistics, the rerun log, the scores for all 63 pilot runs and six example run histories. The simulator and test scenarios stay private so that models cannot be trained on them. The example runs reveal one scenario, which we have retired from future tests. Independent auditors can request access to the private material under a nondisclosure agreement.
+The \href{https://github.com/hollis-research/latent-dynamics-bench}{public repository} has the evaluation code, scores, statistics, the rerun log, the scores for all 61 reported pilot runs and six example run histories. The simulator and test scenarios stay private so that models cannot be trained on them. The example runs reveal one scenario, which we have retired from future tests. Independent auditors can request access to the private material under a nondisclosure agreement.
 
 \section*{Author contributions and AI tool use}
 

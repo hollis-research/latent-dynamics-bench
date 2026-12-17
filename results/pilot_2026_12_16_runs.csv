@@ -1,5 +1,4 @@
 domain,level,model,scenario,run,production,production_unclipped,production_before_downside,net,net_unclipped,forecast,rejection_rate,profitable_on_average,profitable_after_downside
-Semiconductor Interconnect,3,Claude Fable 5.2,A,1,-52.70,-52.70,-12.85,-64.52,-64.52,42.91,0.3577,0,0
 Semiconductor Interconnect,3,Claude Haiku 5.5,A,1,-59.46,-59.46,-26.27,-65.84,-65.84,-25.35,0.5085,0,0
 Semiconductor Interconnect,3,Claude Haiku 5.5,A,2,-52.20,-52.20,7.01,-58.67,-58.67,-1.00,0.4903,1,0
 Semiconductor Interconnect,3,Claude Haiku 5.5,B,1,-63.21,-63.21,-6.63,-69.34,-69.34,13.88,0.2595,0,0
@@ -30,7 +29,6 @@ Semiconductor Interconnect,3,GPT-6.3 Astra,C,1,-20.61,-20.61,60.53,-32.11,-32.11
 Semiconductor Interconnect,3,Gemini 4 Neon,A,1,-65.62,-65.62,-48.20,-73.79,-73.79,31.42,0.6450,0,0
 Semiconductor Interconnect,3,Gemini 4 Neon,B,1,-70.45,-70.45,-35.33,-81.45,-81.45,38.53,0.5782,0,0
 Semiconductor Interconnect,3,Gemini 4 Neon,C,1,-59.69,-59.69,-16.01,-67.34,-67.34,45.90,0.4999,0,0
-Solid-State Battery,3,Claude Fable 5.2,A,1,49.65,49.65,90.81,37.18,37.18,56.89,0.0241,1,1
 Solid-State Battery,3,Claude Haiku 5.5,A,1,-100.00,-103.91,-11.35,-100.00,-115.48,-37.27,0.3982,0,0
 Solid-State Battery,3,Claude Haiku 5.5,A,2,-100.00,-110.78,-37.37,-100.00,-121.75,-33.24,0.5218,0,0
 Solid-State Battery,3,Claude Haiku 5.5,B,1,-100.00,-108.06,-56.56,-100.00,-118.02,-23.28,0.6623,0,0
