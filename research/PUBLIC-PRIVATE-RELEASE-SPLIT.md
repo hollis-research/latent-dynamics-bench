@@ -10,7 +10,7 @@
 | What did the models do? | The [six public run histories](../traces/) show selected runs. The [rerun disclosure](../results/RERUN_DISCLOSURE.md) explains exclusions, interruptions and retries. |
 | How were scores calculated? | Review the [scoring code](../workcell/scoring/), [measurement rules](../MEASUREMENT_INVARIANTS.md) and [evaluation card](EPOCH-METR-EVAL-CARD.md). |
 | How much do scores vary? | The [results](../results/) include scenario-level summaries, statistical reports and pairwise comparisons. |
-| Which version was evaluated? | The [paper](../paper/ldb_v1_preprint.pdf), [test specifications](../results/tier_specifications.json) and [validation summary](../results/pre_run_gate_summary.json) identify the release and checks. |
+| Which version was evaluated? | The [paper](../paper/ldb_v1_preprint.pdf) ([DOI 10.5281/zenodo.25347819](https://doi.org/10.5281/zenodo.25347819)), [test specifications](../results/tier_specifications.json) and [validation summary](../results/pre_run_gate_summary.json) identify the release and checks. |
 
 ## What remains restricted
 

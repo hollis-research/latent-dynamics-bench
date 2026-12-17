@@ -1,5 +1,7 @@
 # Paper supplement: LDB v1 (Bioreactor)
 
+[DOI 10.5281/zenodo.25347819](https://doi.org/10.5281/zenodo.25347819)
+
 This file holds the details behind the [preprint](../paper/ldb_v1_preprint.pdf) that are too fine-grained for the paper. Sections 1 to 11 cover the 112 runs of December 10, 2026, and Sections 12 and 13 cover later runs. DeepSeek released two versions of V4.1 Flash, on September 10 and December 14, 2026, and we label them 0910 and 1214. The data files call the older one `DeepSeek V4.1 Flash`. In the data files, the Production score is `D_recipe`, the Forecast score is `P`, and Levels 1–3 are `L1`–`L3`.
 
 Other records:

@@ -11,7 +11,7 @@
 - **Earlier pilot.** The two-seed revision 1 pilot (`pilot_only`) appears for comparison. We never combine its results with revision 2.
 - **Later runs.** The [paper supplement](../results/PAPER_SUPPLEMENT.md#12-later-bioreactor-level-3-runs) reports later Bioreactor runs and a pilot outside biology. None of them enter the rankings.
 
-[Public repository](https://github.com/hollis-research/latent-dynamics-bench) · [Data](../results/ldb_v1_epoch_eci.json) · [Paper](../paper/ldb_v1_preprint.pdf)
+[Public repository](https://github.com/hollis-research/latent-dynamics-bench) · [Data](../results/ldb_v1_epoch_eci.json) · [Paper](../paper/ldb_v1_preprint.pdf) · [DOI 10.5281/zenodo.25347819](https://doi.org/10.5281/zenodo.25347819)
 [Measurement rules](../MEASUREMENT_INVARIANTS.md) · [Design criteria](BENCHMARK-PILLARS.md) · [Public and restricted materials](PUBLIC-PRIVATE-RELEASE-SPLIT.md)
 
 ---

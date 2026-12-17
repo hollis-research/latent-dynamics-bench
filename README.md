@@ -4,7 +4,7 @@ Can an AI model make a good decision when it can't check the outcome first? Labo
 
 We score the two parts separately. **Production** rates the recipe: 0 is a simple baseline and 100 is the best recipe we know of. **Forecast** rates the predictions: 0 ignores the conditions and 100 is a reference forecast that knows the simulation. Both can be negative, down to −100.
 
-[Results and charts](https://hollisresearch.org/research/) · [Paper](paper/ldb_v1_preprint.pdf) · [Hollis Research](https://hollisresearch.org)
+[Results and charts](https://hollisresearch.org/research/) · [Paper (PDF)](paper/ldb_v1_preprint.pdf) · [DOI 10.5281/zenodo.25347819](https://doi.org/10.5281/zenodo.25347819) · [Hollis Research](https://hollisresearch.org)
 
 ## Main results
 
