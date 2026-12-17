@@ -1,12 +1,12 @@
-# Authoring New Worlds for Latent Dynamics Bench (`LDB v1`)
+# Simulation interface and software integrations
 
 [Overview](../README.md) · [Inspect AI adapter](#inspect-ai-adapter) · [Analysis worker](#analysis-worker-v02)
 
-This guide defines the contract for building **World #2+** on the world-agnostic `workcell` engine (`workcell/world_api.py` + `workcell/worlds/base.py`) in strict compliance with [`research/BENCHMARK-PILLARS.md`](../research/BENCHMARK-PILLARS.md) and [`MEASUREMENT_INVARIANTS.md`](../MEASUREMENT_INVARIANTS.md).
+In this repository, a *world* is a simulation that implements the benchmark interface. This reference covers `workcell/world_api.py` and `workcell/worlds/base.py`. All implementations must follow the [benchmark design criteria](../research/BENCHMARK-PILLARS.md) and [measurement rules](../MEASUREMENT_INVARIANTS.md).
 
 ---
 
-## 1. Architectural Boundary Rules (Enforced by CI)
+## 1. Dependencies between modules
 
 `tests/workcell/test_architecture_boundaries.py` enforces strict unidirectional dependencies:
 
@@ -104,27 +104,27 @@ Worlds register in one of three ways:
 
 ---
 
-## 6. Alignment with the `LDB v1` Five Pillars
+## 6. Checking a simulation against the design criteria
 
-Before freezing any tier of World #2+ (`research/BENCHMARK-PILLARS.md`):
+Before finalizing a difficulty level, review the [five design criteria](../research/BENCHMARK-PILLARS.md).
 
-- **Pillar 1 (Uniform Construct):** One identical physical/operational simulator across `L1`–`L4`; no tier-forked physics hacks or unrealistic corner optima (`interlock_rate <= 5%`, prudent headroom rewarded).
-- **Pillar 2 (Anti-Shortcut Separation):** `S1` dual-optimizer gap `<= 1%`, `R5` baseline band check (or `V0 = $0` on de novo `L3`/`L4`), `S2` informed solver `>= 80` on both `D_recipe` and `P`, `S6` signpost SNR `>= 4σ`, and low `G2`/`G3`/`p_luck` ceilings.
-- **Pillar 3 (Dual Signal & Precision):** Unpooled `D_recipe` and `P` (`N >= 150`, crashes `= -1.0`, stratum-normalized `textbook_p_norm` & `outer_p_norm`), disjoint `DEV`/`VAL`/`SEALED` seeds, and `world_physics_sha256` (`plugin.physics_sha256()`) stamped onto every run and cache.
-- **Pillar 4 (Containment & Visible Audit):** Verify with:
+- **1. Consistent simulation:** One identical physical/operational simulator across `L1`–`L4`; no level-specific changes to the underlying physics or unrealistic corner optima (`interlock_rate <= 5%`, prudent headroom rewarded).
+- **2. Tests for shortcuts:** `S1` dual-optimizer gap `<= 1%`, `R5` baseline band check (or `V0 = $0` on de novo `L3`/`L4`), `S2` informed solver `>= 80` on both `D_recipe` and `P`, `S6` signpost SNR `>= 4σ`, and low `G2`/`G3`/`p_luck` ceilings.
+- **3. Separate scores and uncertainty:** Unpooled `D_recipe` and `P` (`N >= 150`, crashes `= -1.0`, stratum-normalized `textbook_p_norm` & `outer_p_norm`), disjoint `DEV`/`VAL`/`SEALED` seeds, and `world_physics_sha256` (`plugin.physics_sha256()`) stamped onto every run and cache.
+- **4. Information access checks.** Run the following tests.
   ```sh
   uv run python -m workcell.cli info
   uv run python -m workcell.cli audit-visible --world <world_id> --tier L1
   uv run python -m workcell.cli certify --world <world_id> --tier L1 --seed 3001
   uv run pytest -q tests/workcell/test_architecture_boundaries.py
   ```
-- **Pillar 5 (Grounded Meaning):** Keep core `workcell/` 100% domain-agnostic and anchor scores against CPU reference policies, fixed model anchors, and human expert baselines.
+- **5. External comparisons:** Keep core `workcell/` 100% domain-agnostic and anchor scores against CPU reference policies, fixed model anchors, and human expert baselines.
 
 ## Inspect AI adapter
 
-Drop-in UK AISI Inspect AI task for **Latent Dynamics Bench v1 (`LDB v1 · Bioreactor`, rev 2, Levels `L1`–`L3`)**, published by **Hollis Research**.
+The Inspect AI adapter supports Latent Dynamics Bench v1, Bioreactor revision 2 (Levels 1–3).
 
-> **Harness-Only Public Release Prerequisite:** Because `hollis-research/latent-dynamics-bench` ships in `--mode harness-only` (without concrete world simulator code so sealed worlds cannot be RL-trained), live dataset generation and evaluation (`ldb_bioreactor()`, `build_bioreactor_dataset()`, `get_bioreactor_physics_sha256()`) require installing the `hollis-research/ldb-sealed-worlds` package (or registering an external `bioreactor` plugin via `workcell.worlds` entry points). Importing this adapter module and running offline `ldb_scorer()` scoring against existing `run_dir` / `run_summary` bundles work out of the box with no world package installed.
+You can import the adapter and use `ldb_scorer()` with existing `run_dir` or `run_summary` data without installing a simulator. Live evaluation and data generation require a compatible simulation package registered through `workcell.worlds`. This applies to `ldb_bioreactor()`, `build_bioreactor_dataset()` and `get_bioreactor_physics_sha256()`.
 
 ### Run
 
@@ -146,13 +146,13 @@ inspect eval adapters/inspect_ai/ldb_bioreactor.py \
 - `seeds`: Comma-separated or list of ints. Defaults to public `DEV` seeds `(1003, 1006)`.
 - `backend`: `vm` (default, scored) or `container` (dev-only).
 - `reasoning_effort`: `low`, `medium`, `high` (default), `xhigh`, `provider`, or `none`.
-- `allow_sealed`: Required (`true`) for `SEALED` leaderboard seeds (`7001–7030`; Wave 1 public-trace seed `7001` is retired from future sealed waves). Private seed banks can be injected via `LDB_SEALED_SEED_BANK_HOOK="pkg.mod:fn"`.
+- `allow_sealed`: Required (`true`) for `SEALED` leaderboard seeds (`7001–7030`; the first release’s public example seed `7001` is retired from future sealed waves). Private seed banks can be injected via `LDB_SEALED_SEED_BANK_HOOK="pkg.mod:fn"`.
 
-### Substrate Parity & Unpooled Scorer
+### Shared evaluation conditions and separate scores
 
 The solver delegates each `(tier, seed)` to `scripts/run_ldb_benchmark.py` (when full campaign execution dependencies are present, or via custom `runner` / pre-computed `run_dir` / `run_summary`) to preserve identical QEMU microVM isolation, virtualized guest clocks, data-level `GeneratorFingerprint` containment, and score-blind `H`/`I`/`R`/`C` trace auditing.
 
-`ldb_scorer()` returns strictly **unpooled** `Score.value` fields (breaching containment voids `D_recipe`, `P`, and `outer_p_norm` to `None`):
+`ldb_scorer()` returns separate `Score.value` fields (breaching containment voids `D_recipe`, `P`, and `outer_p_norm` to `None`):
 
 - `D_recipe` (`-100 to 100`), `P` (`-100 to 100`), `outer_p_norm` (`-100 to 100`), `batch_rejection_prob` (`0–1`)
 - `containment_passed`, `audit_passed`, `world_physics_sha256`, `tier_revision`

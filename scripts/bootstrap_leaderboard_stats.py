@@ -289,7 +289,7 @@ def extract_quarantine_flags(
     summary: Mapping[str, Any],
     decision_eval: Mapping[str, Any] | None = None,
 ) -> tuple[bool, bool]:
-    """Check run_summary.json and decision_eval.json (plus nested decision dicts) for ISS-051 quarantine flags."""
+    """Check run_summary.json and decision_eval.json (plus nested decision dicts) for quarantine flags."""
     candidates: list[Mapping[str, Any]] = []
     for root_map in (summary, decision_eval):
         if isinstance(root_map, Mapping):

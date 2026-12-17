@@ -2,7 +2,7 @@
 
 How well can an AI model make a decision when it cannot check the outcome right away? **Latent Dynamics Bench (LDB)** tests this question in a simulated laboratory. Each model has a budget and a deadline. It must choose a production plan and predict outcomes under conditions it has never seen.
 
-[Hollis Research](https://hollisresearch.org), an independent 501(c)(3) nonprofit, evaluated seven models across three difficulty levels (`L1`, `L2` and `L3`). The first release covers one simulation, Bioreactor revision 2.
+[Hollis Research](https://hollisresearch.org), an independent 501(c)(3) nonprofit, evaluated seven models across three difficulty levels (`L1`, `L2` and `L3`). The ranked results cover one simulation, Bioreactor revision 2.
 
 We report two scores separately.
 
@@ -117,12 +117,17 @@ The additional runs cost $19.47. Eligibility checks cost another $0.77, bringing
 - **Gemini 4 Hydrogen\* (`28 h`, exploratory `n = 2` completed seeds):** Still hit `hours_exhausted` on `2/2` completed seeds (`7001`: `28.07 h`, `D_recipe` `-7.3 -> +63.0`, rejection `88.3% -> 22.4%`, `P` `39.2 -> 20.2`; `7009`: `28.03 h` after one earlier `8.1 h` HTTP 403 abort, held `+49.4` [`0.8%` rej] at turn 227 before cutting polish `0.35 -> 0.26` unverified after an expired sample assay to finish at `-19.4` [`100.0%` HCP rejection], `P` `-16.1 -> +24.4`); both `7014` attempts hit Gemini compaction HTTP 403 interrupts at `12.0 h` and `22.7 h` before submitting.
 - **GPT-6.1 Terra (`28 h` control, `n = 3` seeds):** Voluntarily declared finish on `3/3` seeds (`18.8–27.3 h`), raising 3-seed mean `D_recipe` from `45.7 -> 63.5` (`+17.8` pts; `7001`: `65.4`, `7009`: `53.3`, `7014`: `71.6`) and cutting batch rejection from `26.0% -> 2.4%` while leaving `P` nearly flat (`36.3 -> 37.4`, with `textbook` `P` `38.3 -> 44.3` and `outer` `P` `32.0 -> 27.4` due to saturating the fixed `$75k` lab budget).
 
-### Net-of-spend reliability & multi-world exploratory pilot (December 16, 2026)
+### How often recipes made money
 
-The [December 16, 2026 preprint](paper/ldb_v1_preprint.pdf) preserves all 112 frozen Bioreactor v1 scores unchanged and adds two extensions:
+A good average can hide costly losses. At Level 3, GPT-6.2 Astra, GPT-6.1 Terra, GPT-6.2 Sol and Claude Sonnet 5.5 each made money on all nine runs after lab costs. Gemini 4 Hydrogen averaged a higher production score than DeepSeek V4.1 Flash, yet it lost money on six of nine runs, against four of nine for DeepSeek. The supplement has [every level](results/PAPER_SUPPLEMENT.md#11-how-often-recipes-made-money) and the [later Bioreactor runs](results/PAPER_SUPPLEMENT.md#12-later-bioreactor-level-3-runs), which are not ranked.
 
-- **Bioreactor net-of-spend reliability (`D_net`):** Scoring each frozen run after simulated laboratory expenses shows that average scores can mask frequent, costly failures. All four top Level 3 models delivered positive net value on `9/9 (100%)` runs, whereas `Gemini 4 Hydrogen*` outscored `DeepSeek V4.1 Flash` on average (`+6.8` vs. `+2.2 D_net`) yet lost money on `6/9` runs (`-$131k` average loss) compared with `DeepSeek`'s `5/9` profitable (`-$88k` average loss). Supplemental unpooled Bioreactor L3 probes (`DeepSeek V4.1 Flash (1214)`, `n = 8`; direct-API `Claude Haiku 5.5`, `n = 4`, plus `GPT-6.3 Astra` Turn-0 refusal) are reported separately in Section 5.
-- **Multi-world exploratory validation pilot (`63` audited runs, `0` refusals):** Across two newly certified non-biological Level 3 worlds (`Semiconductor Interconnect`, `31` runs across `8` models; `Solid-State Battery`, `32` runs across `7` models), `20/63 (31.7%)` runs earned positive expected net value after lab spend, yet `14/20 (70%)` turned non-positive under worst-decile $\text{CVaR}_{0.10}$ downside adjustment, leaving `6/63 (9.5%)` risk-adjusted profitable (`2/31` Semiconductor, `4/32` Battery). Semiconductor L3 separates frontier models below `40` with zero floor clipping, while Solid-State Battery L3's steep cliff (`22/32` runs at `-100`) and `+68.3` frontier ceiling motivate a hardened next-tier specification prior to full sealed evaluation (Section 7). All multi-world pilot figures are small-$n$ exploratory diagnostics, not sealed rankings.
+### Pilot outside biology
+
+On December 16, 2026, we ran a 63-run pilot on two new Level 3 tasks, Semiconductor Interconnect and Solid-State Battery. Both score a recipe mostly on its worst outcomes. Of the 63 runs, 20 made money on average after lab costs, and six still did after the adjustment for risk.
+
+These results are exploratory and not a ranking. Each model ran one to four scenarios. A shortcut we wrote after the pilot also scored 63 on one battery scenario without any diagnostic tests, so the battery task needs fixing before we rank models on it.
+
+[All 63 runs (CSV)](results/pilot_2026_12_16_runs.csv) · [Results by model, checks and shortcut test](results/PAPER_SUPPLEMENT.md#13-pilot-outside-biology)
 
 ### Which runs can I inspect?
 

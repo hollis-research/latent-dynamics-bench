@@ -132,7 +132,7 @@ def test_persona_randomized_plugin_rewrites_all_installed_worlds_safely() -> Non
 
 
 def test_lab_service_health_uses_randomized_persona_and_runner_wires_proxy_iss071() -> None:
-    """Regression for ISS-071: LabService /health must expose the randomized persona, not canonical company_name."""
+    """Regression: LabService /health must expose the randomized persona, not canonical company_name."""
     import ast
     from pathlib import Path
     from workcell.clock import BusinessCalendar, SimulatedClock, resolve_clock_timing

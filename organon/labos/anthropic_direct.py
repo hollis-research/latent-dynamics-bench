@@ -24,7 +24,7 @@ Key features:
   ``cache_creation.ephemeral_{5m,1h}_input_tokens``, ``output_tokens``), including
   Haiku 5.5's >=100k long-context tier, tagged with ``provider="anthropic_direct"``.
 - Isolated SQLite spend ledger (:class:`AnthropicDirectLedger`) budgeting strictly
-  against the Anthropic credit pool (default ``$220.00``) without ever touching
+  against a configurable Anthropic credit limit without ever touching
   OpenRouter's ``phase-spend*.sqlite3`` ledgers or caps.
 """
 
@@ -87,7 +87,7 @@ ANTHROPIC_API_VERSION = "2023-06-01"
 API_KEY_ENVIRONMENT_VARIABLE = "ANTHROPIC_API_KEY"
 PROVIDER_NAME = "anthropic_direct"
 DEFAULT_CONTEXT_CAP = 128_000
-DEFAULT_POOL_LIMIT_USD = Decimal("220.00")
+DEFAULT_POOL_LIMIT_USD = Decimal("100.00")
 MAX_CACHE_BREAKPOINTS = 4
 
 _SQLITE_TIMEOUT_SECONDS = 60.0

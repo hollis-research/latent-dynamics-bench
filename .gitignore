@@ -16,3 +16,5 @@ results/runs/
 results/scratch/
 
 uv.lock
+
+.export_manifest.json

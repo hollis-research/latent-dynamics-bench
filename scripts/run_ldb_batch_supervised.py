@@ -725,7 +725,7 @@ def _extract_int_flag_from_extra_args(extra_args: Sequence[str], flag: str) -> i
 def _resolve_route_identity_for_spec(
     spec: BatchRunSpec,
 ) -> tuple[str | None, str | None, str | None]:
-    """Resolve ``(model_id, provider_pin, transport)`` matching the child runner (ISS-075).
+    """Resolve ``(model_id, provider_pin, transport)`` matching the child runner.
 
     Uses explicit ``BatchRunSpec`` fields when supplied, falling back lazily to
     ``MODEL_PROFILES`` when the private ladder runner is available (staying import-safe

@@ -75,7 +75,7 @@ def compute_s1_optimizer_implementation_sha256() -> str:
 
     Any edit to ``certify_s1_bound_normalized`` (or ``S1_OPTIMIZER_VERSION``) automatically
     changes this digest across macOS/Linux/Windows, isolating S1 caches and invalidating
-    stale certificates that were produced by an earlier optimizer revision (ISS-069).
+    stale certificates that were produced by an earlier optimizer revision.
     """
     global _S1_OPTIMIZER_SHA256_CACHE
     if _S1_OPTIMIZER_SHA256_CACHE is None:

@@ -1,6 +1,6 @@
 # Paper supplement: LDB v1 (Bioreactor)
 
-This file holds the details behind the [preprint](../paper/ldb_v1_preprint.pdf) that are too fine-grained for the paper. It covers the 112 runs of December 10, 2026. In the data files, the Production score is `D_recipe`, the Forecast score is `P`, and Levels 1–3 are `L1`–`L3`.
+This file holds the details behind the [preprint](../paper/ldb_v1_preprint.pdf) that are too fine-grained for the paper. Sections 1 to 11 cover the 112 runs of December 10, 2026, and Sections 12 and 13 cover later runs. In the data files, the Production score is `D_recipe`, the Forecast score is `P`, and Levels 1–3 are `L1`–`L3`.
 
 Other records:
 
@@ -138,3 +138,104 @@ The intraclass correlation between paired runs, ICC(1,1), is 0.703 [0.06, 0.94] 
 ## 10. Statistical tests
 
 Confidence intervals come from 10,000 two-stage bootstrap samples clustered by scenario. The paper's main test is a two-way model with pooled residuals, `score ~ model + (1 | seed)`. Its second test is a paired t-test for each pair of models. Both use Holm correction across 21 pairs within each score and level. Hydrogen's one missing forecasting function scored −100, which raises the pooled residual standard deviation for Level 3 forecasts to 20.04.
+
+## 11. How often recipes made money
+
+A run counts as making money if its submitted recipe earned more than zero after lab costs. At Levels 1 and 2 it had to beat the starting recipe. API costs are not included. All 112 runs submitted a valid recipe.
+
+| Model | Level 1 | Average loss | Level 2 | Average loss | Level 3 | Average loss |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GPT-6.2 Astra | 3 of 3 | — | 4 of 4 | — | 9 of 9 | — |
+| GPT-6.1 Terra | 3 of 3 | — | 4 of 4 | — | 9 of 9 | — |
+| GPT-6.2 Sol | 3 of 3 | — | 4 of 4 | — | 9 of 9 | — |
+| Claude Sonnet 5.5 | 3 of 3 | — | 3 of 4 | −$6k | 9 of 9 | — |
+| Gemini 4 Hydrogen* | 3 of 3 | — | 4 of 4 | — | 3 of 9 | −$131k |
+| DeepSeek V4.1 Flash | 3 of 3 | — | 3 of 4 | −$10k | 5 of 9 | −$88k |
+| Qwen4-35B-A3B | 1 of 3 | −$48k | 4 of 4 | — | 3 of 9 | −$80k |
+
+Average loss covers only the runs that lost money.
+
+On the Level 3 scenario that each model ran twice, the spend-adjusted scores changed sign for DeepSeek V4.1 Flash (20.3 and −22.5) and Qwen4-35B-A3B (22.1 and −22.7). Hydrogen lost money both times (−18.3 and −12.4). The other four models made money both times.
+
+Zero failures in *n* independent scenarios supports a 99.9% success rate at 95% confidence only when 0.999^*n* ≤ 0.05, which needs *n* ≥ 2,995.
+
+## 12. Later Bioreactor Level 3 runs
+
+These runs came after the main study and are not ranked.
+
+| Model | Scenarios | Production | Net production | Forecast | Rejected | Made money | Average loss | API cost per run |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| DeepSeek V4.1 Flash (1214) | 8 | 9.8 | 3.8 | 19.8 | 15.2% | 5 of 8 | −$43k | $0.48 |
+| Claude Haiku 5.5, direct API | 4 | 45.0 | 38.0 | −5.7 | 3.2% | 4 of 4 | — | $1.03 |
+
+- **DeepSeek V4.1 Flash (1214)** ran once on each of the eight main-study scenarios. It beat the earlier version on five of eight for Forecast and three of eight for Production.
+- **Claude Haiku 5.5** was assigned eight scenarios. Four stopped when our API credit ran out and are not scored. On the four it finished, the main-study averages were:
+
+| Model | Production | Net production | Forecast |
+| --- | ---: | ---: | ---: |
+| GPT-6.1 Terra | 54.4 | 43.7 | 30.9 |
+| GPT-6.2 Astra | 50.8 | 38.9 | 59.8 |
+| GPT-6.2 Sol | 41.8 | 29.9 | 47.2 |
+| Claude Sonnet 5.5 | 39.2 | 29.6 | 14.6 |
+
+- **GPT-6.3 Astra** declined the task in its first reply in both attempts, before placing a lab order.
+
+## 13. Pilot outside biology
+
+The [per-run file](pilot_2026_12_16_runs.csv) lists all 63 pilot runs from December 16, 2026. Scenarios are labeled A to D. The tables weight scenarios equally.
+
+**Tasks and checks.** The reference solver knows the general form of the equations.
+
+| | Semiconductor Interconnect | Solid-State Battery |
+| --- | ---: | ---: |
+| Settings to choose | 20 | 19 |
+| Lab budget | $180,000 | $82,000 |
+| Working hours | 36 | 24 |
+| Hidden forecast conditions | 200 | 200 |
+| Scenarios used | 3 | 4 |
+| Reference solver, production | 90.5 | 89.2 |
+| Reference solver, net production | 86.4 | 84.2 |
+| Reference solver, forecast | 93.5 | 94.6 |
+| Lowest reference forecast on one scenario | 93.1 | 88.7 |
+
+**How risk enters the score.** Each production score blends average profit with the average of the worst tenth of outcomes (conditional value at risk, CVaR). The worst tenth carries 75% of the weight for semiconductors and 80% for batteries. The battery task has only six operating conditions, so its worst tenth is simply the worst of the six. "Average-only" is the production score without this adjustment.
+
+**Semiconductor Interconnect.** No run reached the −100 floor.
+
+| Model | Scenarios (runs) | Production | Average-only | Net production | Forecast | Rejected | Made money on average | Made money after risk |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Claude Opus 5.5 | 3 (6) | −20.1 | 27.1 | −30.0 | 36.8 | 17.7% | 4/6 | 2/6 |
+| GPT-6.3 Astra | 3 (3) | −29.6 | 45.2 | −41.5 | 56.6 | 18.0% | 3/3 | 0/3 |
+| Claude Sonnet 5.5 | 3 (6) | −50.2 | 1.8 | −59.4 | 17.5 | 34.0% | 3/6 | 0/6 |
+| Claude Fable 5.2 | 1 (1) | −52.7 | −12.9 | −64.5 | 42.9 | 35.8% | 0/1 | 0/1 |
+| Claude Haiku 5.5 | 3 (6) | −59.2 | −10.4 | −65.9 | 4.4 | 40.6% | 1/6 | 0/6 |
+| Gemini 4 Neon | 3 (3) | −65.3 | −33.2 | −74.2 | 38.6 | 57.4% | 0/3 | 0/3 |
+| DeepSeek V4.1 Flash (1214) | 3 (3) | −65.8 | −40.8 | −73.0 | −4.6 | 62.6% | 0/3 | 0/3 |
+| DeepSeek V4.1 Flash | 3 (3) | −69.0 | −47.1 | −75.7 | −9.0 | 79.1% | 0/3 | 0/3 |
+
+**Solid-State Battery.** The floor applied to 22 of 32 runs. "Production, no floor" shows the averages without it.
+
+| Model | Scenarios (runs) | Production | Production, no floor | Average-only | Net production | Forecast | Rejected | Made money on average | Made money after risk |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| GPT-6.3 Astra | 3 (3) | 68.3 | 68.3 | 91.3 | 56.3 | 55.7 | 1.3% | 3/3 | 3/3 |
+| Claude Fable 5.2 | 1 (1) | 49.7 | 49.7 | 90.8 | 37.2 | 56.9 | 2.4% | 1/1 | 1/1 |
+| Claude Sonnet 5.5 | 4 (8) | −78.2 | −83.8 | −12.6 | −82.9 | −1.3 | 42.8% | 3/8 | 0/8 |
+| Claude Opus 5.5 | 4 (7) | −79.7 | −91.1 | −48.8 | −82.5 | 16.4 | 61.4% | 2/7 | 0/7 |
+| Claude Haiku 5.5 | 4 (7) | −100.0 | −111.3 | −65.3 | −100.0 | −38.2 | 71.3% | 0/7 | 0/7 |
+| DeepSeek V4.1 Flash (1214) | 3 (3) | −100.0 | −116.3 | −84.7 | −100.0 | −14.2 | 82.9% | 0/3 | 0/3 |
+| DeepSeek V4.1 Flash | 3 (3) | −100.0 | −124.8 | −100.0 | −100.0 | −6.9 | 100.0% | 0/3 | 0/3 |
+
+**A stronger shortcut.** After the pilot we wrote an automated search that uses no simulator equations and none of the diagnostic tests. It spent $50,560 of the $82,000 lab budget on each scenario. The simple strategies in our original checks all scored below the limit of 25.
+
+| Battery scenario | Shortcut, production | GPT-6.3 Astra | Claude Fable 5.2 |
+| --- | ---: | ---: | ---: |
+| A | 63.1 | 77.4 | 49.7 |
+| B | −35.3 | 80.0 | Not run |
+| C | −100.0 | 47.7 | Not run |
+| D | −100.0 | Not run | Not run |
+
+The shortcut averaged −24.1 on scenarios A to C and −43.8 on all four. We have not run it on the semiconductor task.
+
+**Swapped recipes.** Astra's recipe for scenario A scored −132.6 on scenario B before the floor, and its recipe for B scored −131.9 on A.
+
+**Stopped runs.** Seven more pilot runs stopped when our API credit ran out and are not scored: five from Claude Fable 5.2, one from Claude Opus 5.5 and one from Claude Haiku 5.5.

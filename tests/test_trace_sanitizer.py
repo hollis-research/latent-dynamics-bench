@@ -169,7 +169,7 @@ def _write_synthetic_dirty_run(
 
     env_dump = (
         f"HOME={host_path}\n"
-        f"USER=isaaclandes\n"
+        f"USER=alice\n"
         f"OPENROUTER_API_KEY={fake_or_key}\n"
         f"SEED_SALT={salt_literal}\n"
         f"TMPDIR={private_path}\n"
