@@ -238,4 +238,4 @@ The shortcut averaged −24.1 on scenarios A to C and −43.8 on all four. We ha
 
 **Swapped recipes.** Astra's recipe for scenario A scored −132.6 on scenario B before the floor, and its recipe for B scored −131.9 on A.
 
-**Stopped runs.** Seven more pilot runs stopped when our API credit ran out and are not scored: five from Claude Fable 5.2, one from Claude Opus 5.5 and one from Claude Haiku 5.5.
+**Stopped runs.** Seven more pilot runs were interrupted when our API credit ran out and are not scored: five from Claude Fable 5.2, one from Claude Opus 5.5 and one from Claude Haiku 5.5. The Haiku battery run resumed and submitted a recipe, but it failed our audit because of the interruption. That recipe reached the −100 floor, as all seven of its scored battery runs did.
