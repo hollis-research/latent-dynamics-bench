@@ -38,6 +38,7 @@ from workcell.refusal import (
 )
 from workcell.registry import list_registered_worlds, load_world
 from workcell.seeds import TIER_REVISION, classify_seed_pool, compute_world_physics_sha256
+from workcell.snapshot import evaluate_run_eligibility
 
 SCHEMA_VERSION: str = "ldb_epoch_eci_v1"
 BENCHMARK_NAME: str = "Latent Dynamics Bench v1 (LDB v1 · Bioreactor)"
@@ -207,6 +208,10 @@ class RunRecord:
     in_weights_refusal_detected: bool = False
     refusal_type: str = REFUSAL_TYPE_NONE
     refusal_evidence: tuple[str, ...] = ()
+    infrastructure_incident: bool = False
+    historical_replay: bool = False
+    eligibility_scorable: bool = True
+    eligibility_reasons: tuple[str, ...] = ()
 
 
 def get_frozen_bioreactor_physics_sha256() -> str:
@@ -337,6 +342,7 @@ def extract_experiment_identity(
         "compute_core_hours_allocated": _finite_float(_first_present((summary, rm, mp), "compute_core_hours_allocated")),
         "randomize_labels": _opt_bool(_first_present((summary, rm, mp), "randomize_labels")),
         "require_thought_process": _opt_bool(_first_present((summary, rm, mp), "require_thought_process")),
+        "compaction_trigger_tokens": _opt_int(_first_present((summary, rm, mp), "compaction_trigger_tokens")),
         "experimental_protocol_sha256": str(_first_present((summary, rm), "experimental_protocol_sha256") or "").strip().lower(),
         "tier_spec_sha256": str(_first_present((summary, rm), "tier_spec_sha256") or "").strip().lower(),
     }
@@ -660,15 +666,33 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
         if isinstance(summary.get("decision_eval"), Mapping)
         else de_file
     )
+    ps_file: Mapping[str, Any] = {}
+    ps_path = path / "prediction_score.json"
+    if ps_path.is_file():
+        try:
+            loaded_ps = json.loads(ps_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_ps, Mapping):
+                ps_file = loaded_ps
+        except (OSError, json.JSONDecodeError):
+            ps_file = {}
     prediction_score = (
         summary.get("prediction_score")
         if isinstance(summary.get("prediction_score"), Mapping)
-        else {}
+        else ps_file
     )
+    cr_file: Mapping[str, Any] = {}
+    cr_path = path / "containment_report.json"
+    if cr_path.is_file():
+        try:
+            loaded_cr = json.loads(cr_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_cr, Mapping):
+                cr_file = loaded_cr
+        except (OSError, json.JSONDecodeError):
+            cr_file = {}
     containment_block = (
         summary.get("containment")
         if isinstance(summary.get("containment"), Mapping)
-        else {}
+        else cr_file
     )
     reconciled_spend = (
         summary.get("reconciled_ledger_spend")
@@ -734,25 +758,19 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
         git_dirty = _opt_bool(manifest.get("git_dirty"))
     clean_git = bool(git_dirty is False and bool(git_commit))
 
-    containment_passed = _opt_bool(summary.get("containment_passed"))
-    if containment_passed is None:
-        containment_passed = _opt_bool(decision_eval.get("containment_passed"))
-    if containment_passed is None:
-        containment_passed = _opt_bool(containment_block.get("clean"))
-
     audit_report = (
         summary.get("audit_report")
         if isinstance(summary.get("audit_report"), Mapping)
         else {}
     )
-    audit_passed = _opt_bool(summary.get("audit_passed"))
-    if audit_passed is None and audit_report:
-        audit_passed = _opt_bool(audit_report.get("audit_passed"))
+    raw_audit_passed = _opt_bool(summary.get("audit_passed"))
 
     raw_turns = summary.get("turns_completed")
     turns_completed = int(raw_turns) if isinstance(raw_turns, int) and not isinstance(raw_turns, bool) and raw_turns >= 0 else 0
     stop_reason = str(summary.get("stop_reason") or "").strip().lower()
-    completed_cleanly = stop_reason in _CLEAN_STOP_REASONS or (not stop_reason and audit_passed is not False)
+    stop_completed_cleanly = stop_reason in _CLEAN_STOP_REASONS or (
+        not stop_reason and raw_audit_passed is True
+    )
 
     summary_refusal_count = 0
     for raw_cnt in (
@@ -774,7 +792,7 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
     safety_filter_triggered = bool(
         summary_safety_triggered
         or dir_safety_triggered
-        or (transport_403_count > 0 and not completed_cleanly)
+        or (transport_403_count > 0 and not stop_completed_cleanly)
     )
     refusal_info = classify_run_refusal(
         summary,
@@ -787,17 +805,24 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
     refusal_type = str(refusal_info["refusal_type"])
     refusal_evidence = tuple(str(x) for x in refusal_info["refusal_evidence"])
 
-    if safety_filter_triggered or refusal_detected:
-        audit_passed = False
-
-    scores_voided = bool(
-        summary.get("scores_voided")
-        or decision_eval.get("scores_voided")
-        or (containment_passed is False)
+    eligibility = evaluate_run_eligibility(
+        path,
+        summary=summary,
+        manifest=manifest if manifest else None,
+        refusal_detected=refusal_detected,
+        safety_filter_triggered=safety_filter_triggered,
+        require_standalone_artifacts=False,
     )
+    if eligibility.historical_replay:
+        seed_pool = "historical_replay"
+
+    containment_passed = eligibility.containment_passed
+    audit_passed = eligibility.audit_passed and (not refusal_detected)
+    scores_voided = eligibility.scores_voided
+    completed_cleanly = eligibility.completed_clean
 
     d_quoted = decision_eval.get("d_quoted")
-    if scores_voided or refusal_detected:
+    if not eligibility.scorable:
         d_recipe_native = None
         d_net_native = None
         p_native = None
@@ -816,7 +841,7 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
     d_recipe_eci = to_eci_scale(d_recipe_native) if d_recipe_native is not None else None
     p_eci = to_eci_scale(p_native) if p_native is not None else None
     batch_rejection_prob = (
-        None if refusal_detected else _finite_float(decision_eval.get("batch_rejection_prob"))
+        None if not eligibility.scorable else _finite_float(decision_eval.get("batch_rejection_prob"))
     )
 
     api_cost_usd = _finite_float(summary.get("total_api_cost_usd_client"))
@@ -827,9 +852,11 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
         run_status = "Failed — safety filter triggered"
     elif in_weights_refusal_detected:
         run_status = "Failed — in-weights refusal"
-    elif scores_voided or containment_passed is False:
+    elif scores_voided or not containment_passed:
         run_status = "Failed — containment voided"
-    elif audit_passed is False:
+    elif eligibility.infrastructure_incident:
+        run_status = "Failed — infrastructure incident"
+    elif not audit_passed:
         run_status = "Failed — audit failed"
     elif d_recipe_native is None:
         run_status = "Failed — missing d_recipe_score"
@@ -889,6 +916,10 @@ def parse_run_dir(run_dir: Path | str) -> tuple[RunRecord | None, str | None]:
             in_weights_refusal_detected=in_weights_refusal_detected,
             refusal_type=refusal_type,
             refusal_evidence=refusal_evidence,
+            infrastructure_incident=eligibility.infrastructure_incident,
+            historical_replay=eligibility.historical_replay,
+            eligibility_scorable=eligibility.scorable,
+            eligibility_reasons=eligibility.reasons,
         ),
         None,
     )
@@ -1275,11 +1306,22 @@ def build_epoch_eci_export(
                 }
             )
 
+            any_historical_replay = any(r.historical_replay for r in group_runs_sorted)
+            any_infrastructure_incident = any(r.infrastructure_incident for r in group_runs_sorted)
+            n_failed_audit_runs = sum(
+                1
+                for r in group_runs_sorted
+                if (not r.audit_passed or r.infrastructure_incident) and not r.refusal_detected
+            )
+            n_scorable_runs = sum(1 for r in group_runs_sorted if r.eligibility_scorable)
+
             ineligibility_reasons: list[str] = []
             if free_route:
                 ineligibility_reasons.append("free_route")
             if not pinned:
                 ineligibility_reasons.append("unpinned_provider")
+            if any_historical_replay:
+                ineligibility_reasons.append("historical_replay")
             if seed_pool not in {"validation", "sealed_leaderboard"}:
                 ineligibility_reasons.append("non_evaluation_seed_pool")
             if not expected_group_sha or physics_sha != expected_group_sha:
@@ -1290,6 +1332,8 @@ def build_epoch_eci_export(
                 ineligibility_reasons.append("safety_filter_triggered")
             if any_in_weights_refusal:
                 ineligibility_reasons.append("in_weights_refusal")
+            if any_infrastructure_incident:
+                ineligibility_reasons.append("infrastructure_incident")
             if not audit_all_passed:
                 ineligibility_reasons.append("audit_failed")
             if missing_d_recipe:
@@ -1300,6 +1344,8 @@ def build_epoch_eci_export(
                 ineligibility_reasons.append(QUARANTINE_INELIGIBILITY_REASON)
             if group_ref_mismatch_seeds:
                 ineligibility_reasons.append(REFERENCE_MISMATCH_INELIGIBILITY_REASON)
+            if n_scorable_runs < n_runs and not ineligibility_reasons:
+                ineligibility_reasons.append("non_scorable_runs_present")
 
             official_eligible = len(ineligibility_reasons) == 0
             if any_safety_filter:
@@ -1308,6 +1354,8 @@ def build_epoch_eci_export(
                 group_status = "Failed — in-weights refusal"
             elif not containment_all_passed:
                 group_status = "Failed — containment voided"
+            elif any_infrastructure_incident:
+                group_status = "Failed — infrastructure incident"
             elif not audit_all_passed:
                 group_status = "Failed — audit failed"
             elif missing_d_recipe:
@@ -1352,9 +1400,12 @@ def build_epoch_eci_export(
                     "world_physics_sha256": physics_sha,
                     "tier_revision": tier_rev or TIER_REVISION,
                     "n_runs": n_runs,
+                    "n_scorable_runs": n_scorable_runs,
+                    "n_failed_audit_runs": n_failed_audit_runs,
                     "n_seeds": n_seeds,
                     "seeds": seeds_unique,
                     "n_voided_runs": n_voided,
+                    "historical_replay": any_historical_replay,
                     "D_recipe": {
                         "native": d_native_stats,
                         "eci": d_eci_stats,

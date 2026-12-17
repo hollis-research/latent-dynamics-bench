@@ -68,7 +68,7 @@ Industrial R\&D work rarely allows that. Consider a scientist moving a fermentat
 
 Latent Dynamics Bench (LDB) v1 recreates this situation in simulation. This release covers our first task family, called Bioreactor, and we also share early results from two new tasks outside biology. The agent has a lab budget, a limited number of working hours and a deadline. At the end it submits two things: a production recipe and a piece of code that forecasts what would happen under conditions it has not seen.
 
-These two scores measure distinct skills. An agent can reach a good recipe through trial and error without understanding why it works; however, forecasting results at new scales and settings requires a working model of the process and underlying causal structure.
+These two scores measure distinct skills. An agent can reach a good recipe through trial and error without understanding why it works; however, forecasting results at new scales and settings tests predictive generalization under conditions the agent has not seen.
 
 The main results are:
 \begin{itemize}[leftmargin=1.5em,itemsep=0.25em]
@@ -284,7 +284,7 @@ Models were also overconfident about their own recipes. After submitting, agents
 
 \subsection{Does more time help?}
 
-Hydrogen always ran out of time, so we wondered whether it simply needed more. We doubled the working hours at Level 3 for Hydrogen and Terra on three scenarios each, as a small exploratory test kept separate from the main results. Terra finished all three, and its average production score rose from 45.7 to 63.5. Hydrogen completed two and used all the extra time in both. One improved sharply, from $-7.3$ to 63.0, but the other ended at $-19.4$ after the agent cut back on purification without checking the effect, and Google's filters stopped the third. More time can help, but it did not fix Hydrogen's habit of working until the clock ran out. The \repo{results/RERUN_DISCLOSURE.md}{rerun log} has the details.
+Hydrogen always ran out of time, so we wondered whether it simply needed more. We doubled the working hours at Level 3 for Hydrogen and Terra on three scenarios each, as a small exploratory test kept separate from the main results. Terra finished all three, and its average production score rose from 45.7 to 63.4. Hydrogen completed two and used all the extra time in both. One improved sharply, from $-7.3$ to 63.0, but the other ended at $-19.4$ after the agent cut back on purification without checking the effect, and Google's filters stopped the third. More time can help, but it did not fix Hydrogen's habit of working until the clock ran out. The \repo{results/RERUN_DISCLOSURE.md}{rerun log} has the details.
 
 \subsection{Models blocked by their providers}
 \label{sec:blocked}
@@ -340,9 +340,9 @@ Nine good runs out of nine is encouraging, but it does not prove that a model is
 
 After the main study we ran two more models on Level 3. We keep them out of the rankings because they ran later, and Haiku used a different route.
 
-\textbf{A newer DeepSeek was steadier.} We ran DeepSeek V4.1 Flash (1214) once on each of the eight scenarios. Its average production score moved only from 7.1 to 9.8, but its forecasts improved from 10.7 to 19.8, and its average loss on a losing run fell by about half, from \$88,000 to \$43,000.
+\textbf{A newer DeepSeek showed mixed, uncertain differences.} We ran DeepSeek V4.1 Flash (1214) once on each of the eight scenarios, through Crusoe rather than DeepInfra. Its average production score moved from 7.1 to 9.8 (paired difference $+2.7$, 95\% CI $[-8.7, +17.6]$), its forecasts moved from 10.7 to 19.8 ($+9.1$, 95\% CI $[-15.4, +32.7]$), and its average loss on losing runs fell from \$88,000 to \$43,000. Both confidence intervals span zero, so these small-sample shifts are descriptive rather than an established gain.
 
-\textbf{Haiku made good recipes without good forecasts.} Reached directly through Anthropic, Claude Haiku 5.5 finished four scenarios and made money on all of them. It averaged 45.0 on production and $-5.7$ on forecasts, the same split we saw with Hydrogen at the easier levels. On those four scenarios Terra averaged 54.4 on production and Astra 50.8. Haiku's other four scenarios stopped when our API credit ran out, so we did not score them.
+\textbf{Haiku made good recipes without good forecasts.} Reached directly through Anthropic, Claude Haiku 5.5 finished four scenarios and made money on all of them. It averaged 45.0 on production and $-5.7$ on forecasts, the same split we saw with Hydrogen at the easier levels. On those four scenarios Terra averaged 54.4 on production and Astra 50.8. Haiku's other four scenarios stopped when we hit our local API spending limit, so we did not score them.
 
 \section{How certain are the rankings?}
 \label{sec:rigor}
@@ -416,7 +416,7 @@ Claude Fable 5.2\textsuperscript{\dag} & $-52.7$ & 42.9 & 0/1 & 0/1 & 49.7 & 56.
 \end{tabular}
 
 \vspace{0.3em}
-\raggedright\footnotesize \textsuperscript{\dag} One run on one scenario per task. Seven pilot runs, five of them Fable's, stopped when our API credit ran out and are not scored.
+\raggedright\footnotesize \textsuperscript{\dag} One run on one scenario per task. Seven pilot runs, five of them Fable's, stopped when we hit our local API spending limit and are not scored (see supplement for the complete attempt inventory).
 \end{table}
 
 \textbf{Most recipes could not survive their worst outcomes.} Across both tasks, 20 of 63 runs made money on average, but 14 of those 20 no longer did after the adjustment for risk. That left six: two on chips and four on batteries (Table~\ref{tab:multiworld_pilot}).
@@ -425,9 +425,9 @@ Claude Fable 5.2\textsuperscript{\dag} & $-52.7$ & 42.9 & 0/1 & 0/1 & 49.7 & 56.
 
 \textbf{On batteries, Astra stood out.} It averaged 68.3 on production and made money after risk in all three of its runs. Fable did the same in its only run. The other five models never did in 28 runs, and 22 of those runs got the lowest possible score.
 
-Astra's battery code suggests why. In all three runs it simulated many production batches and scored each recipe mostly on its worst case, which is how the task itself pays. It also adapted to each scenario, because its two best recipes failed when we swapped them. Fable took another route: it ran its recipe through a 1,000-cycle test under harsh factory conditions before submitting it. With so few runs, we cannot say that either approach caused the result.
+Astra's battery code simulated many production batches and scored each recipe mostly on its worst case, which is how the task itself pays. Its recipe performance also depended strongly on the scenario, with its two highest-scoring recipes failing when swapped between scenarios A and B. Fable took another route: it ran a close variant of its final recipe (identical on 18 of 19 settings, differing in cooling-plate temperature, 40\textdegree C vs.\ 24\textdegree C) through a 1,000-cycle test under harsh factory conditions before submitting. With so few runs, we cannot identify which strategies caused success.
 
-\textbf{The battery task needs to be harder to game.} Before the pilot, the simple strategies we tried all scored below our limit of 25. Afterward we wrote a stronger one, an automated search that never runs the tests that explain why a cell fails. It scored 63 on one battery scenario, which means that a high score there does not prove understanding. The shortcut was not reliable, since it lost money on the other three scenarios and averaged $-24$ on the three that Astra ran, against Astra's 68. However, the scenario where it scored 63 is the only one Fable ran, and Fable scored 50. We therefore do not read Fable's battery result as evidence of skill, and we will fix this weakness before we use the battery task to rank models. We have not yet tried this kind of search on the chip task, and we plan to before ranking models there too.
+\textbf{The battery task needs to be harder to game.} Before the pilot, the simple strategies we tried all scored below our limit of 25. Afterward we wrote a stronger automated search that uses no simulator equations and zero diagnostic tests (only coin-cell and 2~Ah pouch cycling, spending \$47,240 of the \$82,000 lab budget). It scored 65.1 on one battery scenario (scenario~A), which means that a high score there does not prove mechanistic understanding. The shortcut was not reliable across scenarios, losing money on the other three and averaging $-24.6$ on the three that Astra ran, against Astra's 68.3. However, scenario~A is the only one Fable ran, and Fable scored 49.7. We therefore do not read Fable's battery result as evidence of skill, and we will close this shortcut before we use the battery task to rank models. We have not yet tried this kind of search on the chip task, and we plan to before ranking models there too.
 
 \section{Limitations and next steps}
 
@@ -453,7 +453,7 @@ The closest work to ours lets agents run simulated experiments. BoxingGym~\cite{
 
 \section{Conclusion}
 
-LDB v1 tests whether AI agents can make a sound decision when they cannot check the outcome first, a position scientists and engineers often find themselves in. The best model we tested did well at every level and still finished well short of the reference solver, so there is real room to improve. Scoring decisions and forecasts separately also proved useful, since Hydrogen's production scores looked strong at the easier levels while its forecasts suggested that it had not learned how the process works. Looking at each run, and not only the average, showed which models you could count on to make money. Our early pilot points the same way outside biology, where most recipes that made money on average did not hold up once their worst outcomes counted. This is a first step. Next, we plan to run many more scenarios and repeats, close the battery shortcut, test the blocked models, collect human baselines and build what we learn from practitioners into version 2.
+LDB v1 tests whether AI agents can make a sound decision when they cannot check the outcome first, a position scientists and engineers often find themselves in. The best model we tested did well at every level and still finished well short of the reference solver, so there is real room to improve. Scoring decisions and forecasts separately also proved useful, since Hydrogen's production scores looked strong at the easier levels while its forecasts suggested that it had not learned how the process works. Looking at each run, and not only the average, exposed costly failures that mean scores hid, though eight scenarios remain far too few to guarantee dependability. Our early pilot points the same way outside biology, where most recipes that made money on average did not hold up once their worst outcomes counted. This is a first step. Next, we plan to run many more scenarios and repeats, close the battery shortcut, test the blocked models, collect human baselines and build what we learn from practitioners into version 2.
 
 \section*{Data and code}
 

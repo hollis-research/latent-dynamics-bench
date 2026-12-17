@@ -43,6 +43,7 @@ from workcell.refusal import (
     REFUSAL_TYPE_PROVIDER_SAFETY_FILTER,
     classify_run_refusal,
 )
+from workcell.snapshot import evaluate_run_eligibility
 
 METRICS: tuple[str, ...] = (
     "D_recipe",
@@ -141,6 +142,11 @@ class RunRecord:
     provider_safety_filter_detected: bool = False
     refusal_type: str = REFUSAL_TYPE_NONE
     refusal_evidence: tuple[str, ...] = ()
+    audit_passed: bool = False
+    infrastructure_incident: bool = False
+    historical_replay: bool = False
+    eligibility_scorable: bool = True
+    eligibility_reasons: tuple[str, ...] = ()
 
 
 def _finite_float(val: Any) -> float | None:
@@ -206,6 +212,7 @@ def extract_experiment_identity(
         "compute_core_hours_allocated": _finite_float(_first_present((summary, rm, mp), "compute_core_hours_allocated")),
         "randomize_labels": _opt_bool(_first_present((summary, rm, mp), "randomize_labels")),
         "require_thought_process": _opt_bool(_first_present((summary, rm, mp), "require_thought_process")),
+        "compaction_trigger_tokens": _opt_int(_first_present((summary, rm, mp), "compaction_trigger_tokens")),
         "experimental_protocol_sha256": str(_first_present((summary, rm), "experimental_protocol_sha256") or "").strip().lower(),
         "tier_spec_sha256": str(_first_present((summary, rm), "tier_spec_sha256") or "").strip().lower(),
     }
@@ -519,6 +526,24 @@ def load_run_records(
         if isinstance(raw_seed, bool) or not isinstance(raw_seed, int):
             continue
 
+        refusal_info = classify_run_refusal(rs, run_dir=child, decision_eval=de)
+        refusal_detected = bool(refusal_info["refusal_detected"])
+        in_weights_refusal_detected = bool(refusal_info["in_weights_refusal_detected"])
+        provider_safety_filter_detected = bool(refusal_info["provider_safety_filter_detected"])
+        refusal_type = str(refusal_info["refusal_type"])
+        refusal_evidence = tuple(str(x) for x in refusal_info["refusal_evidence"])
+
+        eligibility = evaluate_run_eligibility(
+            child,
+            summary=rs,
+            manifest=rm if rm else None,
+            refusal_detected=refusal_detected,
+            safety_filter_triggered=provider_safety_filter_detected,
+            require_standalone_artifacts=False,
+        )
+        if eligibility.historical_replay:
+            rec_pool = "historical_replay"
+
         if target_world and rec_world != target_world:
             continue
         if target_tier and rec_tier != target_tier:
@@ -533,20 +558,8 @@ def load_run_records(
         alias = str(rs.get("alias") or rs.get("model") or child.name).strip()
         model = str(rs.get("model") or alias).strip()
 
-        containment_passed: bool | None
-        if rs.get("containment_passed") is not None:
-            containment_passed = bool(rs["containment_passed"])
-        elif "clean" in cr:
-            containment_passed = bool(cr["clean"])
-        else:
-            containment_passed = None
-
-        scores_voided = bool(
-            rs.get("scores_voided")
-            or de.get("scores_voided")
-            or ps.get("scores_voided")
-            or (containment_passed is False)
-        )
+        containment_passed: bool | None = eligibility.containment_passed
+        scores_voided = eligibility.scores_voided
 
         d_quoted_raw = de.get("d_quoted")
         d_quoted = bool(d_quoted_raw) if d_quoted_raw is not None else None
@@ -568,12 +581,7 @@ def load_run_records(
         v_star_dollars, v_standard_dollars, approved_gold_cert_sha256, decision_eval_k = (
             extract_reference_identity(rs, de, rm)
         )
-        refusal_info = classify_run_refusal(rs, run_dir=child, decision_eval=de)
-        refusal_detected = bool(refusal_info["refusal_detected"])
-        in_weights_refusal_detected = bool(refusal_info["in_weights_refusal_detected"])
-        provider_safety_filter_detected = bool(refusal_info["provider_safety_filter_detected"])
-        refusal_type = str(refusal_info["refusal_type"])
-        refusal_evidence = tuple(str(x) for x in refusal_info["refusal_evidence"])
+        metric_scorable = eligibility.scorable
 
         rec = RunRecord(
             run_dir=child.name,
@@ -600,10 +608,10 @@ def load_run_records(
             leak_audit_hits_count=len(cr.get("leak_audit_hits") or ()),
             benchmark_name_hits_count=len(cr.get("benchmark_name_hits") or ()),
             metrics={
-                "D_recipe": None if refusal_detected else d_val,
-                "P": None if refusal_detected else p_val,
-                "outer_p_norm": None if refusal_detected else outer_p_val,
-                "batch_rejection_prob": None if refusal_detected else rej_val,
+                "D_recipe": d_val if metric_scorable else None,
+                "P": p_val if metric_scorable else None,
+                "outer_p_norm": outer_p_val if metric_scorable else None,
+                "batch_rejection_prob": rej_val if metric_scorable else None,
                 "api_cost_usd": api_cost,
             },
             cell_quarantine_required=cell_quarantine_required,
@@ -617,8 +625,13 @@ def load_run_records(
             provider_safety_filter_detected=provider_safety_filter_detected,
             refusal_type=refusal_type,
             refusal_evidence=refusal_evidence,
+            audit_passed=eligibility.audit_passed,
+            infrastructure_incident=eligibility.infrastructure_incident,
+            historical_replay=eligibility.historical_replay,
+            eligibility_scorable=eligibility.scorable,
+            eligibility_reasons=eligibility.reasons,
         )
-        if scores_voided or refusal_detected:
+        if not eligibility.scorable:
             excluded_voided.append(rec)
         else:
             included.append(rec)
@@ -1501,7 +1514,24 @@ def analyze_cohort(
     )
     excluded_refused = [r for r in excluded_all if r.refusal_detected]
     excluded_voided = [r for r in excluded_all if r.scores_voided]
-    excluded_voided_non_refused = [r for r in excluded_all if r.scores_voided and not r.refusal_detected]
+    excluded_failed_audit = [
+        r
+        for r in excluded_all
+        if (not r.refusal_detected)
+        and (
+            (not r.audit_passed)
+            or r.infrastructure_incident
+            or ((not r.containment_passed or not r.eligibility_scorable) and not r.scores_voided)
+        )
+    ]
+    excluded_voided_non_refused = [
+        r
+        for r in excluded_all
+        if r.scores_voided
+        and not r.refusal_detected
+        and r.audit_passed
+        and not r.infrastructure_incident
+    ]
     loaded_worlds = sorted(
         {r.world_id for r in (list(included) + list(excluded_all)) if r.world_id}
     )
@@ -1510,7 +1540,7 @@ def analyze_cohort(
             f"Mixed world_id values found in {runs_dir}: {loaded_worlds}; "
             "pass --world-id to isolate a single world."
         )
-    # Refused runs are NEVER pooled into active capability scores, even with --include-voided.
+    # Refused and failed-audit runs are NEVER pooled into active capability scores, even with --include-voided.
     active_runs = list(included) + (list(excluded_voided_non_refused) if include_voided else [])
     experiment_identities = validate_cohort_experiment_identities(
         active_runs,
@@ -1573,6 +1603,12 @@ def analyze_cohort(
     for rec in excluded_refused:
         refused_by_alias[rec.alias].append(rec)
 
+    failed_audit_by_alias: dict[str, list[RunRecord]] = defaultdict(list)
+    for rec in excluded_failed_audit:
+        failed_audit_by_alias[rec.alias].append(rec)
+
+    any_historical_replay = any(r.historical_replay for r in active_runs)
+
     refusal_summary_by_model: dict[str, dict[str, Any]] = {}
     for alias, r_runs in sorted(refused_by_alias.items()):
         n_active = int(models_meta[alias]["n_runs"]) if alias in models_meta else 0
@@ -1611,8 +1647,11 @@ def analyze_cohort(
             }
         )
         model_refused = refused_by_alias.get(alias, [])
+        model_failed_audit = failed_audit_by_alias.get(alias, [])
         n_model_refused = len(model_refused)
-        n_model_attempted = int(meta["n_runs"]) + n_model_refused
+        n_model_failed_audit = len(model_failed_audit)
+        model_historical_replay = any(r.historical_replay for r in meta["runs"])
+        n_model_attempted = int(meta["n_runs"]) + n_model_refused + n_model_failed_audit
         model_refusal_rate = float(n_model_refused / n_model_attempted) if n_model_attempted > 0 else 0.0
         model_refusal_types = sorted({r.refusal_type for r in model_refused})
         ineligibility_reasons: list[str] = []
@@ -1622,6 +1661,10 @@ def analyze_cohort(
             ineligibility_reasons.append(QUARANTINE_INELIGIBILITY_REASON)
         if model_ref_mismatch_seeds:
             ineligibility_reasons.append(REFERENCE_MISMATCH_INELIGIBILITY_REASON)
+        if model_historical_replay:
+            ineligibility_reasons.append("historical_replay")
+        if n_model_failed_audit > 0:
+            ineligibility_reasons.append("audit_failed")
         if any(r.provider_safety_filter_detected for r in model_refused):
             ineligibility_reasons.append("safety_filter_triggered")
         if any(r.in_weights_refusal_detected for r in model_refused):
@@ -1629,6 +1672,10 @@ def analyze_cohort(
         model_official_eligible = len(ineligibility_reasons) == 0
         if model_q_seeds:
             model_cohort_status = "quarantined_cell"
+        elif model_historical_replay:
+            model_cohort_status = "historical_replay"
+        elif n_model_failed_audit > 0:
+            model_cohort_status = "failed_audit_runs_present"
         elif n_model_refused > 0:
             model_cohort_status = "refused_runs_present"
         elif len(m_seeds) < MIN_OFFICIAL_SEEDS:
@@ -1650,8 +1697,10 @@ def analyze_cohort(
             "seeds": m_seeds,
             "n_runs": int(meta["n_runs"]),
             "n_refused_runs": n_model_refused,
+            "n_failed_audit_runs": n_model_failed_audit,
             "refusal_rate": model_refusal_rate,
             "refusal_types": model_refusal_types,
+            "historical_replay": model_historical_replay,
             "pilot_only": len(m_seeds) < MIN_OFFICIAL_SEEDS,
             "cell_quarantined": bool(model_q_seeds),
             "quarantined_seeds": model_q_seeds,
@@ -1743,20 +1792,33 @@ def analyze_cohort(
             "n_runs_included": len(active_runs),
             "n_runs_excluded_voided": len(excluded_voided_non_refused) if not include_voided else 0,
             "n_runs_excluded_refused": len(excluded_refused),
+            "n_runs_excluded_failed_audit": len(excluded_failed_audit),
+            "historical_replay_present": any_historical_replay,
             "n_models": len(ordered_aliases),
             "n_seeds_cohort": len(cohort_seeds),
             "cohort_seeds": cohort_seeds,
             "min_official_seeds": MIN_OFFICIAL_SEEDS,
             "pilot_only": cohort_pilot_only,
             "official_eligible": bool(
-                (not cohort_pilot_only)
+                (len(active_runs) > 0)
+                and (not cohort_pilot_only)
                 and (not quarantined_cells)
                 and (not per_cell_reference_mismatches)
+                and (not excluded_failed_audit)
+                and (not any_historical_replay)
             ),
             "cohort_status": (
                 "quarantined_cell"
                 if quarantined_cells
-                else ("pilot_only" if cohort_pilot_only else "official_eligible")
+                else (
+                    "historical_replay"
+                    if any_historical_replay
+                    else (
+                        "failed_audit_runs_present"
+                        if excluded_failed_audit
+                        else ("pilot_only" if cohort_pilot_only else "official_eligible")
+                    )
+                )
             ),
             "invariant_27_note": (
                 "PILOT ONLY (n_seeds < 3): under Invariant 27, 2-seed clustered bootstrap CIs "
@@ -1807,6 +1869,24 @@ def analyze_cohort(
                 "api_cost_usd": r.metrics.get("api_cost_usd"),
             }
             for r in excluded_refused
+        ],
+        "excluded_failed_audit_runs": [
+            {
+                "run_dir": r.run_dir,
+                "world_id": r.world_id,
+                "alias": r.alias,
+                "model": r.model,
+                "tier": r.tier,
+                "seed": r.seed,
+                "seed_pool": r.seed_pool,
+                "audit_passed": r.audit_passed,
+                "containment_passed": r.containment_passed,
+                "infrastructure_incident": r.infrastructure_incident,
+                "scores_voided": r.scores_voided,
+                "eligibility_reasons": list(r.eligibility_reasons),
+                "api_cost_usd": r.metrics.get("api_cost_usd"),
+            }
+            for r in excluded_failed_audit
         ],
         "refusal_summary_by_model": refusal_summary_by_model,
     }
@@ -1860,6 +1940,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         f"- **Runs Included:** `{meta['n_runs_included']}` across `{meta['n_models']}` models and "
         f"`{meta['n_seeds_cohort']}` seeds (`{meta['cohort_seeds']}`); "
         f"**Voided Excluded:** `{meta['n_runs_excluded_voided']}`; "
+        f"**Failed-Audit Excluded:** `{meta.get('n_runs_excluded_failed_audit', 0)}`; "
         f"**Refused Excluded:** `{meta.get('n_runs_excluded_refused', 0)}`"
     )
     lines.append(

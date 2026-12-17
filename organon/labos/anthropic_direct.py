@@ -872,6 +872,129 @@ class AnthropicDirectLedger:
                 (request_id, error, attempt),
             )
 
+    @staticmethod
+    def _pid_is_alive(pid: int) -> bool:
+        if pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+
+    def reconcile_dead_reservations(
+        self,
+        *,
+        run_id: str | None = None,
+        include_unknown: bool = False,
+        billed_nanos: int | None = None,
+        error: str | None = None,
+        pid_alive_fn: Callable[[int], bool] | None = None,
+        dry_run: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Reconcile outstanding reservations owned by dead local PIDs.
+
+        By default (``billed_nanos=None``), transitions dead-PID ``pending`` rows to
+        ``status='unknown'`` while preserving ``reserved_nanos`` holds until an operator
+        verifies provider billing. When an operator explicitly supplies ``billed_nanos``
+        (e.g., ``billed_nanos=0`` after verifying no provider charge occurred), settles
+        dead-PID rows to ``status='settled'`` with that exact billed amount.
+        Live-PID rows and already-settled rows are never modified.
+        """
+        if billed_nanos is not None:
+            if isinstance(billed_nanos, bool) or not isinstance(billed_nanos, int) or billed_nanos < 0:
+                raise AnthropicDirectError(
+                    f"billed_nanos must be a non-negative integer, got {billed_nanos!r}"
+                )
+        if not self.path.is_file():
+            return []
+
+        is_alive = pid_alive_fn if pid_alive_fn is not None else self._pid_is_alive
+        target_statuses = ("pending", "unknown") if include_unknown else ("pending",)
+        placeholders = ",".join("?" for _ in target_statuses)
+        sql = (
+            "SELECT id, run_id, model, owner, reserved_nanos, status, request_id, error "
+            f"FROM anthropic_attempts WHERE status IN ({placeholders})"
+        )
+        params: list[Any] = list(target_statuses)
+        if run_id is not None:
+            sql += " AND run_id=?"
+            params.append(str(run_id))
+        sql += " ORDER BY id"
+
+        def _apply(db: sqlite3.Connection) -> list[dict[str, Any]]:
+            rows = db.execute(sql, tuple(params)).fetchall()
+            reconciled: list[dict[str, Any]] = []
+            for row in rows:
+                att_id = int(row[0])
+                row_run_id = str(row[1])
+                row_model = str(row[2])
+                owner_pid = int(row[3])
+                reserved_nanos = int(row[4])
+                status_before = str(row[5])
+                row_request_id = row[6]
+                existing_error = row[7]
+                if is_alive(owner_pid):
+                    continue
+                if billed_nanos is None:
+                    if status_before != "pending":
+                        continue
+                    status_after = "unknown"
+                    note = error or "dead_owner_pid_reconciled_unknown"
+                    if not dry_run:
+                        db.execute(
+                            """
+                            UPDATE anthropic_attempts
+                            SET status='unknown', error=COALESCE(error, ?)
+                            WHERE id=? AND status='pending'
+                            """,
+                            (note, att_id),
+                        )
+                else:
+                    status_after = "settled"
+                    note = error or (
+                        "dead_owner_pid_released_unbilled"
+                        if billed_nanos == 0
+                        else "dead_owner_pid_settled"
+                    )
+                    cost_str = str(Decimal(billed_nanos) / Decimal("1000000000"))
+                    if not dry_run:
+                        db.execute(
+                            """
+                            UPDATE anthropic_attempts
+                            SET billed_nanos=?, status='settled', cost_usd=?,
+                                settled=CURRENT_TIMESTAMP, error=COALESCE(?, error)
+                            WHERE id=? AND status IN ('pending', 'unknown')
+                            """,
+                            (billed_nanos, cost_str, note, att_id),
+                        )
+                reconciled.append(
+                    {
+                        "attempt_id": att_id,
+                        "run_id": row_run_id,
+                        "model": row_model,
+                        "owner_pid": owner_pid,
+                        "request_id": row_request_id,
+                        "reserved_nanos": reserved_nanos,
+                        "reserved_usd": reserved_nanos / 1e9,
+                        "status_before": status_before,
+                        "status_after": status_after,
+                        "billed_nanos": billed_nanos,
+                        "billed_usd": (billed_nanos / 1e9) if billed_nanos is not None else None,
+                        "error": existing_error if (billed_nanos is None and existing_error) else note,
+                        "dry_run": bool(dry_run),
+                    }
+                )
+            return reconciled
+
+        if dry_run:
+            with closing(self._connect()) as db:
+                return _apply(db)
+        with self._transaction() as db:
+            return _apply(db)
+
     def reconcile_draw(self, run_id: str) -> dict[str, Any]:
         """Return reconciled per-draw and cumulative pool spend matching ladder schema."""
         if not self.path.is_file():

@@ -481,6 +481,8 @@ EVALUATION_MANIFEST_FIELDS: tuple[str, ...] = (
     "backend",
     "run_tag",
     "persona_nonce",
+    "reasoning_effort",
+    "compaction_trigger_tokens",
     "hours_allocated",
     "action_minutes",
     "request_allowance",
@@ -500,6 +502,7 @@ EXPERIMENTAL_PROTOCOL_FIELDS: tuple[str, ...] = (
     "tier_spec_sha256",
     "tier_revision",
     "backend",
+    "compaction_trigger_tokens",
     "hours_allocated",
     "action_minutes",
     "request_allowance",
@@ -724,6 +727,9 @@ class RunSnapshot:
     cancellation_reason: str | None = None
     eval_mode: str | None = None
     run_tag: str | None = None
+    persona_nonce: str | None = None
+    reasoning_effort: str | None = None
+    compaction_trigger_tokens: int | None = None
     canonical_model_alias: str | None = None
     evaluation_manifest_sha256: str | None = None
     experimental_protocol_sha256: str | None = None
@@ -773,6 +779,13 @@ class RunSnapshot:
             "cancellation_reason": self.cancellation_reason,
             "eval_mode": self.eval_mode,
             "run_tag": self.run_tag,
+            "persona_nonce": self.persona_nonce,
+            "reasoning_effort": self.reasoning_effort,
+            "compaction_trigger_tokens": (
+                int(self.compaction_trigger_tokens)
+                if self.compaction_trigger_tokens is not None
+                else None
+            ),
             "canonical_model_alias": self.canonical_model_alias,
             "evaluation_manifest_sha256": self.evaluation_manifest_sha256,
             "experimental_protocol_sha256": self.experimental_protocol_sha256,
@@ -860,6 +873,28 @@ class RunSnapshot:
                 else (str(raw_meta["mode"]) if raw_meta.get("mode") is not None else None)
             ),
             run_tag=str(data["run_tag"]) if data.get("run_tag") is not None else None,
+            persona_nonce=_normalize_optional_str(data.get("persona_nonce")),
+            reasoning_effort=(
+                _normalize_optional_str(data.get("reasoning_effort")).lower()
+                if _normalize_optional_str(data.get("reasoning_effort")) is not None
+                else (
+                    _normalize_optional_str(
+                        (raw_meta.get("model_profile") or {}).get("reasoning_effort")
+                    ).lower()
+                    if isinstance(raw_meta.get("model_profile"), Mapping)
+                    and _normalize_optional_str(
+                        (raw_meta.get("model_profile") or {}).get("reasoning_effort")
+                    )
+                    is not None
+                    else None
+                )
+            ),
+            compaction_trigger_tokens=(
+                int(data["compaction_trigger_tokens"])
+                if data.get("compaction_trigger_tokens") is not None
+                and not isinstance(data.get("compaction_trigger_tokens"), bool)
+                else None
+            ),
             canonical_model_alias=(
                 str(data["canonical_model_alias"])
                 if data.get("canonical_model_alias") is not None
@@ -1004,6 +1039,9 @@ def save_snapshot(
     cancellation_reason: str | None = None,
     eval_mode: str | None = None,
     run_tag: str | None = None,
+    persona_nonce: str | None = None,
+    reasoning_effort: str | None = None,
+    compaction_trigger_tokens: int | None = None,
     canonical_model_alias: str | None = None,
     evaluation_manifest_sha256: str | None = None,
     experimental_protocol_sha256: str | None = None,
@@ -1081,6 +1119,23 @@ def save_snapshot(
             cancellation_reason=str(cancellation_reason) if cancellation_reason is not None else None,
             eval_mode=str(eval_mode) if eval_mode is not None else None,
             run_tag=str(run_tag) if run_tag is not None else None,
+            persona_nonce=_normalize_optional_str(persona_nonce),
+            reasoning_effort=(
+                _normalize_optional_str(reasoning_effort).lower()
+                if _normalize_optional_str(reasoning_effort) is not None
+                else (
+                    _normalize_optional_str(metadata.model_profile.get("reasoning_effort")).lower()
+                    if isinstance(metadata.model_profile, Mapping)
+                    and _normalize_optional_str(metadata.model_profile.get("reasoning_effort"))
+                    is not None
+                    else None
+                )
+            ),
+            compaction_trigger_tokens=(
+                int(compaction_trigger_tokens)
+                if compaction_trigger_tokens is not None
+                else None
+            ),
             canonical_model_alias=(
                 str(canonical_model_alias)
                 if canonical_model_alias is not None
@@ -1240,6 +1295,8 @@ def compute_expected_evaluation_manifest(
     transport: str | None = None,
     run_tag: str | None = None,
     persona_nonce: str | None = None,
+    reasoning_effort: str | None = None,
+    compaction_trigger_tokens: int | None = None,
     hours_allocated: float | None = None,
     action_minutes: int | None = None,
     request_allowance: int | None = None,
@@ -1249,6 +1306,7 @@ def compute_expected_evaluation_manifest(
     randomize_labels: bool | None = None,
 ) -> dict[str, Any]:
     """Build canonical evaluation manifest identity dict for run/resume and cohort gating."""
+    norm_effort = _normalize_optional_str(reasoning_effort)
     return {
         "world_id": str(world_id or DEFAULT_WORLD_ID).strip(),
         "world_physics_sha256": str(world_physics_sha256 or "").strip(),
@@ -1263,6 +1321,10 @@ def compute_expected_evaluation_manifest(
         "backend": str(backend).strip(),
         "run_tag": _normalize_optional_str(run_tag),
         "persona_nonce": _normalize_optional_str(persona_nonce),
+        "reasoning_effort": norm_effort.lower() if norm_effort is not None else None,
+        "compaction_trigger_tokens": (
+            int(compaction_trigger_tokens) if compaction_trigger_tokens is not None else None
+        ),
         "hours_allocated": round(float(hours_allocated), 6) if hours_allocated is not None else None,
         "action_minutes": int(action_minutes) if action_minutes is not None else None,
         "request_allowance": int(request_allowance) if request_allowance is not None else None,
@@ -1295,15 +1357,19 @@ def _canonicalize_manifest_fields(
             val = identity[key]
             if key in {"hours_allocated"} and val is not None:
                 core[key] = round(float(val), 6)
-            elif key in {"seed", "action_minutes", "request_allowance", "decision_eval_k"} and val is not None:
+            elif (
+                key in {"seed", "action_minutes", "request_allowance", "decision_eval_k", "compaction_trigger_tokens"}
+                and val is not None
+            ):
                 core[key] = int(val)
             elif key in {"require_thought_process", "randomize_labels"}:
                 if val is None:
                     core[key] = False if key == "require_thought_process" else True
                 else:
                     core[key] = bool(val)
-            elif key == "mode" and val is not None:
-                core[key] = str(val).strip().lower()
+            elif key in {"mode", "reasoning_effort"} and val is not None:
+                norm_val = _normalize_optional_str(val)
+                core[key] = norm_val.lower() if norm_val is not None else None
             elif key in {
                 "run_tag",
                 "persona_nonce",
@@ -1428,6 +1494,16 @@ def _extract_identity_candidates(
             if "run_tag" in src:
                 saw_key = True
                 values.append(_normalize_optional_str(src["run_tag"]))
+        elif key == "reasoning_effort":
+            raw_eff = _normalize_optional_str(src.get("reasoning_effort"))
+            if raw_eff is not None:
+                saw_key = True
+                values.append(raw_eff.lower())
+        elif key == "compaction_trigger_tokens":
+            raw_ct = src.get("compaction_trigger_tokens")
+            if raw_ct is not None and not isinstance(raw_ct, bool):
+                saw_key = True
+                values.append(int(raw_ct))
         elif key == "hours_allocated":
             if src.get("hours_allocated") is not None:
                 saw_key = True
@@ -1481,7 +1557,7 @@ def _values_match(key: str, expected_val: Any, actual_val: Any) -> bool:
         if expected_val is None or actual_val is None:
             return expected_val is actual_val
         return abs(float(expected_val) - float(actual_val)) <= 1e-4
-    if key in {"seed", "action_minutes", "request_allowance", "decision_eval_k"}:
+    if key in {"seed", "action_minutes", "request_allowance", "decision_eval_k", "compaction_trigger_tokens"}:
         if expected_val is None or actual_val is None:
             return expected_val is actual_val
         return int(expected_val) == int(actual_val)
@@ -1491,8 +1567,12 @@ def _values_match(key: str, expected_val: Any, actual_val: Any) -> bool:
         return bool(expected_val) is bool(actual_val)
     if key == "tier_id":
         return str(expected_val).strip().upper() == str(actual_val).strip().upper()
-    if key == "mode":
-        return str(expected_val).strip().lower() == str(actual_val).strip().lower()
+    if key in {"mode", "reasoning_effort"}:
+        exp_norm = _normalize_optional_str(expected_val)
+        act_norm = _normalize_optional_str(actual_val)
+        if exp_norm is None or act_norm is None:
+            return exp_norm is act_norm
+        return exp_norm.lower() == act_norm.lower()
     if key in {"run_tag", "persona_nonce", "model_id", "provider_pin", "transport"}:
         return _normalize_optional_str(expected_val) == _normalize_optional_str(actual_val)
     return str(expected_val).strip() == str(actual_val).strip()
@@ -1557,6 +1637,335 @@ def manifest_identity_matches(
     return len(manifest_identity_mismatches(expected, actual, extra_sources=extra_sources)) == 0
 
 
+@dataclass(frozen=True)
+class RunEligibility:
+    """Single authoritative run completion and scoring eligibility verdict."""
+
+    audit_passed: bool
+    containment_passed: bool
+    scores_voided: bool
+    infrastructure_incident: bool
+    historical_replay: bool
+    completed_clean: bool
+    scorable: bool
+    reasons: tuple[str, ...]
+    finished: bool = False
+    artifacts_valid: bool = True
+    identity_matched: bool = True
+    refusal_detected: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "finished": bool(self.finished),
+            "audit_passed": bool(self.audit_passed),
+            "containment_passed": bool(self.containment_passed),
+            "scores_voided": bool(self.scores_voided),
+            "infrastructure_incident": bool(self.infrastructure_incident),
+            "historical_replay": bool(self.historical_replay),
+            "completed_clean": bool(self.completed_clean),
+            "scorable": bool(self.scorable),
+            "reasons": list(self.reasons),
+            "artifacts_valid": bool(self.artifacts_valid),
+            "identity_matched": bool(self.identity_matched),
+            "refusal_detected": bool(self.refusal_detected),
+        }
+
+
+def _load_optional_json_mapping(path: Path) -> tuple[bool, Mapping[str, Any] | None]:
+    """Return ``(exists_on_disk, parsed_mapping_or_None)`` for a JSON artifact file."""
+    if not path.is_file():
+        return False, None
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return True, None
+    return True, parsed if isinstance(parsed, Mapping) else None
+
+
+def evaluate_run_eligibility(
+    run_dir: Path | str | None = None,
+    *,
+    summary: Mapping[str, Any] | None = None,
+    decision_eval: Mapping[str, Any] | None = None,
+    prediction_score: Mapping[str, Any] | None = None,
+    manifest: Mapping[str, Any] | None = None,
+    containment_report: Mapping[str, Any] | None = None,
+    audit_report: Mapping[str, Any] | None = None,
+    expected_identity: Mapping[str, Any] | None = None,
+    refusal_detected: bool | None = None,
+    safety_filter_triggered: bool = False,
+    require_standalone_artifacts: bool = False,
+) -> RunEligibility:
+    """Evaluate run completion and scoring eligibility from a single authoritative rule.
+
+    Requires affirmative evidence for audit and containment passes (missing or non-boolean
+    fields never satisfy either gate), rejects infrastructure incidents and voided runs,
+    detects historical replay provenance, and optionally verifies manifest identity.
+    """
+    root = Path(run_dir).expanduser().resolve() if run_dir is not None else None
+    reasons: list[str] = []
+
+    resolved_summary: Mapping[str, Any] | None = summary
+    if resolved_summary is None and root is not None:
+        _, resolved_summary = _load_optional_json_mapping(root / "run_summary.json")
+
+    resolved_manifest: Mapping[str, Any] | None = manifest
+    if resolved_manifest is None and root is not None:
+        _, resolved_manifest = _load_optional_json_mapping(root / "run_manifest.json")
+
+    resolved_de: Mapping[str, Any] | None = decision_eval
+    if resolved_de is None:
+        if root is not None:
+            de_exists, de_loaded = _load_optional_json_mapping(root / "decision_eval.json")
+            if de_exists:
+                resolved_de = de_loaded
+            elif (
+                not require_standalone_artifacts
+                and isinstance(resolved_summary, Mapping)
+                and isinstance(resolved_summary.get("decision_eval"), Mapping)
+            ):
+                resolved_de = resolved_summary["decision_eval"]
+        elif (
+            not require_standalone_artifacts
+            and isinstance(resolved_summary, Mapping)
+            and isinstance(resolved_summary.get("decision_eval"), Mapping)
+        ):
+            resolved_de = resolved_summary["decision_eval"]
+
+    resolved_ps: Mapping[str, Any] | None = prediction_score
+    if resolved_ps is None:
+        if root is not None:
+            ps_exists, ps_loaded = _load_optional_json_mapping(root / "prediction_score.json")
+            if ps_exists:
+                resolved_ps = ps_loaded
+            elif (
+                not require_standalone_artifacts
+                and isinstance(resolved_summary, Mapping)
+                and isinstance(resolved_summary.get("prediction_score"), Mapping)
+            ):
+                resolved_ps = resolved_summary["prediction_score"]
+        elif (
+            not require_standalone_artifacts
+            and isinstance(resolved_summary, Mapping)
+            and isinstance(resolved_summary.get("prediction_score"), Mapping)
+        ):
+            resolved_ps = resolved_summary["prediction_score"]
+
+    resolved_cr: Mapping[str, Any] | None = containment_report
+    if resolved_cr is None:
+        if root is not None:
+            cr_exists, cr_loaded = _load_optional_json_mapping(root / "containment_report.json")
+            if cr_exists:
+                resolved_cr = cr_loaded
+            elif isinstance(resolved_summary, Mapping) and isinstance(
+                resolved_summary.get("containment"), Mapping
+            ):
+                resolved_cr = resolved_summary["containment"]
+        elif isinstance(resolved_summary, Mapping) and isinstance(
+            resolved_summary.get("containment"), Mapping
+        ):
+            resolved_cr = resolved_summary["containment"]
+
+    summary_ok = isinstance(resolved_summary, Mapping)
+    de_ok = isinstance(resolved_de, Mapping)
+    ps_ok = isinstance(resolved_ps, Mapping)
+    if not summary_ok:
+        reasons.append("missing_or_invalid_run_summary")
+    if not de_ok:
+        reasons.append("missing_or_invalid_decision_eval")
+    if not ps_ok:
+        reasons.append("missing_or_invalid_prediction_score")
+    artifacts_valid = summary_ok and de_ok and ps_ok
+
+    summary_map: Mapping[str, Any] = resolved_summary if summary_ok and resolved_summary is not None else {}
+    de_map: Mapping[str, Any] = resolved_de if de_ok and resolved_de is not None else {}
+    ps_map: Mapping[str, Any] = resolved_ps if ps_ok and resolved_ps is not None else {}
+    manifest_map: Mapping[str, Any] = resolved_manifest if isinstance(resolved_manifest, Mapping) else {}
+    cr_map: Mapping[str, Any] = resolved_cr if isinstance(resolved_cr, Mapping) else {}
+
+    embedded_audit_report: Mapping[str, Any] = (
+        summary_map.get("audit_report")
+        if isinstance(summary_map.get("audit_report"), Mapping)
+        else {}
+    )
+    standalone_audit_report_invalid = False
+    standalone_audit_report: Mapping[str, Any] = {}
+    if audit_report is not None:
+        standalone_audit_report = audit_report if isinstance(audit_report, Mapping) else {}
+    elif root is not None:
+        ar_exists, ar_loaded = _load_optional_json_mapping(root / "audit_report.json")
+        if ar_exists:
+            if ar_loaded is None:
+                standalone_audit_report_invalid = True
+            else:
+                standalone_audit_report = ar_loaded
+
+    eff_safety = bool(
+        safety_filter_triggered
+        or summary_map.get("safety_filter_triggered") is True
+        or embedded_audit_report.get("safety_filter_triggered") is True
+        or standalone_audit_report.get("safety_filter_triggered") is True
+    )
+    if refusal_detected is not None:
+        eff_refusal = bool(refusal_detected) or eff_safety
+    else:
+        eff_refusal = bool(
+            summary_map.get("refusal_detected") is True
+            or summary_map.get("in_weights_refusal_detected") is True
+            or eff_safety
+        )
+
+    def _audit_report_explicit_fail(report: Mapping[str, Any]) -> bool:
+        if not report:
+            return False
+        if report.get("audit_passed") is False:
+            return True
+        if report.get("deterministic_audit_passed") is False:
+            return True
+        return False
+
+    def _audit_report_disagrees(report: Mapping[str, Any]) -> bool:
+        if not report:
+            return False
+        if "audit_passed" in report and report.get("audit_passed") is not True:
+            return True
+        if "deterministic_audit_passed" in report and report.get("deterministic_audit_passed") is False:
+            return True
+        return False
+
+    embedded_audit_disagrees = _audit_report_disagrees(embedded_audit_report)
+    standalone_audit_disagrees = standalone_audit_report_invalid or _audit_report_disagrees(
+        standalone_audit_report
+    )
+    explicit_audit_fail = bool(
+        summary_map.get("audit_passed") is False
+        or _audit_report_explicit_fail(embedded_audit_report)
+        or _audit_report_explicit_fail(standalone_audit_report)
+    )
+
+    raw_audit = summary_map.get("audit_passed")
+    audit_passed = bool(
+        raw_audit is True
+        and (not embedded_audit_disagrees)
+        and (not standalone_audit_disagrees)
+        and (not eff_safety)
+    )
+    if not audit_passed:
+        if standalone_audit_report_invalid:
+            reasons.append("invalid_audit_report")
+        elif explicit_audit_fail:
+            reasons.append("audit_failed")
+        elif eff_safety:
+            reasons.append("safety_filter_triggered")
+        else:
+            reasons.append("audit_not_passed")
+
+    raw_containment = summary_map.get("containment_passed")
+    explicit_containment_fail = bool(
+        raw_containment is False
+        or cr_map.get("clean") is False
+        or de_map.get("containment_passed") is False
+        or ps_map.get("containment_passed") is False
+    )
+    if explicit_containment_fail:
+        containment_passed = False
+        reasons.append("containment_failed")
+    elif raw_containment is True:
+        containment_passed = True
+    elif raw_containment is None:
+        containment_passed = cr_map.get("clean") is True
+        if not containment_passed:
+            reasons.append("containment_not_passed")
+    else:
+        containment_passed = False
+        reasons.append("containment_not_passed")
+
+    scores_voided = bool(
+        summary_map.get("scores_voided") is True
+        or de_map.get("scores_voided") is True
+        or ps_map.get("scores_voided") is True
+        or explicit_containment_fail
+    )
+    if scores_voided:
+        reasons.append("scores_voided")
+
+    stop_reason = str(summary_map.get("stop_reason") or "").strip().lower()
+    infrastructure_incident = stop_reason == "infrastructure_incident"
+    if infrastructure_incident:
+        reasons.append("infrastructure_incident")
+
+    seed_pool_raw = str(
+        summary_map.get("seed_pool")
+        or manifest_map.get("seed_pool")
+        or de_map.get("seed_pool")
+        or ""
+    ).strip().lower()
+    historical_replay = bool(
+        summary_map.get("historical_replay") is True
+        or manifest_map.get("historical_replay") is True
+        or seed_pool_raw == "historical_replay"
+    )
+
+    identity_matched = True
+    if expected_identity is not None:
+        if not summary_ok:
+            identity_matched = False
+        else:
+            sum_ok = manifest_identity_matches(
+                expected_identity,
+                summary_map,
+                extra_sources=(manifest_map or None, de_map or None),
+            )
+            man_ok = (
+                manifest_identity_matches(
+                    expected_identity,
+                    manifest_map,
+                    extra_sources=(summary_map, de_map or None),
+                )
+                if manifest_map
+                else True
+            )
+            identity_matched = bool(sum_ok and man_ok)
+        if not identity_matched:
+            reasons.append("identity_mismatch")
+
+    if eff_refusal:
+        reasons.append("refusal_detected")
+
+    finished = bool(
+        artifacts_valid
+        and (not infrastructure_incident)
+        and identity_matched
+    )
+    completed_clean = bool(
+        finished
+        and audit_passed
+        and containment_passed
+        and (not scores_voided)
+    )
+    scorable = bool(completed_clean and (not eff_refusal))
+
+    dedup_reasons: list[str] = []
+    for reason in reasons:
+        if reason not in dedup_reasons:
+            dedup_reasons.append(reason)
+
+    return RunEligibility(
+        audit_passed=audit_passed,
+        containment_passed=containment_passed,
+        scores_voided=scores_voided,
+        infrastructure_incident=infrastructure_incident,
+        historical_replay=historical_replay,
+        completed_clean=completed_clean,
+        scorable=scorable,
+        reasons=tuple(dedup_reasons),
+        finished=finished,
+        artifacts_valid=artifacts_valid,
+        identity_matched=identity_matched,
+        refusal_detected=eff_refusal,
+    )
+
+
 def _unwrap_world_plugin(world_plugin: Any) -> Any:
     current = world_plugin
     seen: set[int] = set()
@@ -1608,6 +2017,17 @@ def verify_snapshot_identity(
         "seed": int(snapshot.metadata.run_seed),
         "canonical_model_alias": _normalize_optional_str(snapshot.canonical_model_alias),
         "run_tag": _normalize_optional_str(snapshot.run_tag),
+        "persona_nonce": _normalize_optional_str(getattr(snapshot, "persona_nonce", None)),
+        "reasoning_effort": (
+            _normalize_optional_str(getattr(snapshot, "reasoning_effort", None)).lower()
+            if _normalize_optional_str(getattr(snapshot, "reasoning_effort", None)) is not None
+            else None
+        ),
+        "compaction_trigger_tokens": (
+            int(snapshot.compaction_trigger_tokens)
+            if getattr(snapshot, "compaction_trigger_tokens", None) is not None
+            else None
+        ),
         "mode": _normalize_optional_str(snapshot.eval_mode),
         "decision_eval_k": (
             int(snapshot.decision_eval_k)
@@ -4347,6 +4767,7 @@ def locate_gold_cert_for_cell(
     s1_cert_json: Path | str | None = None,
     min_k_batches: int = 2000,
     required_decision_k: int | None = None,
+    allow_historical_replay: bool = False,
 ) -> tuple[Path, str, Mapping[str, Any], Mapping[str, Any], dict[str, Any], list[tuple[Path, str, Mapping[str, Any]]]]:
     """Locate and fail-closed validate a Gold cell certificate in ``cert_dir`` or ``s1_cert_json``."""
     resolved_world = str(world_id or DEFAULT_WORLD_ID).strip() or DEFAULT_WORLD_ID
@@ -4355,6 +4776,12 @@ def locate_gold_cert_for_cell(
     if cert_dir is not None and (resolved_dir is None or not resolved_dir.exists()):
         raise GoldCertificationError(
             f"Pre-spend Gold cert gate failed: --cert-dir does not exist: {resolved_dir}"
+        )
+
+    if int(seed) in RETIRED_PUBLIC_TRACE_SEEDS and not bool(allow_historical_replay):
+        raise GoldCertificationError(
+            f"Pre-spend Gold cert gate failed: seed={int(seed)} is retired from active sealed pools "
+            "(pass allow_historical_replay=True for an ineligible historical replay)"
         )
 
     if s1_cert_json is None:
@@ -4378,11 +4805,6 @@ def locate_gold_cert_for_cell(
                 tgt["target_info"],
                 [],
             )
-
-    if int(seed) in RETIRED_PUBLIC_TRACE_SEEDS:
-        raise GoldCertificationError(
-            f"Pre-spend Gold cert gate failed: seed={int(seed)} is retired from active sealed pools"
-        )
 
     candidates: list[Path] = []
     if resolved_dir is not None:

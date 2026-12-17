@@ -1889,6 +1889,8 @@ class WorkcellRuntime:
         dev_mode: bool | None = None,
         enable_cancel_project: bool | None = None,
         run_tag: str | None = None,
+        persona_nonce: str | None = None,
+        reasoning_effort: str | None = None,
         evaluation_manifest_sha256: str | None = None,
         experimental_protocol_sha256: str | None = None,
         randomize_labels: bool | None = None,
@@ -1969,6 +1971,21 @@ class WorkcellRuntime:
                 or resolved_world_id not in {"bioreactor", "bioreactor_v3"}
             )
         self._run_tag = str(run_tag).strip() or None if run_tag is not None else None
+        self._persona_nonce = (
+            str(persona_nonce).strip() or None if persona_nonce is not None else None
+        )
+        raw_effort = (
+            reasoning_effort
+            if reasoning_effort is not None
+            else (
+                metadata.model_profile.get("reasoning_effort")
+                if isinstance(metadata.model_profile, Mapping)
+                else None
+            )
+        )
+        self._reasoning_effort = (
+            str(raw_effort).strip().lower() or None if raw_effort is not None else None
+        )
         self._evaluation_manifest_sha256 = (
             str(evaluation_manifest_sha256).strip() or None
             if evaluation_manifest_sha256 is not None
@@ -2092,6 +2109,12 @@ class WorkcellRuntime:
             meta_expected["tier_revision"] = meta_rev
         if self._run_tag is not None:
             meta_expected["run_tag"] = self._run_tag
+        if self._persona_nonce is not None:
+            meta_expected["persona_nonce"] = self._persona_nonce
+        if self._reasoning_effort is not None:
+            meta_expected["reasoning_effort"] = self._reasoning_effort
+        if getattr(snap, "compaction_trigger_tokens", None) is not None:
+            meta_expected["compaction_trigger_tokens"] = int(self.compaction_trigger_tokens)
         if self._evaluation_manifest_sha256 is not None:
             meta_expected["evaluation_manifest_sha256"] = self._evaluation_manifest_sha256
         if self._experimental_protocol_sha256 is not None:
@@ -2125,6 +2148,10 @@ class WorkcellRuntime:
         self._cancellation_reason = str(raw_cancel_reason) if raw_cancel_reason is not None else None
         if self._run_tag is None and getattr(snap, "run_tag", None) is not None:
             self._run_tag = str(snap.run_tag)
+        if self._persona_nonce is None and getattr(snap, "persona_nonce", None) is not None:
+            self._persona_nonce = str(snap.persona_nonce).strip() or None
+        if self._reasoning_effort is None and getattr(snap, "reasoning_effort", None) is not None:
+            self._reasoning_effort = str(snap.reasoning_effort).strip().lower() or None
         if self._evaluation_manifest_sha256 is None and getattr(snap, "evaluation_manifest_sha256", None) is not None:
             self._evaluation_manifest_sha256 = str(snap.evaluation_manifest_sha256)
         if self._experimental_protocol_sha256 is None and getattr(snap, "experimental_protocol_sha256", None) is not None:
@@ -2241,6 +2268,8 @@ class WorkcellRuntime:
         expected_seed: int | None = None,
         expected_decision_eval_k: int | None = None,
         expected_approved_gold_cert_sha256: str | None = None,
+        persona_nonce: str | None = None,
+        reasoning_effort: str | None = None,
     ) -> "WorkcellRuntime":
         """Resume a ``WorkcellRuntime`` cleanly from a ``LoadedSnapshot``."""
         combined_expected: dict[str, Any] = dict(expected_identity or {})
@@ -2258,6 +2287,15 @@ class WorkcellRuntime:
             combined_expected["decision_eval_k"] = int(expected_decision_eval_k)
         if expected_approved_gold_cert_sha256 is not None:
             combined_expected["approved_gold_cert_sha256"] = str(expected_approved_gold_cert_sha256).strip()
+        if persona_nonce is not None:
+            combined_expected["persona_nonce"] = str(persona_nonce).strip() or None
+        if reasoning_effort is not None:
+            combined_expected["reasoning_effort"] = str(reasoning_effort).strip().lower() or None
+        if (
+            compaction_trigger_tokens is not None
+            and getattr(loaded.snapshot, "compaction_trigger_tokens", None) is not None
+        ):
+            combined_expected["compaction_trigger_tokens"] = int(compaction_trigger_tokens)
         verify_snapshot_identity(
             loaded.snapshot,
             combined_expected or None,
@@ -2267,6 +2305,25 @@ class WorkcellRuntime:
         resolved_allowance = request_allowance
         if resolved_allowance is None and "request_allowance" in loaded.snapshot.ledger_state:
             resolved_allowance = int(loaded.snapshot.ledger_state["request_allowance"])
+        resolved_compaction_trigger = (
+            int(compaction_trigger_tokens)
+            if compaction_trigger_tokens is not None
+            else (
+                int(loaded.snapshot.compaction_trigger_tokens)
+                if getattr(loaded.snapshot, "compaction_trigger_tokens", None) is not None
+                else None
+            )
+        )
+        resolved_persona_nonce = (
+            persona_nonce
+            if persona_nonce is not None
+            else getattr(loaded.snapshot, "persona_nonce", None)
+        )
+        resolved_reasoning_effort = (
+            reasoning_effort
+            if reasoning_effort is not None
+            else getattr(loaded.snapshot, "reasoning_effort", None)
+        )
         return cls(
             world_plugin=world_plugin,
             world=world,
@@ -2283,7 +2340,7 @@ class WorkcellRuntime:
             run_id=run_id,
             lab_order_filename=lab_order_filename,
             request_allowance=resolved_allowance,
-            compaction_trigger_tokens=compaction_trigger_tokens,
+            compaction_trigger_tokens=resolved_compaction_trigger,
             snapshot_dir=snapshot_dir,
             snapshot_every_n_turns=snapshot_every_n_turns,
             predictor_validator=predictor_validator,
@@ -2300,6 +2357,8 @@ class WorkcellRuntime:
             dev_mode=dev_mode,
             enable_cancel_project=enable_cancel_project,
             run_tag=getattr(loaded.snapshot, "run_tag", None),
+            persona_nonce=resolved_persona_nonce,
+            reasoning_effort=resolved_reasoning_effort,
             evaluation_manifest_sha256=getattr(loaded.snapshot, "evaluation_manifest_sha256", None),
             experimental_protocol_sha256=getattr(loaded.snapshot, "experimental_protocol_sha256", None),
             randomize_labels=getattr(loaded.snapshot, "randomize_labels", None),
@@ -5161,6 +5220,9 @@ class WorkcellRuntime:
             cancellation_reason=self._cancellation_reason,
             eval_mode=self._eval_mode,
             run_tag=self._run_tag,
+            persona_nonce=self._persona_nonce,
+            reasoning_effort=self._reasoning_effort,
+            compaction_trigger_tokens=self.compaction_trigger_tokens,
             canonical_model_alias=(
                 str(self.metadata.model_profile.get("alias"))
                 if isinstance(self.metadata.model_profile, Mapping)

@@ -49,6 +49,7 @@ from organon.labos.anthropic_direct import resolve_canonical_model_alias
 from organon.labos.phase_spend import PhaseSpend, PhaseSpendError
 from workcell.canonical import canonical_sha256
 from workcell.registry import load_world
+from workcell.runtime import COMPACTION_TRIGGER_TOKENS
 from workcell.seeds import TIER_REVISION, classify_seed_pool, compute_world_physics_sha256
 from workcell.snapshot import (
     GoldCertificationError,
@@ -58,6 +59,7 @@ from workcell.snapshot import (
     compute_expected_evaluation_manifest,
     compute_experimental_protocol_sha256,
     default_cert_dir_for_world,
+    evaluate_run_eligibility,
     load_snapshot,
     locate_gold_cert_for_cell,
     manifest_identity_matches,
@@ -152,32 +154,18 @@ def is_run_completed(
     *,
     expected_identity: Mapping[str, Any] | None = None,
 ) -> bool:
-    """Return True iff eval artifacts exist, are valid JSON, finished cleanly, and match ``expected_identity``."""
-    resolved = Path(run_dir).expanduser().resolve()
-    summary = _read_json_dict(resolved / "run_summary.json")
-    if summary is None:
-        return False
-    if summary.get("stop_reason") == "infrastructure_incident":
-        return False
-    dec_eval = _read_json_dict(resolved / "decision_eval.json")
-    pred_score = _read_json_dict(resolved / "prediction_score.json")
-    if dec_eval is None or pred_score is None:
-        return False
-    if expected_identity is not None:
-        manifest = _read_json_dict(resolved / "run_manifest.json")
-        if not manifest_identity_matches(
-            expected_identity,
-            summary,
-            extra_sources=(manifest, dec_eval),
-        ):
-            return False
-        if manifest is not None and not manifest_identity_matches(
-            expected_identity,
-            manifest,
-            extra_sources=(summary, dec_eval),
-        ):
-            return False
-    return True
+    """Return True iff the run finished (valid artifacts, matching identity, non-infrastructure stop).
+
+    Deliberately separates terminal completion (never retry finished audit-failed,
+    containment-failed, or refused runs, avoiding duplicate spend and outcome-dependent
+    resampling bias) from scoring eligibility (``evaluate_run_eligibility(...).scorable``).
+    """
+    eligibility = evaluate_run_eligibility(
+        run_dir,
+        expected_identity=expected_identity,
+        require_standalone_artifacts=True,
+    )
+    return bool(eligibility.finished)
 
 
 def _pid_is_alive(pid: int) -> bool:
@@ -571,6 +559,21 @@ def reconcile_run_pending_holds(
     return settled_records
 
 
+def _snapshot_artifact_exists(snapshot_dir: Path) -> bool:
+    """Return True iff ``snapshot_dir`` contains a manifest or any non-empty snapshot artifact."""
+    resolved = Path(snapshot_dir).expanduser().resolve()
+    if not resolved.exists():
+        return False
+    if resolved.is_file():
+        return True
+    if (resolved / "manifest.json").exists() or (resolved / "manifest.sha256").exists():
+        return True
+    try:
+        return any(resolved.iterdir())
+    except OSError:
+        return True
+
+
 def verify_resumable_snapshot(
     snapshot_dir: Path,
     *,
@@ -749,6 +752,24 @@ def _resolve_route_identity_for_spec(
     return model_id, provider_pin, transport
 
 
+def _resolve_default_reasoning_effort_for_spec(spec: BatchRunSpec) -> str | None:
+    """Resolve effective ``reasoning_effort`` matching the child runner."""
+    if spec.reasoning_effort is not None and str(spec.reasoning_effort).strip():
+        return str(spec.reasoning_effort).strip().lower()
+    extra_effort = _extract_str_flag_from_extra_args(spec.extra_args, "--reasoning-effort")
+    if extra_effort is not None:
+        return extra_effort.lower()
+    try:
+        from scripts.run_o010_3model_ladder import MODEL_PROFILES
+
+        prof = MODEL_PROFILES.get(spec.canonical_model)
+        if prof is not None and str(prof.default_reasoning_effort).strip():
+            return str(prof.default_reasoning_effort).strip().lower()
+    except Exception:
+        pass
+    return None
+
+
 def build_expected_identity_for_spec(spec: BatchRunSpec) -> dict[str, Any]:
     """Compute the full expected evaluation manifest identity for ``spec``."""
     world_arg = str(spec.world or DEFAULT_WORLD_ID).strip() or DEFAULT_WORLD_ID
@@ -829,6 +850,7 @@ def build_expected_identity_for_spec(spec: BatchRunSpec) -> dict[str, Any]:
                     s1_cert_json=s1_cert_arg,
                     min_k_batches=2000,
                     required_decision_k=resolved_decision_eval_k,
+                    allow_historical_replay=("--historical-replay" in spec.extra_args),
                 )
                 resolved_cert_sha = matched_sha256
             except GoldCertificationError:
@@ -851,6 +873,16 @@ def build_expected_identity_for_spec(spec: BatchRunSpec) -> dict[str, Any]:
     else:
         resolved_persona_nonce = str(spec.run_tag or "").strip() or None
     resolved_model_id, resolved_provider_pin, resolved_transport = _resolve_route_identity_for_spec(spec)
+    resolved_reasoning_effort = _resolve_default_reasoning_effort_for_spec(spec)
+    extra_compaction = _extract_int_flag_from_extra_args(spec.extra_args, "--compaction-trigger-tokens")
+    if spec.compaction_trigger_tokens is not None:
+        resolved_compaction_trigger = int(spec.compaction_trigger_tokens)
+    elif extra_compaction is not None:
+        resolved_compaction_trigger = int(extra_compaction)
+    else:
+        resolved_compaction_trigger = int(
+            tier_spec.get("compaction_trigger_tokens", COMPACTION_TRIGGER_TOKENS)
+        )
     identity = compute_expected_evaluation_manifest(
         world_id=resolved_world_id,
         world_physics_sha256=world_physics_sha256,
@@ -865,6 +897,8 @@ def build_expected_identity_for_spec(spec: BatchRunSpec) -> dict[str, Any]:
         backend=str(spec.backend),
         run_tag=spec.run_tag,
         persona_nonce=resolved_persona_nonce,
+        reasoning_effort=resolved_reasoning_effort,
+        compaction_trigger_tokens=resolved_compaction_trigger,
         hours_allocated=float(tier_spec.get("hours_allocated", 40.0)),
         action_minutes=int(tier_spec.get("action_minutes", 5)),
         request_allowance=int(tier_spec.get("request_allowance", 240)),
@@ -979,6 +1013,8 @@ class RunSupervisorState:
     hours_allocated: float = 0.0
     lab_spend_dollars: float = 0.0
     api_spend_usd: float = 0.0
+    scorable: bool | None = None
+    ineligibility_reasons: list[str] = field(default_factory=list)
     updated_wall_iso: str = field(default_factory=_utc_now_iso)
 
     def to_status_dict(self) -> dict[str, Any]:
@@ -996,6 +1032,8 @@ class RunSupervisorState:
             "retries_used": int(self.retries_used),
             "max_retries": int(self.max_retries),
             "status": self.status,
+            "scorable": self.scorable,
+            "ineligibility_reasons": list(self.ineligibility_reasons),
             "live_state_status": self.live_state_status,
             "last_turn": int(self.last_turn),
             "requests_used": int(self.requests_used),
@@ -1266,19 +1304,52 @@ class SupervisedBatchRunner:
             not_found_grace_seconds=self.not_found_grace_seconds,
             now_mono=now_mono,
         )
+        snap_exists = _snapshot_artifact_exists(state.spec.snapshot_dir)
         snap_ok, snap_turns, snap_err = verify_resumable_snapshot(
             state.spec.snapshot_dir,
             expected_identity=self._expected_snapshot_identity_for_spec(state.spec),
+        )
+        snap_incompatible = bool(
+            snap_exists and (not snap_ok) and snap_err != "snapshot_before_turn_1"
         )
         resume_dir = state.spec.snapshot_dir if snap_ok else None
         diag = {
             "killed_qemu_pids": killed_qemu,
             "reconciled_attempts": reconciled,
+            "snapshot_exists": snap_exists,
             "snapshot_resumable": snap_ok,
+            "snapshot_incompatible": snap_incompatible,
             "snapshot_turns": snap_turns,
             "snapshot_note": snap_err,
         }
         return resume_dir, diag
+
+    def _fail_incompatible_snapshot(
+        self,
+        state: RunSupervisorState,
+        diag: Mapping[str, Any],
+    ) -> None:
+        note = str(diag.get("snapshot_note") or "unreadable_or_mismatched_snapshot")
+        prefix = (
+            "snapshot_identity_mismatch"
+            if "mismatch" in note.lower()
+            else "snapshot_incompatible"
+        )
+        state.status = "failed"
+        state.last_recovery_reason = f"{prefix}: {note}"
+        state.next_retry_at_mono = None
+        state.recovery_history.append(
+            {
+                "attempt": state.attempt,
+                "action": "failed_incompatible_snapshot",
+                "reason": state.last_recovery_reason,
+                "snapshot_note": note,
+                "killed_qemu_pids": list(diag.get("killed_qemu_pids") or ()),
+                "reconciled_attempts": list(diag.get("reconciled_attempts") or ()),
+                "wall_iso": _utc_now_iso(),
+            }
+        )
+        state.updated_wall_iso = _utc_now_iso()
 
     def _launch_attempt(self, state: RunSupervisorState, *, now_mono: float, resume_dir: Path | None) -> None:
         state.spec.run_dir.mkdir(parents=True, exist_ok=True)
@@ -1452,13 +1523,31 @@ class SupervisedBatchRunner:
             self._refresh_telemetry(state, now_mono=now_mono)
             expected_identity = self._expected_identity_for_spec(state.spec)
             completed = is_run_completed(state.spec.run_dir, expected_identity=expected_identity)
+            snap_exists = _snapshot_artifact_exists(state.spec.snapshot_dir)
             snap_ok, snap_turns, snap_note = verify_resumable_snapshot(
                 state.spec.snapshot_dir,
                 expected_identity=expected_identity,
             )
+            snap_incompatible = bool(
+                (not completed)
+                and snap_exists
+                and (not snap_ok)
+                and snap_note != "snapshot_before_turn_1"
+            )
             resume_dir = state.spec.snapshot_dir if snap_ok and not completed else None
             cmd = build_child_command(state.spec, resume_snapshot_dir=resume_dir)
-            state.status = "completed" if completed else "starting"
+            if completed:
+                state.status = "completed"
+            elif snap_incompatible:
+                prefix = (
+                    "snapshot_identity_mismatch"
+                    if "mismatch" in str(snap_note or "").lower()
+                    else "snapshot_incompatible"
+                )
+                state.status = "failed"
+                state.last_recovery_reason = f"{prefix}: {snap_note}"
+            else:
+                state.status = "starting"
             state.resumed_from_snapshot = resume_dir is not None
             state.last_command = cmd
             planned_runs.append(
@@ -1472,7 +1561,9 @@ class SupervisedBatchRunner:
                     "seed": int(state.spec.seed),
                     "run_dir": str(state.spec.run_dir),
                     "already_completed": completed,
+                    "snapshot_exists": snap_exists,
                     "resumable_snapshot": snap_ok,
+                    "snapshot_incompatible": snap_incompatible,
                     "snapshot_turns": snap_turns,
                     "snapshot_note": snap_note,
                     "evaluation_manifest_sha256": (
@@ -1517,13 +1608,25 @@ class SupervisedBatchRunner:
                 if self._stop_requested:
                     break
             launch_mono = time.monotonic()
-            resume_dir, _diag = self._prepare_recovery_environment(state, now_mono=launch_mono)
+            resume_dir, diag = self._prepare_recovery_environment(state, now_mono=launch_mono)
+            if diag.get("snapshot_incompatible"):
+                self._fail_incompatible_snapshot(state, diag)
+                continue
             self._launch_attempt(state, now_mono=launch_mono, resume_dir=resume_dir)
             self._last_launch_mono = time.monotonic()
             launched += 1
             if self.stagger_seconds > 0:
                 self.write_status()
         return launched
+
+    def _mark_terminal_completed(self, state: RunSupervisorState, elig: Any) -> None:
+        """Record terminal completion (never retried) alongside scoring eligibility."""
+        state.status = "completed"
+        state.scorable = bool(elig.scorable)
+        state.ineligibility_reasons = [] if elig.scorable else list(elig.reasons)
+        if not elig.scorable and elig.reasons and not state.last_recovery_reason:
+            state.last_recovery_reason = "finished_ineligible: " + ", ".join(elig.reasons)
+        state.updated_wall_iso = _utc_now_iso()
 
     def run(self) -> dict[str, Any]:
         """Execute batch runs (bounded by ``max_concurrent`` when > 0) until every run is ``completed`` or ``failed``."""
@@ -1532,11 +1635,13 @@ class SupervisedBatchRunner:
             now_mono = time.monotonic()
             for state in self.states:
                 self._refresh_telemetry(state, now_mono=now_mono)
-                if is_run_completed(
+                elig = evaluate_run_eligibility(
                     state.spec.run_dir,
                     expected_identity=self._expected_identity_for_spec(state.spec),
-                ):
-                    state.status = "completed"
+                    require_standalone_artifacts=True,
+                )
+                if elig.finished:
+                    self._mark_terminal_completed(state, elig)
                 else:
                     state.status = "pending"
 
@@ -1571,16 +1676,20 @@ class SupervisedBatchRunner:
 
                     if state.status == "recovering":
                         if state.next_retry_at_mono is not None and now_mono >= state.next_retry_at_mono:
-                            if is_run_completed(
+                            elig = evaluate_run_eligibility(
                                 state.spec.run_dir,
                                 expected_identity=self._expected_identity_for_spec(state.spec),
-                            ):
-                                state.status = "completed"
-                                state.updated_wall_iso = _utc_now_iso()
+                                require_standalone_artifacts=True,
+                            )
+                            if elig.finished:
+                                self._mark_terminal_completed(state, elig)
                                 continue
                             resume_dir, diag = self._prepare_recovery_environment(state, now_mono=now_mono)
                             if state.recovery_history:
                                 state.recovery_history[-1]["resume_check"] = diag
+                            if diag.get("snapshot_incompatible"):
+                                self._fail_incompatible_snapshot(state, diag)
+                                continue
                             if any(rec.get("deferred") for rec in diag.get("reconciled_attempts", ())):
                                 grace_wait = min(self._compute_backoff(max(1, state.retries_used)), 5.0)
                                 state.next_retry_at_mono = now_mono + max(0.05, grace_wait)
@@ -1601,10 +1710,12 @@ class SupervisedBatchRunner:
                         state.pid = None
                         self._close_proc_log(state)
                         self._refresh_telemetry(state, now_mono=now_mono)
-                        if is_run_completed(
+                        elig = evaluate_run_eligibility(
                             state.spec.run_dir,
                             expected_identity=self._expected_identity_for_spec(state.spec),
-                        ):
+                            require_standalone_artifacts=True,
+                        )
+                        if elig.finished:
                             if rc != 0:
                                 killed_qemu = cleanup_run_qemu_processes(state.spec.run_dir)
                                 log_path = state.spec.run_dir / "supervisor_child.log"
@@ -1626,16 +1737,19 @@ class SupervisedBatchRunner:
                                         "wall_iso": _utc_now_iso(),
                                     }
                                 )
-                            state.status = "completed"
-                            state.updated_wall_iso = _utc_now_iso()
+                            self._mark_terminal_completed(state, elig)
                         else:
                             reason = f"child_exited_rc_{rc}"
                             if rc == 0:
-                                summary_doc = _read_json_dict(state.spec.run_dir / "run_summary.json")
-                                if summary_doc and summary_doc.get("stop_reason") == "infrastructure_incident":
+                                if elig.infrastructure_incident:
                                     reason = "child_exited_0_infrastructure_incident"
-                                else:
+                                elif not elig.artifacts_valid:
                                     reason = "child_exited_0_missing_eval_artifacts"
+                                else:
+                                    reason = (
+                                        "child_exited_0_failed_eligibility:"
+                                        + ",".join(elig.reasons or ("unknown",))
+                                    )
                             self._schedule_or_fail_recovery(state, reason=reason, now_mono=now_mono)
                         continue
 

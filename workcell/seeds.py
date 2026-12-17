@@ -63,10 +63,13 @@ def enforce_seed_pool_policy(
     *,
     mode: str = "benchmark",
     allow_dev_seed: bool = False,
+    allow_historical_replay: bool = False,
 ) -> str:
-    """Enforce benchmark/dev seed pool separation and return the resolved pool label.
+    """Enforce benchmark/dev/retired seed pool separation and return the resolved pool label.
 
-    In ``mode="benchmark"``, development seeds are rejected with ``ValueError`` unless
+    In ``mode="benchmark"``, retired public-trace seeds are rejected with ``ValueError``
+    unless ``allow_historical_replay=True`` (returning ``"historical_replay"``, never
+    ``"sealed_leaderboard"``), and development seeds are rejected unless
     ``allow_dev_seed=True`` (returning ``"dev_unscored"``).
     In ``mode="dev"``, sealed leaderboard seeds are always rejected with ``ValueError``
     so development work never contaminates leaderboard seeds.
@@ -78,6 +81,14 @@ def enforce_seed_pool_policy(
 
     pool = classify_seed_pool(s)
     if normalized_mode == "benchmark":
+        if s in RETIRED_PUBLIC_TRACE_SEEDS:
+            if allow_historical_replay:
+                return "historical_replay"
+            raise ValueError(
+                f"seed {s} belongs to RETIRED_PUBLIC_TRACE_SEEDS (disclosed via public traces) "
+                "and cannot be used in active benchmark runs "
+                "(pass allow_historical_replay=True for an ineligible historical replay)"
+            )
         if pool == "dev":
             if allow_dev_seed:
                 return "dev_unscored"
@@ -174,7 +185,9 @@ def assign_difficulty_stratum(
 
 
 __all__ = [
+    "ACTIVE_SEALED_LEADERBOARD_SEEDS",
     "DEV_SEEDS",
+    "RETIRED_PUBLIC_TRACE_SEEDS",
     "SEALED_LEADERBOARD_SEEDS",
     "TIER_REVISION",
     "VAL_SEEDS",
@@ -182,4 +195,5 @@ __all__ = [
     "classify_seed_pool",
     "compute_world_physics_sha256",
     "enforce_seed_pool_policy",
+    "is_retired_public_trace_seed",
 ]

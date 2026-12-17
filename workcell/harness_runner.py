@@ -38,7 +38,12 @@ from .lab_service import LabHTTPServer, LabService
 from .ledger import ProjectLedger
 from .persona import PersonaRandomizedPlugin, generate_persona
 from .registry import list_registered_worlds, load_world
-from .runtime import DefaultPredictorValidator, WorkcellRuntime, run_scripted_lifecycle
+from .runtime import (
+    COMPACTION_TRIGGER_TOKENS,
+    DefaultPredictorValidator,
+    WorkcellRuntime,
+    run_scripted_lifecycle,
+)
 from .scoring import (
     compute_prediction_tail_diagnostics,
     compute_world_marginal_null_quantiles,
@@ -184,6 +189,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-root", default="", help="Directory for run outputs")
     parser.add_argument("--provider-pin", default=None, help="Pinned upstream provider route")
     parser.add_argument("--allow-dev-seed", action="store_true")
+    parser.add_argument(
+        "--historical-replay",
+        action="store_true",
+        default=False,
+        help="Explicit opt-in for ineligible historical replay of retired public-trace seeds",
+    )
+    parser.add_argument(
+        "--compaction-trigger-tokens",
+        type=int,
+        default=None,
+        help="Optional context compaction trigger threshold in prompt tokens",
+    )
     parser.add_argument("--vm-base-image", default="", help="Path to QEMU VM qcow2 base image")
     parser.add_argument("--vm-kernel", default="", help="Path to QEMU VM kernel image")
     parser.add_argument(
@@ -231,11 +248,15 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
     plugin = load_world(world_id)
     tier_id = str(args.tier).strip()
     seed = int(args.seed)
+    historical_replay = bool(getattr(args, "historical_replay", False))
     seed_pool = enforce_seed_pool_policy(
         seed,
         mode=str(args.mode),
         allow_dev_seed=bool(args.allow_dev_seed),
+        allow_historical_replay=historical_replay,
     )
+    if historical_replay:
+        seed_pool = "historical_replay"
 
     world = plugin.generate_world(seed, tier_id)
     spec = plugin.tier_spec(tier_id)
@@ -289,6 +310,19 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
     hours_allocated = float(spec_map.get("hours_allocated", 12.0))
     budget_dollars = float(spec_map.get("budget_dollars", 50_000.0))
     request_allowance = int(spec_map.get("request_allowance", 200))
+    raw_compaction_trigger = getattr(args, "compaction_trigger_tokens", None)
+    if raw_compaction_trigger is not None and int(raw_compaction_trigger) <= 0:
+        raise ValueError(f"--compaction-trigger-tokens must be positive, got {raw_compaction_trigger}")
+    compaction_trigger_tokens = (
+        int(raw_compaction_trigger)
+        if raw_compaction_trigger is not None
+        else int(spec_map.get("compaction_trigger_tokens", COMPACTION_TRIGGER_TOKENS))
+    )
+    resolved_reasoning_effort = (
+        str(args.reasoning_effort).strip().lower()
+        if getattr(args, "reasoning_effort", None) is not None and str(args.reasoning_effort).strip()
+        else None
+    )
     compute_core_hours = float(spec_map.get("compute_core_hours_allocated", spec_map.get("compute_core_hours", 2.0)))
     resolved_tier_revision = str(spec_map.get("tier_revision") or TIER_REVISION)
     eval_mode = str(args.mode).strip().lower()
@@ -413,11 +447,16 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
                     harness_dir=harness_dir,
                     run_id=run_id,
                     request_allowance=request_allowance,
+                    compaction_trigger_tokens=compaction_trigger_tokens,
                     predictor_validator=DefaultPredictorValidator(dev_mode=(eval_mode == "dev")),
                     snapshot_dir=snap_dir,
                     extra_request_params=extra_params or None,
                     fingerprint=fingerprint,
                     eval_mode=eval_mode,
+                    run_tag=str(args.run_tag).strip() or None,
+                    persona_nonce=effective_persona_nonce or None,
+                    reasoning_effort=resolved_reasoning_effort,
+                    randomize_labels=bool(persona_identity is not None),
                 )
                 run_result = runtime.run()
         finally:
@@ -629,10 +668,12 @@ def run_harness_campaign(args: argparse.Namespace) -> dict[str, Any]:
         "tier": tier_id,
         "seed": seed,
         "seed_pool": seed_pool,
+        "historical_replay": bool(historical_replay or seed_pool == "historical_replay"),
         "model": model_id,
         "alias": safe_model,
         "provider_pin": args.provider_pin or "",
-        "reasoning_effort": str(args.reasoning_effort),
+        "reasoning_effort": resolved_reasoning_effort or str(args.reasoning_effort),
+        "compaction_trigger_tokens": compaction_trigger_tokens,
         "workstation_backend": str(args.backend),
         "eval_mode": eval_mode,
         "randomize_labels": bool(persona_identity is not None),

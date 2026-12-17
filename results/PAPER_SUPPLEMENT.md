@@ -157,7 +157,9 @@ Average loss covers only the runs that lost money.
 
 On the Level 3 scenario that each model ran twice, the spend-adjusted scores changed sign for DeepSeek V4.1 Flash (20.3 and −22.5) and Qwen4-35B-A3B (22.1 and −22.7). Hydrogen lost money both times (−18.3 and −12.4). The other four models made money both times.
 
-Zero failures in *n* independent scenarios supports a 99.9% success rate at 95% confidence only when 0.999^*n* ≤ 0.05, which needs *n* ≥ 2,995.
+Zero failures in *n* independent scenarios supports a 99.9% success rate at 95% confidence only when 0.999^*n* ≤ 0.05, which needs *n* ≥ 2,995. Even across eight independent Level 3 scenarios, eight successes give a one-sided 95% lower success bound of 68.8%.
+
+**Scenario sensitivity of average economics.** Across all eight Level 3 scenarios (averaging the duplicated seed before comparison), Gemini 4 Hydrogen's mean net commercial value led DeepSeek V4.1 Flash by +$26,645. That advantage is driven by two scenarios: dropping scenario `7004` reverses the difference to −$25,131, and dropping scenario `7027` reverses it to −$2,323. Averages on eight scenarios remain sensitive to individual draws.
 
 ## 12. Later Bioreactor Level 3 runs
 
@@ -168,8 +170,8 @@ These runs came after the main study and are not ranked.
 | DeepSeek V4.1 Flash (1214) | 8 | 9.8 | 3.8 | 19.8 | 15.2% | 5 of 8 | −$43k | $0.48 |
 | Claude Haiku 5.5, direct API | 4 | 45.0 | 38.0 | −5.7 | 3.2% | 4 of 4 | — | $1.03 |
 
-- **DeepSeek V4.1 Flash (1214)** ran once on each of the eight main-study scenarios. It beat the earlier version on five of eight for Forecast and three of eight for Production.
-- **Claude Haiku 5.5** was assigned eight scenarios. Four stopped when our API credit ran out and are not scored. On the four it finished, the main-study averages were:
+- **DeepSeek V4.1 Flash (1214)** ran once on each of the eight main-study scenarios, routed through Crusoe rather than DeepInfra. Across the eight paired scenarios (averaging the duplicated original seed), exact paired bootstrap 95% confidence intervals span zero on every metric: Production +2.70 [−8.68, +17.55], Forecast +9.09 [−15.37, +32.74], and Net production +1.57 [−9.48, +16.08]. It beat the earlier version on five of eight scenarios for Forecast and three of eight for Production.
+- **Claude Haiku 5.5** was assigned eight scenarios. Four stopped when we hit our local API spending limit (archived unscored) and are not scored. On the four it finished, the main-study averages were:
 
 | Model | Production | Net production | Forecast |
 | --- | ---: | ---: | ---: |
@@ -179,6 +181,7 @@ These runs came after the main study and are not ranked.
 | Claude Sonnet 5.5 | 39.2 | 29.6 | 14.6 |
 
 - **GPT-6.3 Astra** declined the task in its first reply in both attempts, before placing a lab order.
+- **Retired scenario sensitivity.** Because scenario `7001` was exposed via the six public traces and retired from future sealed leaderboards, excluding `7001` from these supplemental replays shifts Claude Haiku 5.5 Production from 45.0 to 38.3 and DeepSeek V4.1 Flash (1214) Forecast from 19.8 to 28.8.
 
 ## 13. Pilot outside biology
 
@@ -199,6 +202,17 @@ The [per-run file](pilot_2026_12_16_runs.csv) lists all 63 pilot runs from Decem
 | Lowest reference forecast on one scenario | 93.1 | 88.7 |
 
 **How risk enters the score.** Each production score blends average profit with the average of the worst tenth of outcomes (conditional value at risk, CVaR). The worst tenth carries 75% of the weight for semiconductors and 80% for batteries. The battery task has only six operating conditions, so its worst tenth is simply the worst of the six. "Average-only" is the production score without this adjustment.
+
+**Sensitivity to the risk weight.** The drop from 20 to 6 profitable runs depends on the chosen downside risk preference rather than establishing how often a real factory would lose money. Re-weighting the saved expected and downside commercial values for all 63 runs without rerunning any simulation gives:
+
+| Downside risk weight | Profitable runs (of 63) | Semiconductor (of 31) | Battery (of 32) |
+| --- | ---: | ---: | ---: |
+| 0% (average-only) | 20 | 11 | 9 |
+| 25% | 14 | 6 | 8 |
+| 50% | 8 | 3 | 5 |
+| Published (75% semi / 80% battery) | 6 | 2 | 4 |
+
+Restricting to a balanced 36-run subset (the six models run on all three common scenarios in both worlds, first repetition) shows the same direction: 12 of 36 profitable on average, falling to 4 of 36 after the published risk weights. Note also that the six surviving runs come from five model–scenario cells (both profitable Semiconductor runs are Opus on scenario A).
 
 **Semiconductor Interconnect.** No run reached the −100 floor.
 
@@ -225,17 +239,25 @@ The [per-run file](pilot_2026_12_16_runs.csv) lists all 63 pilot runs from Decem
 | DeepSeek V4.1 Flash (1214) | 3 (3) | −100.0 | −116.3 | −84.7 | −100.0 | −14.2 | 82.9% | 0/3 | 0/3 |
 | DeepSeek V4.1 Flash | 3 (3) | −100.0 | −124.8 | −100.0 | −100.0 | −6.9 | 100.0% | 0/3 | 0/3 |
 
-**A stronger shortcut.** After the pilot we wrote an automated search that uses no simulator equations and none of the diagnostic tests. It spent $50,560 of the $82,000 lab budget on each scenario. The simple strategies in our original checks all scored below the limit of 25.
+**A stronger shortcut.** After the pilot we wrote an automated search that uses no simulator equations and zero diagnostic tests (strictly enforced: 8 coin-cell trays and 20 2 Ah pouches, spending $47,240 of the $82,000 lab budget on each scenario, with 0 diagnostic orders). An earlier version that also included 3 thermocouple calibrations and 2 three-electrode pouch diagnostics ($50,560) gave nearly identical scores (63.1, −35.3, −100.0, −100.0). The simple strategies in our original checks all scored below the limit of 25.
 
-| Battery scenario | Shortcut, production | GPT-6.3 Astra | Claude Fable 5.2 |
+| Battery scenario | Zero-diagnostic shortcut, production | GPT-6.3 Astra | Claude Fable 5.2 |
 | --- | ---: | ---: | ---: |
-| A | 63.1 | 77.4 | 49.7 |
-| B | −35.3 | 80.0 | Not run |
+| A | 65.1 | 77.4 | 49.7 |
+| B | −39.1 | 80.0 | Not run |
 | C | −100.0 | 47.7 | Not run |
 | D | −100.0 | Not run | Not run |
 
-The shortcut averaged −24.1 on scenarios A to C and −43.8 on all four. We have not run it on the semiconductor task.
+The strictly zero-diagnostic shortcut averaged −24.6 on scenarios A to C and −43.5 on all four (and −24.0 / −43.0 with the five diagnostic orders included). We have not run it on the semiconductor task.
 
-**Swapped recipes.** Astra's recipe for scenario A scored −132.6 on scenario B before the floor, and its recipe for B scored −131.9 on A.
+**Swapped recipes (scenario sensitivity).** Replaying GPT-6.3 Astra's submitted recipes across scenarios A, B and C on the identical 2,000 production seeds shows strong scenario sensitivity on A and B: A→B scored −132.6 (100% lot rejection), B→A scored −131.9 (100% rejection), A→C scored −130.4 (93.4% rejection), B→C scored −95.9 (37.5% rejection), C→A scored −142.5 (100% rejection), and C→B scored +37.3 (2.1% rejection). Swapping tests scenario sensitivity rather than establishing the cognitive mechanism behind the recipes.
 
-**Stopped runs.** Seven more pilot runs were interrupted when our API credit ran out and are not scored: five from Claude Fable 5.2, one from Claude Opus 5.5 and one from Claude Haiku 5.5. The Haiku battery run resumed and submitted a recipe, but it failed our audit because of the interruption. That recipe reached the −100 floor, as all seven of its scored battery runs did.
+**Complete pilot attempt inventory and protocol notes.** All pilot executions on December 16, 2026 are accounted for below:
+
+| Category | Runs | Details |
+| --- | ---: | --- |
+| Scored, audit-passed runs | 63 | 31 Semiconductor + 32 Battery (`pilot_2026_12_16_runs.csv`); 63/63 passed containment and harness audit |
+| Local API spending-limit stops (unscored) | 7 | 5 Claude Fable 5.2, 1 Claude Opus 5.5, 1 Claude Haiku 5.5 (5 infrastructure cap stops, 1 Haiku run that resumed and submitted at −100 but failed harness audit from the interruption, and 1 Fable Semiconductor run terminated before summary; one $5.59 reservation remains held in `unknown` status because we have not confirmed whether the provider billed it) |
+| Provider rate-limit archives (unscored) | 6 | 6 DeepSeek V4.1 Flash (1214) runs (3 Semiconductor, 3 Battery; 3 supervisor attempts each) hit persistent Crusoe HTTP 429 limits before we repinned 1214 to DeepInfra to match the earlier DeepSeek provider |
+
+*Exploratory deviation note:* This 63-run pilot expanded beyond our earlier internal validation plan (which called for repeated DeepSeek runs before testing frontier models) directly into a multi-model exploratory probe (single repeats for DeepSeek, repinning 1214 to DeepInfra, which changed its run tag and work-order manifest hash relative to the earlier DeepSeek batch). Accordingly, all 63 runs are reported strictly as exploratory pilot results and not as a preregistered ranking.
