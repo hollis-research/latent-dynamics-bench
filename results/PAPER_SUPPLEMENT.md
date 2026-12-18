@@ -2,7 +2,7 @@
 
 [DOI 10.5281/zenodo.25347819](https://doi.org/10.5281/zenodo.25347819)
 
-This file holds the details behind the [preprint](../paper/ldb_v1_preprint.pdf) that are too fine-grained for the paper. Sections 1 to 11 cover the 112 runs of December 10, 2026, and Sections 12 and 13 cover later runs. DeepSeek released two versions of V4.1 Flash, on September 10 and December 14, 2026, and we label them 0910 and 1214. The data files call the older one `DeepSeek V4.1 Flash`. In the data files, the Production score is `D_recipe`, the Forecast score is `P`, and Levels 1–3 are `L1`–`L3`.
+This file holds the details behind the [preprint](../paper/ldb_v1_preprint.pdf) that are too fine-grained for the paper. Sections 1 to 11 cover the 112 runs of December 10, 2026, and Sections 12 and 13 cover later runs through December 18, 2026. DeepSeek released two versions of V4.1 Flash, on September 10 and December 14, 2026, and we label them 0910 and 1214. The data files call the older one `DeepSeek V4.1 Flash`. In the data files, the Production score is `D_recipe`, the Forecast score is `P`, and Levels 1–3 are `L1`–`L3`.
 
 Other records:
 
@@ -172,8 +172,11 @@ These runs came after the main study and are not ranked.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | DeepSeek V4.1 Flash (1214) | 8 | 9.8 | 3.8 | 19.8 | 15.2% | 5 of 8 | −$43k | $0.48 |
 | Claude Haiku 5.5, direct API | 4 | 45.0 | 38.0 | −5.7 | 3.2% | 4 of 4 | — | $1.03 |
+| Mistral 5 Nano | 7 | 18.4 | 12.3 | −9.5 | 19.2% | 6 of 7 | −$90k | $0.09 |
+| Mistral 5 Flash | 7 | 2.8 | −4.2 | 3.4 | 45.7% | 3 of 7 | −$116k | $0.16 |
 
 - **DeepSeek V4.1 Flash (1214)** ran once on each of the eight main-study scenarios, routed through Crusoe rather than DeepInfra. Across the eight paired scenarios (averaging the duplicated original seed), exact paired bootstrap 95% confidence intervals span zero on every metric: Production +2.70 [−8.68, +17.55], Forecast +9.09 [−15.37, +32.74], and Net production +1.57 [−9.48, +16.08]. It beat the earlier version on five of eight scenarios for Forecast and three of eight for Production.
+- **Mistral 5 Nano and Mistral 5 Flash** (`mistralai/mistral-5-nano` and `mistralai/mistral-5-flash`, routed via OpenRouter `mistral/zdr`, December 18, 2026) ran once each on all seven active sealed Level 3 scenarios (`7004`, `7007`, `7009`, `7014`, `7016`, `7027`, `7030`), omitting retired public-trace scenario `7001`. Neither model triggered any safety refusals (0 of 14 runs). Across those seven matched scenarios, Mistral 5 Nano beat Mistral 5 Flash by +16.4 on Net production (exact two-sided sign-flip permutation p = 0.047, 95% bootstrap CI [+3.8, +31.2]) and +15.6 on Production (p = 0.063, [+3.1, +30.1]), and beat Qwen4-35B by +17.2 on Production (p = 0.031, [+9.3, +24.7]). Differences between Mistral 5 Nano and DeepSeek V4.1 Flash (0910) (+10.9 Production, p = 0.39) or Gemini 4 Hydrogen\* (+0.5 Production, p = 0.98) remain uncertain, as does Flash's Forecast lead over Nano (+12.9, p = 0.25). On those same seven active scenarios, the main-study averages were: GPT-6.2 Astra 60.6 / 48.5 / 62.9, GPT-6.1 Terra 55.0 / 44.0 / 32.7, GPT-6.2 Sol 44.4 / 32.3 / 50.4, Claude Sonnet 5.5 34.2 / 24.6 / 12.9, Gemini 4 Hydrogen\* 17.9 / 10.0 / −13.3, DeepSeek V4.1 Flash (0910) 7.5 / 2.7 / 11.8, and Qwen4-35B-A3B 1.2 / −3.2 / −13.0 (Production / Net / Forecast).
 - **Claude Haiku 5.5** was assigned eight scenarios. Four stopped when we hit our local API spending limit (archived unscored) and are not scored. On the four it finished, the main-study averages were:
 
 | Model | Production | Net production | Forecast |
@@ -188,7 +191,7 @@ These runs came after the main study and are not ranked.
 
 ## 13. Pilot outside biology
 
-The [per-run file](pilot_2026_12_16_runs.csv) lists all 61 reported pilot runs from December 16, 2026 (covering models that completed at least three scenarios per task). Its last column, `api_cost_usd`, is the API cost we recorded for each run. Scenarios are labeled A to D. The tables weight scenarios equally.
+The [per-run file](pilot_2026_12_18_runs.csv) lists all 88 reported pilot runs through December 18, 2026 (the 61 runs from [December 16](pilot_2026_12_16_runs.csv) plus 27 follow-up runs on December 18 for Gemini Helium, Gemini 4 Hydrogen, Gemini 4 Neon on batteries, and Mistral 5 Flash and Nano; covering models that completed at least three scenarios per task). Its last column, `api_cost_usd`, is the API cost we recorded for each run. Scenarios are labeled A to D. The tables weight scenarios equally.
 
 **Tasks and checks.** The reference solver knows the general form of the equations.
 
@@ -206,16 +209,16 @@ The [per-run file](pilot_2026_12_16_runs.csv) lists all 61 reported pilot runs f
 
 **How risk enters the score.** Each production score blends average profit with the average of the worst tenth of outcomes (conditional value at risk, CVaR). The worst tenth carries 75% of the weight for semiconductors and 80% for batteries. The battery task has only six operating conditions, so its worst tenth is simply the worst of the six. "Average-only" is the production score without this adjustment.
 
-**Sensitivity to the risk weight.** The drop from 19 to 5 profitable runs depends on the chosen downside risk preference rather than establishing how often a real factory would lose money. Re-weighting the saved expected and downside commercial values for all 61 reported runs without rerunning any simulation gives:
+**Sensitivity to the risk weight.** The drop from 24 to 7 profitable runs depends on the chosen downside risk preference rather than establishing how often a real factory would lose money. Re-weighting the saved expected and downside commercial values for all 88 reported runs without rerunning any simulation gives:
 
-| Downside risk weight | Profitable runs (of 61) | Semiconductor (of 30) | Battery (of 31) |
+| Downside risk weight | Profitable runs (of 88) | Semiconductor (of 42) | Battery (of 46) |
 | --- | ---: | ---: | ---: |
-| 0% (average-only) | 19 | 11 | 8 |
-| 25% | 13 | 6 | 7 |
-| 50% | 7 | 3 | 4 |
-| Published (75% semi / 80% battery) | 5 | 2 | 3 |
+| 0% (average-only) | 24 | 12 | 12 |
+| 25% | 16 | 7 | 9 |
+| 50% | 10 | 4 | 6 |
+| Published (75% semi / 80% battery) | 7 | 3 | 4 |
 
-Restricting to a balanced 36-run subset (the six models run on all three common scenarios in both worlds, first repetition) shows the same direction: 12 of 36 profitable on average, falling to 4 of 36 after the published risk weights. Note also that the five surviving runs span four model–scenario cells (both profitable Semiconductor runs are Opus on scenario A, and all three Battery runs are Astra on scenarios A–C).
+Restricting to a balanced 66-run subset (all 11 models run on the three common scenarios A–C in both worlds, first repetition) shows the same direction: 17 of 66 profitable on average, falling to 6 of 66 after the published risk weights. The seven surviving runs span six model–scenario cells: Claude Opus 5.5 on Semiconductor scenario A (both repetitions), Gemini Helium on Semiconductor scenario C, GPT-6.3 Astra on Battery scenarios A–C, and Gemini 4 Neon on Battery scenario C.
 
 The [results page](https://hollisresearch.org/research/) shows the average-only scores for the semiconductor task, before and after lab costs. The score after lab costs also subtracts what the model spent on its own experiments. The last column of each table is the average API cost of a run.
 
@@ -225,45 +228,59 @@ The [results page](https://hollisresearch.org/research/) shows the average-only 
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Claude Opus 5.5 | 3 (6) | −20.1 | 27.1 | 17.2 | −30.0 | 36.8 | 17.7% | 4/6 | 2/6 | $4.52 |
 | GPT-6.3 Astra | 3 (3) | −29.6 | 45.2 | 33.3 | −41.5 | 56.6 | 18.0% | 3/3 | 0/3 | $6.47 |
+| Gemini Helium | 3 (3) | −38.5 | 3.7 | −6.3 | −48.4 | −17.4 | 33.1% | 1/3 | 1/3 | $2.04 |
 | Claude Sonnet 5.5 | 3 (6) | −50.2 | 1.8 | −7.4 | −59.4 | 17.5 | 34.0% | 3/6 | 0/6 | $2.22 |
 | Claude Haiku 5.5 | 3 (6) | −59.2 | −10.4 | −17.1 | −65.9 | 4.4 | 40.6% | 1/6 | 0/6 | $1.08 |
 | Gemini 4 Neon | 3 (3) | −65.3 | −33.2 | −42.1 | −74.2 | 38.6 | 57.4% | 0/3 | 0/3 | $5.50 |
 | DeepSeek V4.1 Flash (1214) | 3 (3) | −65.8 | −40.8 | −48.0 | −73.0 | −4.6 | 62.6% | 0/3 | 0/3 | $0.15 |
+| Gemini 4 Hydrogen | 3 (3) | −66.1 | −37.2 | −45.1 | −74.1 | 21.5 | 48.2% | 0/3 | 0/3 | $2.23 |
 | DeepSeek V4.1 Flash (0910) | 3 (3) | −69.0 | −47.1 | −53.7 | −75.7 | −9.0 | 79.1% | 0/3 | 0/3 | $0.25 |
+| Mistral 5 Flash | 3 (3) | −69.2 | −49.8 | −58.5 | −77.9 | 20.1 | 59.5% | 0/3 | 0/3 | $0.17 |
+| Mistral 5 Nano | 3 (3) | −73.5 | −68.2 | −76.9 | −82.2 | 5.4 | 81.3% | 0/3 | 0/3 | $0.09 |
 
-**Solid-State Battery.** The floor applied to 22 of 31 runs. "Production, no floor" shows the averages without it.
+Gemini Helium's scenario C run earned positive risk-adjusted profit (+12.4 Production, +2.5 Net, +63.1 Average-only, 2.6% lot rejection), making it the second model after Claude Opus 5.5 to make money on a chip scenario after risk. On that same scenario, its forecasting script hit an agent `NameError` during validation and was never submitted, which by rule scored −100; on the two scenarios where Helium submitted a forecaster, it averaged +24.0. With only three matched scenarios, exact two-sided sign-flip permutation cannot reach p < 0.05 (minimum possible p = 0.25), and Helium's chip lead over Hydrogen (+27.7 Production, 95% bootstrap CI [−9.7, +80.0]) and Neon (+26.8, [−1.3, +72.1]) is driven by scenario C.
+
+**Solid-State Battery.** The floor applied to 29 of 46 runs. "Production, no floor" shows the averages without it.
 
 | Model | Scenarios (runs) | Production | Production, no floor | Average-only | Average-only after lab costs | Net production | Forecast | Rejected | Made money on average | Made money after risk | API cost per run |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | GPT-6.3 Astra | 3 (3) | 68.3 | 68.3 | 91.3 | 80.0 | 56.3 | 55.7 | 1.3% | 3/3 | 3/3 | $9.46 |
+| Gemini 4 Neon | 3 (3) | −16.8 | −16.8 | 53.2 | 41.2 | −28.8 | 21.2 | 10.9% | 3/3 | 1/3 | $8.41 |
+| Gemini Helium | 3 (3) | −66.7 | −75.3 | −26.9 | −35.0 | −66.7 | −33.1 | 67.8% | 0/3 | 0/3 | $3.46 |
 | Claude Sonnet 5.5 | 4 (8) | −78.2 | −83.8 | −12.6 | −24.1 | −82.9 | −1.3 | 42.8% | 3/8 | 0/8 | $3.32 |
 | Claude Opus 5.5 | 4 (7) | −79.7 | −91.1 | −48.8 | −56.0 | −82.5 | 16.4 | 61.4% | 2/7 | 0/7 | $6.85 |
+| Mistral 5 Nano | 3 (3) | −92.0 | −106.8 | −52.8 | −60.2 | −95.5 | −19.3 | 67.9% | 1/3 | 0/3 | $0.12 |
+| Gemini 4 Hydrogen | 3 (3) | −94.2 | −99.3 | −16.9 | −28.0 | −99.0 | −15.3 | 39.4% | 0/3 | 0/3 | $3.08 |
+| Mistral 5 Flash | 3 (3) | −99.1 | −111.0 | −73.0 | −77.5 | −100.0 | −8.5 | 79.1% | 0/3 | 0/3 | $0.22 |
 | Claude Haiku 5.5 | 4 (7) | −100.0 | −111.3 | −65.3 | −72.2 | −100.0 | −38.2 | 71.3% | 0/7 | 0/7 | $1.07 |
 | DeepSeek V4.1 Flash (1214) | 3 (3) | −100.0 | −116.3 | −84.7 | −90.9 | −100.0 | −14.2 | 82.9% | 0/3 | 0/3 | $0.29 |
 | DeepSeek V4.1 Flash (0910) | 3 (3) | −100.0 | −124.8 | −100.0 | −100.0 | −100.0 | −6.9 | 100.0% | 0/3 | 0/3 | $0.34 |
+
+Gemini 4 Neon made money on average on all three battery scenarios (+27.0, +62.7 and +69.9 Average-only) and became the second model after GPT-6.3 Astra to make money after risk on a battery scenario (scenario C: +25.1 Production, +13.4 Net, 2.5% rejection; scenario B reached +8.4 Production before lab costs and −3.4 Net). Across the three matched battery scenarios, Neon outscored Hydrogen on Average-only by +70.0 points (95% bootstrap CI [+69.0, +71.3], winning 3 of 3) and Helium by +80.1 ([+33.8, +136.5]), while trailing GPT-6.3 Astra by −38.1 ([−63.1, −13.9]). Gemini Helium's battery scenario C run exhausted simulated hours before calling either submission tool, so by rule its unsubmitted recipe scored 0.0 (raising its 3-scenario mean relative to submitted runs) and its missing forecaster scored −100; on the two scenarios where Helium submitted, both recipes hit the −100 floor (Average-only −40.3) and its forecast averaged +0.3.
 
 The per-run file limits scores to the range −100 to 100, except in the two `_unclipped` columns. GPT-6.3 Astra's average-only score on battery scenario B was 102.3 before that limit, and its score after lab costs uses the unlimited value.
 
 **A stronger shortcut.** After the pilot we wrote an automated search that uses no simulator equations and zero diagnostic tests (strictly enforced: 8 coin-cell trays and 20 2 Ah pouches, spending $47,240 of the $82,000 lab budget on each scenario, with 0 diagnostic orders). An earlier version that also included 3 thermocouple calibrations and 2 three-electrode pouch diagnostics ($50,560) gave nearly identical scores (63.1, −35.3, −100.0, −100.0). The simple strategies in our original checks all scored below the limit of 25.
 
-| Battery scenario | Zero-diagnostic shortcut, production | GPT-6.3 Astra |
-| --- | ---: | ---: |
-| A | 65.1 | 77.4 |
-| B | −39.1 | 80.0 |
-| C | −100.0 | 47.7 |
-| D | −100.0 | Not run |
+| Battery scenario | Zero-diagnostic shortcut, production | GPT-6.3 Astra | Gemini 4 Neon |
+| --- | ---: | ---: | ---: |
+| A | 65.1 | 77.4 | −84.0 |
+| B | −39.1 | 80.0 | 8.4 |
+| C | −100.0 | 47.7 | 25.1 |
+| D | −100.0 | Not run | Not run |
 
 The strictly zero-diagnostic shortcut averaged −24.6 on scenarios A to C and −43.5 on all four (and −24.0 / −43.0 with the five diagnostic orders included). We have not run it on the semiconductor task.
 
 **Swapped recipes (scenario sensitivity).** Replaying GPT-6.3 Astra's submitted recipes across scenarios A, B and C on the identical 2,000 production seeds shows strong scenario sensitivity on A and B: A→B scored −132.6 (100% lot rejection), B→A scored −131.9 (100% rejection), A→C scored −130.4 (93.4% rejection), B→C scored −95.9 (37.5% rejection), C→A scored −142.5 (100% rejection), and C→B scored +37.3 (2.1% rejection). Swapping tests scenario sensitivity rather than establishing the cognitive mechanism behind the recipes.
 
-**Complete pilot attempt inventory and protocol notes.** All pilot executions on December 16, 2026 are accounted for below:
+**Complete pilot attempt inventory and protocol notes.** All pilot executions on December 16 and December 18, 2026 are accounted for below:
 
 | Category | Runs | Details |
 | --- | ---: | --- |
-| Reported, audit-passed runs (≥3 scenarios/model) | 61 | 30 Semiconductor + 31 Battery (`pilot_2026_12_16_runs.csv`); 61/61 passed containment and harness audit |
-| Single-scenario internal test runs (excluded) | 2 | Claude Fable 5.2 completed only one scenario per task before hitting our local spending limit; we do not report models with fewer than three completed scenarios per task |
-| Local API spending-limit stops (unscored) | 7 | 5 Claude Fable 5.2, 1 Claude Opus 5.5 and 1 Claude Haiku 5.5. Five stopped at our limit. The Haiku run resumed and submitted a recipe that scored −100, but the interruption made it fail our audit. One Fable semiconductor run ended before it wrote a summary |
-| Provider rate-limit archives (unscored) | 6 | 6 DeepSeek V4.1 Flash (1214) runs (3 Semiconductor, 3 Battery; 3 supervisor attempts each) hit persistent Crusoe HTTP 429 limits before we repinned 1214 to DeepInfra to match the earlier DeepSeek provider |
+| Reported, audit-passed runs (≥3 scenarios/model) | 88 | 42 Semiconductor + 46 Battery (`pilot_2026_12_18_runs.csv`: 61 from Dec 16 + 27 from Dec 18); 88/88 passed containment and harness audit |
+| Single-scenario internal test runs (excluded, Dec 16) | 2 | Claude Fable 5.2 completed only one scenario per task before hitting our local spending limit; we do not report models with fewer than three completed scenarios per task |
+| Local API spending-limit stops (unscored, Dec 16) | 7 | 5 Claude Fable 5.2, 1 Claude Opus 5.5 and 1 Claude Haiku 5.5. Five stopped at our limit. The Haiku run resumed and submitted a recipe that scored −100, but the interruption made it fail our audit. One Fable semiconductor run ended before it wrote a summary |
+| Provider rate-limit archives (unscored, Dec 16) | 6 | 6 DeepSeek V4.1 Flash (1214) runs (3 Semiconductor, 3 Battery; 3 supervisor attempts each) hit persistent Crusoe HTTP 429 limits before we repinned 1214 to DeepInfra to match the earlier DeepSeek provider |
+| Direct Gemini free-tier quota aborts (unscored, Dec 18) | 2 | 2 initial Gemini Helium semiconductor attempts on Google AI Studio's free-tier direct endpoint (`helium-direct`) hit the 20-request/day quota and were archived unscored (along with 6 unstarted empty stub folders) before routing Helium through OpenRouter (`google-ai-studio/flex`) |
 
-*Exploratory deviation note:* This 61-run reported pilot expanded beyond our earlier internal validation plan (which called for repeated DeepSeek runs before testing frontier models) directly into a multi-model exploratory probe (single repeats for DeepSeek, repinning 1214 to DeepInfra, which changed its run tag and work-order manifest hash relative to the earlier DeepSeek batch). Accordingly, all 61 reported runs are disclosed strictly as exploratory pilot results and not as a preregistered ranking.
+*December 18 follow-up protocol notes:* All 27 December 18 chip and battery runs (plus the 14 Bioreactor Mistral 5 runs in Section 12) used the identical frozen simulator physics, tier limits, gold reference certificates and scoring equations as December 16 (zero physics or scoring changes). Three harness fixes landed during the December 18 wave (see [rerun log](RERUN_DISCLOSURE.md#7-follow-up-evaluation-wave-december-18-2026--41-completed-runs)): an OpenRouter compaction-route 404 fix for Gemini Helium, moving post-run forecast scoring inside the active microVM before teardown (two early semiconductor runs — Mistral 5 Flash B and Gemini 4 Hydrogen A — were re-scored inside the VM using their identical submitted code), and tightening a 3-character containment matcher after a false-positive match (`rk4`) inside a base85-encoded model artifact in a truncated tool-output spill on Mistral 5 Flash battery scenario A. One host macOS reboot interrupted mid-wave runs, which resumed cleanly from verified run snapshots. Including the previously active 128,000-token compaction limit in the protocol manifest hash changed the manifest digest between December 16 and December 18 without changing runtime behavior. All 88 reported pilot runs remain exploratory pilot results and not a preregistered ranking.
