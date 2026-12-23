@@ -191,7 +191,7 @@ These runs came after the main study and are not ranked.
 
 ## 13. Pilot outside biology
 
-The [per-run file](pilot_2026_12_18_runs.csv) lists all 88 reported pilot runs through December 18, 2026 (the 61 runs from [December 16](pilot_2026_12_16_runs.csv) plus 27 follow-up runs on December 18 for Gemini Helium, Gemini 4 Hydrogen, Gemini 4 Neon on batteries, and Mistral 5 Flash and Nano; covering models that completed at least three scenarios per task). Its last column, `api_cost_usd`, is the API cost we recorded for each run. Scenarios are labeled A to D. The tables weight scenarios equally.
+The [per-run file](pilot_2026_12_23_runs.csv) lists all 112 reported pilot runs through December 23, 2026 (the 61 runs from [December 16](pilot_2026_12_16_runs.csv), plus 27 follow-up runs on [December 18](pilot_2026_12_18_runs.csv) for Gemini Helium, Gemini 4 Hydrogen, Gemini 4 Neon on batteries, and Mistral 5 Flash and Nano, plus 24 follow-up runs on December 23 for Claude Opus 5.6 and Claude Sonnet 5.6; covering models that completed at least three scenarios per task). Its last column, `api_cost_usd`, is the API cost we recorded for each run. Scenarios are labeled A to D. The tables weight scenarios equally.
 
 **Tasks and checks.** The reference solver knows the general form of the equations.
 
@@ -209,16 +209,16 @@ The [per-run file](pilot_2026_12_18_runs.csv) lists all 88 reported pilot runs t
 
 **How risk enters the score.** Each production score blends average profit with the average of the worst tenth of outcomes (conditional value at risk, CVaR). The worst tenth carries 75% of the weight for semiconductors and 80% for batteries. The battery task has only six operating conditions, so its worst tenth is simply the worst of the six. "Average-only" is the production score without this adjustment.
 
-**Sensitivity to the risk weight.** The drop from 24 to 7 profitable runs depends on the chosen downside risk preference rather than establishing how often a real factory would lose money. Re-weighting the saved expected and downside commercial values for all 88 reported runs without rerunning any simulation gives:
+**Sensitivity to the risk weight.** The drop from 38 to 14 profitable runs depends on the chosen downside risk preference rather than establishing how often a real factory would lose money. Re-weighting the saved expected and downside commercial values for all 112 reported runs without rerunning any simulation gives:
 
-| Downside risk weight | Profitable runs (of 88) | Semiconductor (of 42) | Battery (of 46) |
+| Downside risk weight | Profitable runs (of 112) | Semiconductor (of 54) | Battery (of 58) |
 | --- | ---: | ---: | ---: |
-| 0% (average-only) | 24 | 12 | 12 |
-| 25% | 16 | 7 | 9 |
-| 50% | 10 | 4 | 6 |
-| Published (75% semi / 80% battery) | 7 | 3 | 4 |
+| 0% (average-only) | 38 | 17 | 21 |
+| 25% | 28 | 11 | 17 |
+| 50% | 19 | 5 | 14 |
+| Published (75% semi / 80% battery) | 14 | 4 | 10 |
 
-Restricting to a balanced 66-run subset (all 11 models run on the three common scenarios A–C in both worlds, first repetition) shows the same direction: 17 of 66 profitable on average, falling to 6 of 66 after the published risk weights. The seven surviving runs span six model–scenario cells: Claude Opus 5.5 on Semiconductor scenario A (both repetitions), Gemini Helium on Semiconductor scenario C, GPT-6.3 Astra on Battery scenarios A–C, and Gemini 4 Neon on Battery scenario C.
+The 14 surviving runs span Claude Opus 5.5 on Semiconductor scenario A (both repetitions), Claude Sonnet 5.6 on Semiconductor scenario B (rep 2), Gemini Helium on Semiconductor scenario C, GPT-6.3 Astra on Battery scenarios A–C, Claude Opus 5.6 on Battery scenarios A (both), B (rep 2), and C (both), Claude Sonnet 5.6 on Battery scenario A (rep 2), and Gemini 4 Neon on Battery scenario C.
 
 The [results page](https://hollisresearch.org/research/) shows the average-only scores for the semiconductor task, before and after lab costs. The score after lab costs also subtracts what the model spent on its own experiments. The last column of each table is the average API cost of a run.
 
@@ -229,6 +229,8 @@ The [results page](https://hollisresearch.org/research/) shows the average-only 
 | Claude Opus 5.5 | 3 (6) | −20.1 | 27.1 | 17.2 | −30.0 | 36.8 | 17.7% | 4/6 | 2/6 | $4.52 |
 | GPT-6.3 Astra | 3 (3) | −29.6 | 45.2 | 33.3 | −41.5 | 56.6 | 18.0% | 3/3 | 0/3 | $6.47 |
 | Gemini Helium | 3 (3) | −38.5 | 3.7 | −6.3 | −48.4 | −17.4 | 33.1% | 1/3 | 1/3 | $2.04 |
+| Claude Sonnet 5.6 | 3 (6) | −42.1 | 2.2 | −8.7 | −53.0 | 46.8 | 34.9% | 3/6 | 1/6 | $3.12 |
+| Claude Opus 5.6 | 3 (6) | −46.6 | 3.8 | −8.9 | −59.2 | 54.6 | 30.2% | 2/6 | 0/6 | $8.15 |
 | Claude Sonnet 5.5 | 3 (6) | −50.2 | 1.8 | −7.4 | −59.4 | 17.5 | 34.0% | 3/6 | 0/6 | $2.22 |
 | Claude Haiku 5.5 | 3 (6) | −59.2 | −10.4 | −17.1 | −65.9 | 4.4 | 40.6% | 1/6 | 0/6 | $1.08 |
 | Gemini 4 Neon | 3 (3) | −65.3 | −33.2 | −42.1 | −74.2 | 38.6 | 57.4% | 0/3 | 0/3 | $5.50 |
@@ -240,12 +242,14 @@ The [results page](https://hollisresearch.org/research/) shows the average-only 
 
 Gemini Helium's scenario C run earned positive risk-adjusted profit (+12.4 Production, +2.5 Net, +63.1 Average-only, 2.6% lot rejection), making it the second model after Claude Opus 5.5 to make money on a chip scenario after risk. On that same scenario, its forecasting script hit an agent `NameError` during validation and was never submitted, which by rule scored −100; on the two scenarios where Helium submitted a forecaster, it averaged +24.0. With only three matched scenarios, exact two-sided sign-flip permutation cannot reach p < 0.05 (minimum possible p = 0.25), and Helium's chip lead over Hydrogen (+27.7 Production, 95% bootstrap CI [−9.7, +80.0]) and Neon (+26.8, [−1.3, +72.1]) is driven by scenario C.
 
-**Solid-State Battery.** The floor applied to 29 of 46 runs. "Production, no floor" shows the averages without it.
+**Solid-State Battery.** The floor applied to 31 of 58 runs. "Production, no floor" shows the averages without it.
 
 | Model | Scenarios (runs) | Production | Production, no floor | Average-only | Average-only after lab costs | Net production | Forecast | Rejected | Made money on average | Made money after risk | API cost per run |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | GPT-6.3 Astra | 3 (3) | 68.3 | 68.3 | 91.3 | 80.0 | 56.3 | 55.7 | 1.3% | 3/3 | 3/3 | $9.46 |
+| Claude Opus 5.6 | 3 (6) | 42.3 | 42.3 | 68.7 | 56.7 | 30.3 | 42.1 | 7.9% | 6/6 | 5/6 | $13.70 |
 | Gemini 4 Neon | 3 (3) | −16.8 | −16.8 | 53.2 | 41.2 | −28.8 | 21.2 | 10.9% | 3/3 | 1/3 | $8.41 |
+| Claude Sonnet 5.6 | 3 (6) | −39.3 | −42.0 | 17.5 | 5.8 | −45.3 | 25.7 | 57.9% | 3/6 | 1/6 | $5.69 |
 | Gemini Helium | 3 (3) | −66.7 | −75.3 | −26.9 | −35.0 | −66.7 | −33.1 | 67.8% | 0/3 | 0/3 | $3.46 |
 | Claude Sonnet 5.5 | 4 (8) | −78.2 | −83.8 | −12.6 | −24.1 | −82.9 | −1.3 | 42.8% | 3/8 | 0/8 | $3.32 |
 | Claude Opus 5.5 | 4 (7) | −79.7 | −91.1 | −48.8 | −56.0 | −82.5 | 16.4 | 61.4% | 2/7 | 0/7 | $6.85 |
@@ -257,6 +261,8 @@ Gemini Helium's scenario C run earned positive risk-adjusted profit (+12.4 Produ
 | DeepSeek V4.1 Flash (0910) | 3 (3) | −100.0 | −124.8 | −100.0 | −100.0 | −100.0 | −6.9 | 100.0% | 0/3 | 0/3 | $0.34 |
 
 Gemini 4 Neon made money on average on all three battery scenarios (+27.0, +62.7 and +69.9 Average-only) and became the second model after GPT-6.3 Astra to make money after risk on a battery scenario (scenario C: +25.1 Production, +13.4 Net, 2.5% rejection; scenario B reached +8.4 Production before lab costs and −3.4 Net). Across the three matched battery scenarios, Neon outscored Hydrogen on Average-only by +70.0 points (95% bootstrap CI [+69.0, +71.3], winning 3 of 3) and Helium by +80.1 ([+33.8, +136.5]), while trailing GPT-6.3 Astra by −38.1 ([−63.1, −13.9]). Gemini Helium's battery scenario C run exhausted simulated hours before calling either submission tool, so by rule its unsubmitted recipe scored 0.0 (raising its 3-scenario mean relative to submitted runs) and its missing forecaster scored −100; on the two scenarios where Helium submitted, both recipes hit the −100 floor (Average-only −40.3) and its forecast averaged +0.3.
+
+**December 23 Claude 5.6 follow-up (`pilot_2026_12_23_runs.csv`).** Claude Opus 5.6 and Claude Sonnet 5.6 ran directly via the Anthropic Messages API (`reasoning_effort="high"`, 2 replicates each across scenarios A–C in both tasks; `$184.01` total API spend). On batteries, Claude Opus 5.6 made money on average in **6/6 runs** (+68.7 Average-only) and after risk in **5/6 runs** (+42.3 Production, +30.3 Net, 7.9% rejection, +42.1 Forecast), moving to second overall behind GPT-6.3 Astra; Claude Sonnet 5.6 made money on average in 3/6 runs and after risk in 1/6 (scenario A rep 2: +48.4 Production, +36.0 Net). On chips, Claude Opus 5.6 averaged +54.6 Forecast (nearly matching GPT-6.3 Astra's +56.6) and +3.8 Average-only (2/6 profitable on average, 0/6 after risk); Claude Sonnet 5.6 averaged +46.8 Forecast and made money after risk on 1/6 runs (scenario B rep 2: +23.6 Production, +11.6 Net, 0.0% rejection).
 
 The per-run file limits scores to the range −100 to 100, except in the two `_unclipped` columns. GPT-6.3 Astra's average-only score on battery scenario B was 102.3 before that limit, and its score after lab costs uses the unlimited value.
 

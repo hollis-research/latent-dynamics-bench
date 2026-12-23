@@ -13,7 +13,7 @@ license: Apache-2.0
 url: "https://hollisresearch.org"
 repository-code: "https://github.com/hollis-research/latent-dynamics-bench"
 version: "0.1.0"
-date-released: "2026-12-18"
+date-released: "2026-12-23"
 preferred-citation:
   type: article
   title: "Latent Dynamics Bench v1: Evaluating Autonomous Scientific Discovery and Scale-Up Under Sealed Realities"

@@ -229,6 +229,8 @@ class PhaseSpend:
                     "google/gemini-3.8-flash",
                 }
                 _WEB_SEARCH_TEXT_MODELS = {
+                    "anthropic/claude-opus-5.6",
+                    "anthropic/claude-sonnet-5.6",
                     "anthropic/claude-opus-5.5",
                     "anthropic/claude-fable-5.2",
                     "anthropic/claude-sonnet-5.5",
@@ -560,6 +562,8 @@ class PhaseSpend:
                 "google/gemini-4-hydrogen",
                 "google/gemini-4-carbon",
                 "google/gemini-3.8-flash",
+                "anthropic/claude-sonnet-5.6",
+                "anthropic/claude-opus-5.6",
                 "anthropic/claude-sonnet-5.5",
                 "anthropic/claude-haiku-5.5",
                 "openai/gpt-6.2-sol",
