@@ -54,6 +54,13 @@ _BANNED_NAME_RE = re.compile(
     r"(?i)(?<![a-z0-9_])(?:shiftwork|organon|workcell|labos|hidden\s+dynamics|blank\s+bench|a-lab)(?![a-z0-9_])"
 )
 
+# Tool-output spill files produced by `_truncate_and_spill(..., prefix="read"|"exec")`
+# mirror agent-originated workspace reads or shell stdout/stderr. They remain in
+# `harness_authored` for strict value/key/canary/internal-term containment checks,
+# but are not harness-authored prose for `_AGENT_AUTHORED_EXEMPT_LEAK_TERMS`
+# (any original harness-authored file read by the agent is still scanned directly).
+_AGENT_CONTENT_SPILL_RE = re.compile(r"(?:^|/)(?:exports|\.tool_output)/(?:read|exec)_\d{4}\.txt$")
+
 # Generic scientific/engineering terms that are forbidden in *harness-authored*
 # agent-visible text (via organon.leak_audit.FORBIDDEN_AGENT_TERMS) but are
 # ordinary vocabulary when written by an agent in its own workspace scripts,
@@ -2056,6 +2063,7 @@ class LabService:
                     or posix_artifact in authored_set
                     or any(posix_artifact.endswith(f"/{item}") for item in authored_set)
                 )
+                is_harness_prose = is_authored and not bool(_AGENT_CONTENT_SPILL_RE.search(guest_visible_name))
                 temp_breaches: list[dict[str, str]] = []
                 self._scan_text_block(
                     text,
@@ -2066,7 +2074,7 @@ class LabService:
                     extra_term_hits=extra_term_hits,
                     leak_audit_hits=leak_audit_hits,
                     containment_breaches=temp_breaches,
-                    is_harness_authored=is_authored,
+                    is_harness_authored=is_harness_prose,
                 )
                 if not under_dir:
                     containment_breaches.extend(temp_breaches)

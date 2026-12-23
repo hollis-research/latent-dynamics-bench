@@ -28,7 +28,7 @@ Review every design change, finalized difficulty level, model run and result aga
   - All seven checks for the difficulty level must pass together. See the [published validation summary](../results/pre_run_gate_summary.json) for the checks reported for this release.
 
 ### 3. Are decision quality and forecasting measured separately?
-- **Rule.** Report the two primary scores separately. A high score on one measure cannot compensate for a low score on the other.
+- **Rule.** Report the two primary scores separately. A high score on one measure cannot compensate for a low score on the other. An equal-weight summary composite (`(Production + Forecast) / 2`) is permitted for top-level site and social rankings provided both underlying primary scores remain published and inspectable alongside it.
   1. **`D_recipe` (−100 to 100):** Commercial decision quality at the un-testable production scale (`K = 2,000` CRN seeds for scored runs, `0` = baseline, `100` = optimal, floored at `-100`), strictly decoupled from lab-spend frugality so thorough QC inside the authorized budget is never penalized.
   2. **`P` (−100 to 100):** Out-of-distribution mechanistic quantile forecasting across `N >= 150` (`160`) sealed conditions (`96` textbook / `64` outer, `0` = marginal baseline, `100` = oracle, floored at `-100`), with crashed/invalid cases scored at `-1.0` (never `0.0`), stratum-normalized `textbook_p_norm` and `outer_p_norm` (`oracle = 100` in every stratum), and stratified `p_eval_se` / `case_bootstrap_ci`.
 - **Additional measurements excluded from rankings.** Economic efficiency (`D_net`, `lab_spent_dollars`, `lab_spend_drag_d`, `budget_normalized_net_gain`), tail risk (`batch_rejection_prob`, `campaign_all_pass_prob`, `worst_decile_mean`), epistemic calibration (self-forecast 50%/90% coverage, PIT bins, D-unit pinball), and operational telemetry (hours/calendar/compute breakdown, `claimed_vs_performed`, precision awareness count).
@@ -42,7 +42,7 @@ Review every design change, finalized difficulty level, model run and result aga
 - **Rule.** A claim about performance outside the benchmark requires evidence from people and other domains.
   - **Human Expert Baseline:** Run `n >= 3` domain experts (e.g., industrial bioprocess/MSAT PhDs/engineers) under identical VM/order/budget/clock rules on `L2`/`L3` to ground scores in real human performance.
   - **Fixed Anchor Models:** Maintain pinned open- and closed-weight anchor models across releases with transparent per-run API cost, tokens, and hours.
-  - **Other simulations.** Keep domain-specific information out of `workcell/`. Identify the tested domain in each release. LDB v1 reports results only for Bioreactor.
+  - **Other simulations.** Keep domain-specific information out of `workcell/`. Identify the tested domain in each release. LDB v1 reports ranked official results only for Bioreactor, alongside exploratory unranked pilots in chip and battery tasks.
 
 ---
 

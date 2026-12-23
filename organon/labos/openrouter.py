@@ -2052,14 +2052,27 @@ class OpenRouterClient(TransportCeiling):
             is_free_zero = amount == 0 and priced["model"] in phase.free_models
             err_obj = error_body.get("error") if isinstance(error_body, dict) else None
             err_meta = err_obj.get("metadata") if isinstance(err_obj, dict) else None
-            router_only_validation_reject = (
-                exc.status in {400, 404}
+            router_only_routing_404 = (
+                exc.status == 404
+                and isinstance(error_body, dict)
                 and isinstance(err_obj, dict)
-                and err_obj.get("code") == exc.status
+                and err_obj.get("code") == 404
                 and isinstance(err_meta, dict)
-                and "provider_name" in err_meta
-                and err_meta.get("provider_name") is None
+                and isinstance(err_meta.get("routing_funnel"), list)
+                and not err_meta.get("provider_name")
                 and not {"choices", "usage", "id"} & error_body.keys()
+            )
+            router_only_validation_reject = (
+                (
+                    exc.status in {400, 404}
+                    and isinstance(err_obj, dict)
+                    and err_obj.get("code") == exc.status
+                    and isinstance(err_meta, dict)
+                    and "provider_name" in err_meta
+                    and err_meta.get("provider_name") is None
+                    and not {"choices", "usage", "id"} & error_body.keys()
+                )
+                or router_only_routing_404
             )
             router_only_transient_402 = (
                 exc.status == 402

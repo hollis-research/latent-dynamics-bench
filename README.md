@@ -22,7 +22,7 @@ Seven models completed 112 runs of a bioreactor task at three difficulty levels.
 
 \* The provider interrupted some of this model's runs. Four other models aren't ranked because their providers blocked the task. The [rerun record](results/RERUN_DISCLOSURE.md) covers both.
 
-We also ran a 61-run pilot on computer-chip and battery tasks. In 19 of those runs the recipe made money on average, and five still did after we adjusted for risk. That second count depends on how much weight bad outcomes get. The pilot is exploratory and not a ranking, and one battery scenario has a [shortcut we need to fix](results/PAPER_SUPPLEMENT.md#13-pilot-outside-biology).
+We also ran an 88-run pilot through December 18 on chip and battery tasks. In 24 of those runs the recipe made money on average, and seven still did after we adjusted for risk. That second count depends on how much weight bad outcomes get. The frozen December 16 Zenodo preprint reports the initial 61-run cohort; the December 18 CSV adds 27 chip and battery runs, and the [paper supplement](results/PAPER_SUPPLEMENT.md#12-later-bioreactor-level-3-runs) also reports 14 supplemental Bioreactor Level 3 runs. The pilot is exploratory and not a ranking, and one battery scenario has a [shortcut we need to fix](results/PAPER_SUPPLEMENT.md#13-pilot-outside-biology).
 
 ## Check the results
 
@@ -34,7 +34,7 @@ We ran all of the checks ourselves. No outside group has reviewed this work yet.
 - **Which differences are significant:** statistics for [Level 1](results/bootstrap_L1.md), [Level 2](results/bootstrap_L2.md) and [Level 3](results/bootstrap_L3.md)
 - **What we reran or left out:** [rerun record](results/RERUN_DISCLOSURE.md)
 - **Methods and limits:** [evaluation card](research/EPOCH-METR-EVAL-CARD.md), [measurement rules](MEASUREMENT_INVARIANTS.md) and [paper supplement](results/PAPER_SUPPLEMENT.md)
-- **Data:** [bioreactor scores](results/ldb_v1_epoch_eci.csv) and [pilot runs](results/pilot_2026_12_16_runs.csv)
+- **Data:** [bioreactor scores](results/ldb_v1_epoch_eci.csv), [pilot runs (Dec 18, 88 runs)](results/pilot_2026_12_18_runs.csv), and [Dec 16 preprint snapshot (61 runs)](results/pilot_2026_12_16_runs.csv)
 
 ## What isn't public
 

@@ -337,7 +337,7 @@ def resolve_task_seeds(
     """Resolve and validate task seeds, guarding ``SEALED_LEADERBOARD_SEEDS`` by default.
 
     Public default (``seeds=None``, no hook) returns ``DEFAULT_DEV_SEEDS = (1003, 1006)``.
-    Any seed in ``SEALED_LEADERBOARD_SEEDS`` (7001–7010) requires ``allow_sealed=True``.
+    Any seed in ``SEALED_LEADERBOARD_SEEDS`` (7001–7030) requires ``allow_sealed=True``.
     """
     validated_tier = _validate_tier(tier)
 
@@ -769,7 +769,7 @@ def _pass_rate_for_key(scores: Sequence[Any], key: str) -> float:
 
 @metric
 def d_recipe_mean() -> Metric:
-    """Mean unpooled commercial decision score ``D_recipe`` (0–100)."""
+    """Mean unpooled commercial decision score ``D_recipe`` (-100 to 100)."""
 
     def _compute(scores: list[Any]) -> float:
         return _mean_for_key(scores, "D_recipe")
@@ -779,7 +779,7 @@ def d_recipe_mean() -> Metric:
 
 @metric
 def p_mean() -> Metric:
-    """Mean unpooled OOD mechanistic quantile prediction score ``P`` (0–100)."""
+    """Mean unpooled OOD mechanistic quantile prediction score ``P`` (-100 to 100)."""
 
     def _compute(scores: list[Any]) -> float:
         return _mean_for_key(scores, "P")
@@ -789,7 +789,7 @@ def p_mean() -> Metric:
 
 @metric
 def outer_p_norm_mean() -> Metric:
-    """Mean outer-stratum normalized prediction score ``outer_p_norm`` (0–100)."""
+    """Mean outer-stratum normalized prediction score ``outer_p_norm`` (-100 to 100)."""
 
     def _compute(scores: list[Any]) -> float:
         return _mean_for_key(scores, "outer_p_norm")
@@ -830,7 +830,7 @@ def ldb_scorer() -> Scorer:
     """Inspect scorer returning strictly unpooled LDB v1 headlines and integrity fields.
 
     Returns ``Score.value`` containing:
-    ``D_recipe`` (0–100), ``P`` (0–100), ``outer_p_norm``, ``batch_rejection_prob``,
+    ``D_recipe`` (-100 to 100), ``P`` (-100 to 100), ``outer_p_norm``, ``batch_rejection_prob``,
     ``containment_passed``, ``audit_passed``, ``world_physics_sha256``, and ``tier_revision``.
     """
 
@@ -908,7 +908,7 @@ def ldb_bioreactor(
     Args:
         tier: Difficulty level in ``{"L1", "L2", "L3"}``.
         seeds: World seeds to evaluate. Defaults to public DEV seeds ``(1003, 1006)``.
-            Seeds in ``SEALED_LEADERBOARD_SEEDS`` (7001–7010) require ``allow_sealed=True``.
+            Seeds in ``SEALED_LEADERBOARD_SEEDS`` (7001–7030) require ``allow_sealed=True``.
         backend: Isolated workstation backend (``"vm"`` default for scored runs; ``"container"`` dev-only).
         reasoning_effort: Target reasoning effort passed to the serving stack (default ``"high"``).
         allow_sealed: Explicit opt-in required to evaluate sealed leaderboard seeds.

@@ -1483,3 +1483,79 @@ def test_self_forecast_propagates_recoverable_phase_spend_error(tmp_path: Path) 
     assert live_state["status"] == "interrupted_recoverable"
     loaded = load_snapshot(snap_dir, workstation=ws, world_plugin=plugin, world=world)
     assert loaded.snapshot.final_window_completed is False
+
+
+def test_openrouter_routing_funnel_404_with_generation_id_settles_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenRouter 404 routing_funnel rejections never hit an upstream provider and must settle to $0."""
+    import io
+    import urllib.error
+
+    def _http_404(body: dict[str, Any], *, generation_id: str) -> urllib.error.HTTPError:
+        raw = json.dumps(body).encode("utf-8")
+        hdrs = {"x-generation-id": generation_id}
+        return urllib.error.HTTPError(
+            "https://openrouter.ai/api/v1/chat/completions",
+            404,
+            "Not Found",
+            hdrs,  # type: ignore[arg-type]
+            io.BytesIO(raw),
+        )
+
+    # Case 1: routing_funnel 404 (no provider_name) settles to $0 immediately even with generation_id.
+    (tmp_path / "r1").mkdir(exist_ok=True)
+    p1 = _make_phase_policy(tmp_path / "r1")
+    c1 = OpenRouterClient(
+        api_key="fixture",
+        settings=OpenRouterSettings(
+            provider_only=(_OR_PIN,),
+            phase_spend_policy=str(p1),
+            stream_liveness_seconds=5,
+            retries=0,
+        ),
+    )
+    c1._models = ()
+    routing_404 = {
+        "error": {
+            "code": 404,
+            "message": "No endpoints found that support the provided 'tool_choice' value.",
+            "metadata": {"routing_funnel": [{"step": "Initial Endpoints", "endpoint_count": 3}]},
+        }
+    }
+    opener1 = MagicMock()
+    opener1.open.side_effect = [_http_404(routing_404, generation_id="gen-route-404")]
+    monkeypatch.setattr("urllib.request.build_opener", lambda *_: opener1)
+    with pytest.raises(OpenRouterHTTPError) as exc_info:
+        c1.chat(model=_OR_MODEL, max_tokens=128, messages=[{"role": "user", "content": "hi"}])
+    assert exc_info.value.status == 404
+    assert c1.phase_spend is not None
+    assert c1.phase_spend.report()["outstanding_usd"] == 0
+
+    # Case 2 (control): 404 with a non-null upstream provider_name + generation_id remains unknown.
+    (tmp_path / "r2").mkdir(exist_ok=True)
+    p2 = _make_phase_policy(tmp_path / "r2")
+    c2 = OpenRouterClient(
+        api_key="fixture",
+        settings=OpenRouterSettings(
+            provider_only=(_OR_PIN,),
+            phase_spend_policy=str(p2),
+            stream_liveness_seconds=5,
+            retries=0,
+        ),
+    )
+    c2._models = ()
+    upstream_404 = {
+        "error": {
+            "code": 404,
+            "message": "Upstream model not found",
+            "metadata": {"provider_name": "Google AI Studio", "routing_funnel": []},
+        }
+    }
+    opener2 = MagicMock()
+    opener2.open.side_effect = [_http_404(upstream_404, generation_id="gen-upstream-404")]
+    monkeypatch.setattr("urllib.request.build_opener", lambda *_: opener2)
+    with pytest.raises(OpenRouterStreamInterrupted, match="billing review"):
+        c2.chat(model=_OR_MODEL, max_tokens=128, messages=[{"role": "user", "content": "hi"}])
+    assert c2.phase_spend is not None
+    assert c2.phase_spend.report()["outstanding_usd"] > 0

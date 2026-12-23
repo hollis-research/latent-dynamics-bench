@@ -224,6 +224,7 @@ class PhaseSpend:
                 _GEMINI_TEXT_MODELS = {
                     "google/gemini-4-neon",
                     "google/gemini-4-hydrogen",
+                    "google/gemini-helium",
                     "google/gemini-4-carbon",
                     "google/gemini-3.8-flash",
                 }

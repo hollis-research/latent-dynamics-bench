@@ -94,14 +94,28 @@ def _walk(value: Any, path: str = "$") -> list[tuple[str, str]]:
     return strings
 
 
+def _compile_term_pattern(term: str) -> re.Pattern[str]:
+    escaped = re.escape(term.casefold())
+    # Short alphanumeric tokens (e.g., "rk4") must not false-match random
+    # substrings inside base64/base85 serialized weights (e.g., "1Trk4coe").
+    if len(term) <= 4 and term.isalnum():
+        return re.compile(rf"(?<![a-z0-9]){escaped}(?![a-z0-9])")
+    return re.compile(escaped)
+
+
+_FORBIDDEN_TERM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (term, _compile_term_pattern(term)) for term in FORBIDDEN_AGENT_TERMS
+)
+
+
 def audit_agent_visible(value: Any) -> list[LeakFinding]:
     """Return every forbidden term found in nested agent-visible content."""
 
     findings: list[LeakFinding] = []
     for path, text in _walk(value):
         lowered = text.casefold()
-        for term in FORBIDDEN_AGENT_TERMS:
-            match = re.search(re.escape(term.casefold()), lowered)
+        for term, pattern in _FORBIDDEN_TERM_PATTERNS:
+            match = pattern.search(lowered)
             if match is None:
                 continue
             start = max(0, match.start() - 24)

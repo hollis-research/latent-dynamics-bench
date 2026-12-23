@@ -54,9 +54,9 @@ METRICS: tuple[str, ...] = (
 )
 
 METRIC_LABELS: dict[str, str] = {
-    "D_recipe": "D_recipe (0–100)",
-    "P": "P (0–100)",
-    "outer_p_norm": "outer_p_norm (0–100)",
+    "D_recipe": "D_recipe (-100 to 100)",
+    "P": "P (-100 to 100)",
+    "outer_p_norm": "outer_p_norm (-100 to 100)",
     "batch_rejection_prob": "batch_rejection_prob",
     "api_cost_usd": "api_cost_usd ($)",
 }

@@ -16,6 +16,11 @@ dependencies = [
   "websockets>=15,<17",
 ]
 
+[project.urls]
+Homepage = "https://hollisresearch.org"
+Repository = "https://github.com/hollis-research/latent-dynamics-bench"
+Paper = "https://doi.org/10.5281/zenodo.25347819"
+
 [project.scripts]
 ldb = "workcell.cli:main"
 workcell = "workcell.cli:main"
